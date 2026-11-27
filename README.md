@@ -459,7 +459,10 @@ checked specifications:
   rotation axioms verified over a bounded integer domain.
 - `GeomLibFormal/Topology.lean` — combinatorial map inverse and ∂² cancellation.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
-  determinants, Gram-Schmidt orthogonality and accumulation order independence.
+  determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
+  frame non-degeneracy, handedness fixtures and permutation-invariant sums.
+- `GeomLibFormal/TangentApprox.lean` — bounded-error arccosine: bit-exact
+  float32 coefficients, endpoint/clamp behaviour and a dense error certificate.
 
 Check them with `lean formal/GeomLibFormal/*.lean` (Lean 4.36). A
 `lakefile.lean` declaring mathlib is provided for larger future developments,

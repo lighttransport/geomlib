@@ -395,8 +395,43 @@ static void test_order_independence()
     geomlib_trimesh_free(&mesh);
 }
 
+static void test_fast_acos()
+{
+    const int N = 200000;
+    const float pi_f = 3.14159265358979f;
+    float max_err = 0.0f;
+    float argmax = 0.0f;
+    bool finite = true;
+    bool monotone = true;
+    float prev = geomlib_tangent_acos(-1.0f);
+    for (int k = 0; k <= N; ++k) {
+        float x = -1.0f + 2.0f * (float)k / (float)N;
+        float a = geomlib_tangent_acos(x);
+        float b = std::acos(x);
+        float e;
+        if (!std::isfinite(a)) finite = false;
+        e = std::fabs(a - b);
+        if (e > max_err) { max_err = e; argmax = x; }
+        if (k > 0 && a > prev + 1e-6f) monotone = false;
+        prev = a;
+    }
+    std::printf("fast acos: max error %.3e at x=%.5f\n", (double)max_err,
+                (double)argmax);
+    check(finite, "acos: finite over [-1,1]");
+    check(max_err <= 1e-6f, "acos: error within 1e-6");
+    check(monotone, "acos: non-increasing");
+    check(geomlib_tangent_acos(1.0f) == 0.0f, "acos: acos(1) is zero");
+    check(std::fabs(geomlib_tangent_acos(0.0f) - pi_f * 0.5f) < 1e-6f,
+          "acos: acos(0) is pi/2");
+    check(geomlib_tangent_acos(2.0f) == geomlib_tangent_acos(1.0f),
+          "acos: high clamp");
+    check(geomlib_tangent_acos(-2.0f) == geomlib_tangent_acos(-1.0f),
+          "acos: low clamp");
+}
+
 int main(void)
 {
+    test_fast_acos();
     test_flat_quad();
     test_mirrored_quad();
     test_rotated_quad();

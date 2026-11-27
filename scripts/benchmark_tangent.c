@@ -35,6 +35,35 @@ static double median_ms(double *samples) {
     return samples[repetitions / 2];
 }
 
+static void bench_acos(void) {
+    enum { N = 1000000, R = 5 };
+    volatile float sink = 0.0f;
+    clock_t start, end;
+    double libm_ms, fast_ms;
+    int r, k;
+
+    start = clock();
+    for (r = 0; r < R; ++r)
+        for (k = 0; k < N; ++k) {
+            float x = -1.0f + 2.0f * (float)k / (float)N;
+            sink = sink + geomlib_tangent_acos(x);
+        }
+    end = clock();
+    fast_ms = 1000.0 * (double)(end - start) / CLOCKS_PER_SEC;
+
+    sink = 0.0f;
+    start = clock();
+    for (r = 0; r < R; ++r)
+        for (k = 0; k < N; ++k) {
+            float x = -1.0f + 2.0f * (float)k / (float)N;
+            sink = sink + acosf(x);
+        }
+    end = clock();
+    libm_ms = 1000.0 * (double)(end - start) / CLOCKS_PER_SEC;
+    printf("acos_micro,libm_ms=%.3f,fast_ms=%.3f,speedup=%.2f\n", libm_ms,
+           fast_ms, libm_ms / fast_ms);
+}
+
 int main(void) {
     geomlib_trimesh sphere = {0};
     geomlib_tangent_options opts;
@@ -100,6 +129,7 @@ int main(void) {
     }
     geomlib_tangent_field_free(&field);
 
+    bench_acos();
     geomlib_trimesh_free(&sphere);
     return failed;
 }

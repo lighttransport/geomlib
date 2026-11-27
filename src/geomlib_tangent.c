@@ -64,6 +64,35 @@ static geomlib_vec3 tangent_fallback(geomlib_vec3 n)
     return tangent_normalize_or(t, geomlib_vec3_create(1.0f, 0.0f, 0.0f));
 }
 
+/*
+ * Fast arccosine: degree-6 minimax-style polynomial times sqrt(1-|x|).
+ * Coefficients are the float32 values pinned in TangentApprox.lean
+ * (hex literals keep the C and Lean constants bit-identical).
+ */
+float geomlib_tangent_acos(float x)
+{
+    const float c6 = 0x1.271762p-9f;
+    const float c5 = -0x1.68da98p-7f;
+    const float c4 = 0x1.b642d4p-6f;
+    const float c3 = -0x1.8f267ap-5f;
+    const float c2 = 0x1.6b77d6p-4f;
+    const float c1 = -0x1.b777a8p-3f;
+    const float c0 = 0x1.921fb2p+0f;
+    float ax = fabsf(x);
+    float p;
+    float r;
+    if (ax > 1.0f) ax = 1.0f;
+    p = c6;
+    p = p * ax + c5;
+    p = p * ax + c4;
+    p = p * ax + c3;
+    p = p * ax + c2;
+    p = p * ax + c1;
+    p = p * ax + c0;
+    r = p * sqrtf(1.0f - ax);
+    return x < 0.0f ? 0x1.921fb6p+1f - r : r;
+}
+
 static float tangent_corner_angle(geomlib_vec3 p, geomlib_vec3 a, geomlib_vec3 b)
 {
     geomlib_vec3 e1 = geomlib_vec3_sub(a, p);
@@ -73,7 +102,7 @@ static float tangent_corner_angle(geomlib_vec3 p, geomlib_vec3 a, geomlib_vec3 b
     float c;
     if (!(l1 > 1e-20f) || !(l2 > 1e-20f)) return 0.0f;
     c = geomlib_vec3_dot(e1, e2) / (l1 * l2);
-    return acosf(tangent_clampf(c, -1.0f, 1.0f));
+    return geomlib_tangent_acos(tangent_clampf(c, -1.0f, 1.0f));
 }
 
 /* ------------------------------------------------------------------------- */

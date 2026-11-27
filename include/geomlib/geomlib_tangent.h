@@ -50,6 +50,18 @@ typedef struct {
     bool zero_fallback;           /* (1,0,0) for isolated degenerate vertices    */
 } geomlib_tangent_options;
 
+/*
+ * Fast bounded-error arccosine (radians) for |x| <= 1.
+ *
+ * Evaluates acos(x) ≈ sqrt(1-|x|) * P(|x|) with a degree-6 polynomial P and
+ * reflects negative arguments via pi - r. Inputs outside [-1, 1] are clamped.
+ * The float32 error stays below 1e-6 on dense grids (a 20 001-point certificate
+ * is machine checked in formal/GeomLibFormal/TangentApprox.lean; the test scans
+ * 200 001 points). Used for angle weighting where the libm acosf call is
+ * unnecessary.
+ */
+float geomlib_tangent_acos(float x);
+
 geomlib_tangent_options geomlib_tangent_options_default(void);
 
 /* Allocate an output field. `count` is vertex_count or 3*triangle_count. */

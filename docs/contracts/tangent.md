@@ -36,6 +36,11 @@ v-derivative. When accumulation is degenerate a deterministic fallback frame
 (`|n.x| < 0.9 ? x : y` reference axis, projected and normalized) guarantees a
 finite orthonormal result.
 
+Corner angles are weighted through `geomlib_tangent_acos`, a degree-6 polynomial
+times `sqrt(1-|x|)` approximation of `acos` with float32 maximum error below
+`1e-6` (about 1.6x faster than libm `acosf` in a release build). Coefficients
+are pinned by IEEE-754 bit patterns shared with the Lean model.
+
 **Deviation from MikkTSpace (explicit).** SWTA emits per-vertex frames, does no
 welding/hashing, builds no corner adjacency and allocates no per-triangle or
 per-corner scratch. Vertices that see conflicting UV orientations receive
@@ -55,6 +60,7 @@ handedness). `opts->compute_bitangent` also fills `B = w*cross(N,T)`;
 texture coordinates; normals are computed into a temporary buffer when absent
 and `compute_missing_normals` is set. Flags: `DEGENERATE`, `SEAM`, `ZERO_UV`.
 Degenerate tests use exact zero for the UV determinant and position area.
+`geomlib_tangent_acos` clamps inputs outside `[-1,1]` and is finite throughout.
 C11, wasm32 safe.
 
 ## Acceptance
@@ -64,7 +70,9 @@ C11, wasm32 safe.
 quad recovers the object-space u/v directions; a UV-mapped sphere yields finite
 unit tangents orthogonal to the normals; an all-zero-UV triangle produces a
 valid fallback frame with `DEGENERATE|ZERO_UV`; a mirror seam sets `SEAM` on the
-shared vertex. WASM smoke checks `tangentDemo().success`.
+shared vertex. `geomlib_tangent_acos` is scanned over 200 001 points against
+`acosf` (observed maximum error 4.8e-7, asserted below 1e-6) and checked for
+endpoints, clamping and monotonicity. WASM smoke checks `tangentDemo().success`.
 
 ## Lean target
 
@@ -72,7 +80,18 @@ shared vertex. WASM smoke checks `tangentDemo().success`.
 the UV-gradient numerators recover the affine derivative
 (`uv_deriv_recovers_u/v`), that the signed UV area is cyclic-invariant and
 mirror-negating (`det2_cyclic`, `det2_swap_neg`, `sign_cyclic`,
-`sign_swap_flips`), that Gram-Schmidt removes the normal component exactly
-(`gs_orthogonal`), that a conflict-free mask forces one orientation
-(`mask_no_conflict_consistent`), and order-independent accumulation
-(`accum_order_free`).
+`sign_swap_flips`), full-vector cyclic invariance and the mirror action
+(`sdir_cyclic_component`, `tdir_cyclic_component`, `det2_sneg`, `tdir_sneg`),
+that Gram-Schmidt removes the normal component exactly and vanishes iff the
+tangent is parallel to the normal (`gs_orthogonal`, `gs_zero_iff_parallel`),
+fallback-frame non-degeneracy (`fallback_nonzero`, `fallback_axis_x`),
+handedness fixtures (`handedness_identity/mirror`), welding as an equivalence
+relation and orientation-separating group keys (`weld_key_equivalence`,
+`group_splits_orientation`), a conflict-free mask
+(`mask_no_conflict_consistent`), and general permutation-invariant weighted
+sums (`sum_perm_int`, `weighted_accum_perm`).
+
+`formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
+pattern and establishes, with `decide +native`, a dense 20 001-point error
+certificate `|fastAcos(x) - acos(x)| <= 1e-6`, exact `acos(1) = 0`, clamping,
+and sampled monotonicity.

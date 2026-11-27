@@ -25,9 +25,9 @@ from the published algorithm. Consequently the result is
 3. **Per-face tangent** from the UV gradients. A face is degenerate when its UV
    determinant is zero or its position area is zero.
 4. **Group by (welded vertex, orientation sign)**: consistent-orientation
-   sub-groups never average mirrored charts together. Accumulate `sdir`/`tdir`
-   weighted by the corner angle. This replaces the reference union-find while
-   remaining order-independent.
+   sub-groups never average mirrored charts together. Accumulate unit
+   `sdir`/`tdir` weighted by the corner angle (from `geomlib_tangent_acos`).
+   This replaces the reference union-find while remaining order-independent.
 5. **Finalize** each group: Gram-Schmidt the accumulated u-derivative against
    the group normal, normalize, and derive the handedness from the accumulated
    v-derivative.
@@ -57,6 +57,9 @@ checks `tangentDemo().success`.
 
 `formal/GeomLibFormal/TangentSpace.lean` shares the verified algebra with SWTA:
 UV-gradient correctness, cyclic/mirror determinant behaviour, Gram-Schmidt
-orthogonality, conflict-free orientation consistency and order-independent
-accumulation. Welding and hash-table behaviour are implementation details
-covered by the order-independence test.
+orthogonality and the parallel characterization, fallback non-degeneracy,
+handedness fixtures, welding equivalence, conflict-free orientation consistency
+and permutation-invariant weighted accumulation. The angle approximation is
+certified in `formal/GeomLibFormal/TangentApprox.lean` (dense float32 error
+certificate below `1e-6`). Welding and hash-table behaviour are implementation
+details covered by the order-independence test.

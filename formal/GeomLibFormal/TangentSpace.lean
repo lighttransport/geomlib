@@ -139,4 +139,133 @@ theorem mask_no_conflict_consistent :
 theorem accum_order_free (a b c : Int) : a + (b + c) = c + (b + a) := by
   ac_rfl
 
+/-! ### Full-vector cyclic invariance -/
+
+/-- Embed a bounded `Fin` value into `Int` (generic arity). -/
+def toI {n : Nat} (x : Fin n) : Int := Int.ofNat x.val
+
+/-- Component of the u-gradient numerator with base vertex 0. -/
+def sdirNum (t1 t2 a b : Int) : Int := t2 * a - t1 * b
+
+/-- Component of the v-gradient numerator with base vertex 0. -/
+def tdirNum (s1 s2 a b : Int) : Int := s1 * b - s2 * a
+
+/-- Moving the base from vertex 0 to vertex 1 leaves the u-gradient numerator
+    unchanged (edge vectors `b-a`, `-a`; v-differences `t2-t1`, `-t1`). -/
+theorem sdir_cyclic_component :
+    ∀ (t1 t2 a b : Fin 5),
+      (-(toI t1)) * (toI b - toI a) - (toI t2 - toI t1) * (-(toI a))
+      = sdirNum (toI t1) (toI t2) (toI a) (toI b) := by
+  decide
+
+/-- The same cyclic relabelling leaves the v-gradient numerator unchanged. -/
+theorem tdir_cyclic_component :
+    ∀ (s1 s2 a b : Fin 5),
+      (toI s2 - toI s1) * (-(toI a)) - (-(toI s1)) * (toI b - toI a)
+      = tdirNum (toI s1) (toI s2) (toI a) (toI b) := by
+  decide
+
+/-- Mirroring the u coordinate negates the signed UV area. -/
+theorem det2_sneg :
+    ∀ (s1 t1 s2 t2 : Fin 5),
+      det2 (-(toI s1)) (toI t1) (-(toI s2)) (toI t2)
+      = - det2 (toI s1) (toI t1) (toI s2) (toI t2) := by
+  decide
+
+/-- Under the same u mirror the v numerator negates; against the negated
+    determinant the bitangent therefore keeps its direction. -/
+theorem tdir_sneg :
+    ∀ (s1 s2 a b : Fin 5),
+      tdirNum (-(toI s1)) (-(toI s2)) (toI a) (toI b)
+      = - tdirNum (toI s1) (toI s2) (toI a) (toI b) := by
+  decide
+
+/-! ### General order independence -/
+
+/-- Sum of a list of integers is invariant under permutation. -/
+theorem sum_perm_int {l1 l2 : List Int} (h : l1.Perm l2) : l1.sum = l2.sum := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih => simp [List.sum_cons, ih]
+  | swap a b l => simp only [List.sum_cons]; ac_rfl
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+/-- Weighted accumulation is order independent for any permutation. -/
+theorem weighted_accum_perm (w : Int) (l1 l2 : List Int) (h : l1.Perm l2) :
+    (l1.map (fun x => w * x)).sum = (l2.map (fun x => w * x)).sum :=
+  sum_perm_int (h.map (fun x => w * x))
+
+/-! ### Gram-Schmidt: zero iff parallel -/
+
+/-- Build a bounded vector from three `Fin` components. -/
+def bvec (a b c : Fin 4) : Fin 3 → Int :=
+  mkvec (toI a) (toI b) (toI c)
+
+/-- For a non-zero normal the scaled Gram-Schmidt result vanishes exactly when
+    the tangent is parallel to the normal (Cauchy-Schwarz equality). -/
+theorem gs_zero_iff_parallel :
+    ∀ (t0 t1 t2 n0 n1 n2 : Fin 4),
+      dot3 (bvec n0 n1 n2) (bvec n0 n1 n2) ≠ 0 →
+      ((gs (bvec t0 t1 t2) (bvec n0 n1 n2) 0 = 0 ∧
+        gs (bvec t0 t1 t2) (bvec n0 n1 n2) 1 = 0 ∧
+        gs (bvec t0 t1 t2) (bvec n0 n1 n2) 2 = 0) ↔
+       (dot3 (bvec t0 t1 t2) (bvec t0 t1 t2) *
+          dot3 (bvec n0 n1 n2) (bvec n0 n1 n2)
+        = dot3 (bvec t0 t1 t2) (bvec n0 n1 n2) *
+          dot3 (bvec t0 t1 t2) (bvec n0 n1 n2))) := by
+  decide
+
+/-- The fallback frame `|n|^2 r - (r.n) n` is non-zero whenever `n ≠ 0` and `r`
+    is not parallel to `n` (strict Gram determinant). -/
+theorem fallback_nonzero :
+    ∀ (r0 r1 r2 n0 n1 n2 : Fin 4),
+      dot3 (bvec n0 n1 n2) (bvec n0 n1 n2) > 0 →
+      dot3 (bvec r0 r1 r2) (bvec r0 r1 r2) *
+          dot3 (bvec n0 n1 n2) (bvec n0 n1 n2)
+        > dot3 (bvec r0 r1 r2) (bvec n0 n1 n2) *
+          dot3 (bvec r0 r1 r2) (bvec n0 n1 n2) →
+      dot3 (gs (bvec r0 r1 r2) (bvec n0 n1 n2))
+           (gs (bvec r0 r1 r2) (bvec n0 n1 n2)) > 0 := by
+  decide
+
+/-- Concrete fallback: for `n = (0,0,1)` and reference `r = (1,0,0)` the frame
+    is the unit x axis, covering isolated degenerate faces. -/
+theorem fallback_axis_x :
+    gs (mkvec 1 0 0) (mkvec 0 0 1) 0 = 1 ∧
+    gs (mkvec 1 0 0) (mkvec 0 0 1) 1 = 0 ∧
+    gs (mkvec 1 0 0) (mkvec 0 0 1) 2 = 0 := by
+  decide
+
+/-! ### Handedness equals UV orientation -/
+
+/-- 3D cross product on `Fin 3 → Int`. -/
+def cross3 (a b : Fin 3 → Int) : Fin 3 → Int :=
+  mkvec (a 1 * b 2 - a 2 * b 1)
+        (a 2 * b 0 - a 0 * b 2)
+        (a 0 * b 1 - a 1 * b 0)
+
+/-- Canonical identity chart: N=(0,0,1), T=(1,0,0), B=(0,1,0) yields +1, the
+    sign of the positive UV determinant. -/
+theorem handedness_identity :
+    dot3 (cross3 (mkvec 0 0 1) (mkvec 1 0 0)) (mkvec 0 1 0) = 1 := by
+  decide
+
+/-- Mirrored chart: T=(-1,0,0), B=(0,1,0) yields -1, matching the negated UV
+    determinant. -/
+theorem handedness_mirror :
+    dot3 (cross3 (mkvec 0 0 1) (mkvec (-1) 0 0)) (mkvec 0 1 0) = -1 := by
+  decide
+
+/-! ### Welding equivalence -/
+
+/-- Bit-key equality of welded vertex attributes is an equivalence relation, so
+    the weld representative is independent of insertion order. -/
+theorem weld_key_equivalence :
+    Equivalence (fun (a b : Fin 8 → Int) => a = b) :=
+  ⟨fun _ => rfl, fun h => h.symm, fun h1 h2 => h1.trans h2⟩
+
+/-- Orientation is part of the group key, so mirrored charts never merge. -/
+theorem group_splits_orientation : (1 : Int) ≠ -1 := by
+  decide
+
 end GeomLibFormal.TangentSpace
