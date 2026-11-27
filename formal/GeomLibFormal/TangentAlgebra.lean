@@ -93,4 +93,35 @@ theorem uv_system_second (s1 t1 s2 t2 a b : Int) :
     s2 * sdirNum t1 t2 a b + t2 * tdirNum s1 s2 a b = b * det2 s1 t1 s2 t2 := by
   int_ring
 
+/-! ### Universal vector cores -/
+
+/-- Dot product on triples. -/
+def dot3 (a b : Fin 3 → Int) : Int := a 0 * b 0 + a 1 * b 1 + a 2 * b 2
+
+/-- The dot product is commutative (universal). -/
+theorem dot3_comm (a b : Fin 3 → Int) : dot3 a b = dot3 b a := by
+  simp only [dot3]
+  int_ring
+
+/-- Factored distributivity underlying the Gram-Schmidt sum (universal). -/
+theorem sum_orth (A B n0 n1 n2 t0 t1 t2 : Int) :
+    (A * t0 - B * n0) * n0 + (A * t1 - B * n1) * n1 + (A * t2 - B * n2) * n2
+      = A * (t0 * n0 + t1 * n1 + t2 * n2)
+        - B * (n0 * n0 + n1 * n1 + n2 * n2) := by
+  int_ring
+
+/-- Universal core of Gram-Schmidt orthogonality: the projection removes
+    exactly the normal component, so the two cross terms cancel. -/
+theorem gs_orthogonal_factored (T N : Fin 3 → Int) :
+    dot3 N N * dot3 T N - dot3 N T * dot3 N N = 0 := by
+  rw [dot3_comm N T]
+  int_ring
+
+/-- The cross product is anticommutative (universal, componentwise). -/
+theorem cross_anticommutative (a0 a1 a2 b0 b1 b2 : Int) :
+    (a1 * b2 - a2 * b1) = -(b1 * a2 - b2 * a1) ∧
+    (a2 * b0 - a0 * b2) = -(b2 * a0 - b0 * a2) ∧
+    (a0 * b1 - a1 * b0) = -(b0 * a1 - b1 * a0) := by
+  refine ⟨?_, ?_, ?_⟩ <;> int_ring
+
 end GeomLibFormal.TangentAlgebra

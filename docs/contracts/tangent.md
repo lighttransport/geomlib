@@ -103,9 +103,11 @@ covered by `fallback_axis_y`.
 identities for **all integers** (not a bounded box) using the core
 `Init.Omega` tactic (still mathlib-free): `det2_cyclic`, `det2_cyclic_third`,
 `det2_swap_neg`, `sdir_cyclic`, `tdir_cyclic`, `det2_sneg`, `tdir_sneg`,
-`uv_deriv_u/v` and `uv_system_first/second`. The vector-valued and
-higher-degree identities in `TangentSpace.lean` remain bounded-domain checks
-(kernel `decide` or `decide +native`).
+`uv_deriv_u/v` and `uv_system_first/second`, plus the universal vector cores
+`dot3_comm`, `sum_orth`, `gs_orthogonal_factored` and
+`cross_anticommutative`. Fully expanded vector folds (for example
+`dot3 (gs T N) N = 0`) remain bounded-domain checks, because a general
+polynomial-normalization (ring) tactic is outside core Lean.
 
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
 pattern and establishes, with `decide +native`, dense 20 001-, 100 001- and
