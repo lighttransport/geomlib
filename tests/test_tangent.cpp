@@ -5,11 +5,13 @@
  */
 #include <geomlib/geomlib_mesh.h>
 #include <geomlib/geomlib_tangent.h>
+#include <geomlib/generated/tangent_acos_table.h>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <vector>
 
 static int failures = 0;
@@ -429,9 +431,39 @@ static void test_fast_acos()
           "acos: low clamp");
 }
 
+/* Refinement check: the C implementation must reproduce the Lean-generated
+ * reference table (bit patterns) exactly. */
+static void test_acos_refinement()
+{
+    int mismatches = 0;
+    float max_abs = 0.0f;
+    for (int i = 0; i < GEOMLIB_TANGENT_ACOS_TABLE_COUNT; ++i) {
+        uint32_t xb = geomlib_tangent_acos_x[i];
+        uint32_t yb = geomlib_tangent_acos_y[i];
+        float x;
+        float y;
+        uint32_t got;
+        std::memcpy(&x, &xb, sizeof(x));
+        y = geomlib_tangent_acos(x);
+        std::memcpy(&got, &y, sizeof(got));
+        if (got != yb) {
+            float expected;
+            float d;
+            mismatches++;
+            std::memcpy(&expected, &yb, sizeof(expected));
+            d = std::fabs(y - expected);
+            if (d > max_abs) max_abs = d;
+        }
+    }
+    std::printf("acos refinement: %d/%d mismatches, max abs %.3e\n", mismatches,
+                GEOMLIB_TANGENT_ACOS_TABLE_COUNT, (double)max_abs);
+    check(mismatches == 0, "acos: C matches the Lean reference table bit-for-bit");
+}
+
 int main(void)
 {
     test_fast_acos();
+    test_acos_refinement();
     test_flat_quad();
     test_mirrored_quad();
     test_rotated_quad();
