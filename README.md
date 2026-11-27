@@ -463,11 +463,11 @@ checked specifications:
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.
 - `GeomLibFormal/TangentApprox.lean` — bounded-error arccosine: bit-exact
   float32 coefficients, endpoint/clamp behaviour and a dense error certificate.
-- `GeomLibFormal/TangentAlgebra.lean` — universal (all-integer) scalar and
-  low-degree vector tangent algebra: cyclic/mirror UV determinants, affine
-  derivative recovery, the UV linear system, dot-product commutativity and the
-  factored Gram-Schmidt orthogonality core, proved with core `Init.Omega`
-  (mathlib-free).
+- `GeomLibFormal/TangentAlgebra.lean` — universal (all-integer) tangent
+  algebra: cyclic/mirror UV determinants, affine derivative recovery, the UV
+  linear system, dot-product commutativity/linearity, and the full
+  Gram-Schmidt orthogonality, squared norm, linearity, fixed-point and
+  idempotence identities, proved with core `Init.Omega` (mathlib-free).
 
 Check them with `lean formal/GeomLibFormal/*.lean` (Lean 4.36). A
 `lakefile.lean` declaring mathlib is provided for larger future developments,

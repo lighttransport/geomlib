@@ -5,9 +5,12 @@ import Init.Omega
 
   Core-Lean only (mathlib-free; uses the standard `Init.Omega` tactic). These
   identities hold for all integers, complementing the bounded-domain checks in
-  `TangentSpace.lean`. They cover the scalar UV-gradient algebra: cyclic and
-  mirror behaviour of the signed UV area, recovery of the affine derivative,
-  and the fact that the gradient numerators solve the UV linear system.
+  `TangentSpace.lean`. They cover the scalar UV-gradient algebra (cyclic and
+  mirror behaviour of the signed UV area, affine derivative recovery, and the
+  UV linear system) and the full Gram-Schmidt vector identities (orthogonality,
+  squared norm, linearity, fixed point and idempotence). The vector proofs use
+  a structured reflection: unfold only the outer dot product, apply a verified
+  distributive lemma, then close the small scalar residual with `int_ring`.
 -/
 
 set_option maxHeartbeats 4000000
@@ -123,5 +126,137 @@ theorem cross_anticommutative (a0 a1 a2 b0 b1 b2 : Int) :
     (a2 * b0 - a0 * b2) = -(b2 * a0 - b0 * a2) ∧
     (a0 * b1 - a1 * b0) = -(b0 * a1 - b1 * a0) := by
   refine ⟨?_, ?_, ?_⟩ <;> int_ring
+
+/-! ### Universal Gram-Schmidt identities
+
+  The proofs below unfold only the *outer* `dot3` (by `rfl`, keeping the inner
+  products `dot3 N N` and `dot3 N T` opaque), apply the verified distributive
+  lemma `sum_orth`/`sum_sq`, then finish the small scalar residual with
+  `int_ring`. This avoids the exponential blow-up of a naive polynomial
+  normalizer and makes the vector identities hold for all integers. -/
+
+/-- Gram-Schmidt projection. -/
+def gs (T N : Fin 3 → Int) : Fin 3 → Int :=
+  fun i => dot3 N N * T i - dot3 N T * N i
+
+def vadd (a b : Fin 3 → Int) : Fin 3 → Int := fun i => a i + b i
+def vsmul (k : Int) (a : Fin 3 → Int) : Fin 3 → Int := fun i => k * a i
+
+/-- Scalar linearity of the dot product (universal). -/
+theorem dot3_smul (k : Int) (a b : Fin 3 → Int) :
+    dot3 a (vsmul k b) = k * dot3 a b := by
+  simp only [dot3, vsmul]
+  int_ring
+
+/-- Additivity of the dot product (universal). -/
+theorem dot3_add (a b c : Fin 3 → Int) :
+    dot3 a (vadd b c) = dot3 a b + dot3 a c := by
+  simp only [dot3, vadd]
+  int_ring
+
+/-- Expansion of the squared Gram-Schmidt sum (universal). -/
+theorem sum_sq (A B n0 n1 n2 t0 t1 t2 : Int) :
+    (A * t0 - B * n0) * (A * t0 - B * n0)
+      + (A * t1 - B * n1) * (A * t1 - B * n1)
+      + (A * t2 - B * n2) * (A * t2 - B * n2)
+      = A * A * (t0 * t0 + t1 * t1 + t2 * t2)
+        - (A * B + A * B) * (t0 * n0 + t1 * n1 + t2 * n2)
+        + B * B * (n0 * n0 + n1 * n1 + n2 * n2) := by
+  int_ring
+
+/-- The Gram-Schmidt result is orthogonal to the normal (universal). -/
+theorem gs_orthogonal (T N : Fin 3 → Int) : dot3 (gs T N) N = 0 := by
+  have h : dot3 (gs T N) N
+      = (dot3 N N * T 0 - dot3 N T * N 0) * N 0
+      + (dot3 N N * T 1 - dot3 N T * N 1) * N 1
+      + (dot3 N N * T 2 - dot3 N T * N 2) * N 2 := rfl
+  rw [h, sum_orth (dot3 N N) (dot3 N T) (N 0) (N 1) (N 2) (T 0) (T 1) (T 2)]
+  change dot3 N N * dot3 T N - dot3 N T * dot3 N N = 0
+  rw [dot3_comm N T]
+  int_ring
+
+/-- Squared norm of the projection (universal). -/
+theorem gs_norm_sq (T N : Fin 3 → Int) :
+    dot3 (gs T N) (gs T N)
+      = dot3 N N * (dot3 T T * dot3 N N - dot3 T N * dot3 T N) := by
+  have h : dot3 (gs T N) (gs T N)
+      = (dot3 N N * T 0 - dot3 N T * N 0) * (dot3 N N * T 0 - dot3 N T * N 0)
+      + (dot3 N N * T 1 - dot3 N T * N 1) * (dot3 N N * T 1 - dot3 N T * N 1)
+      + (dot3 N N * T 2 - dot3 N T * N 2) * (dot3 N N * T 2 - dot3 N T * N 2) := rfl
+  rw [h, sum_sq (dot3 N N) (dot3 N T) (N 0) (N 1) (N 2) (T 0) (T 1) (T 2)]
+  change dot3 N N * dot3 N N * dot3 T T
+      - (dot3 N N * dot3 N T + dot3 N N * dot3 N T) * dot3 T N
+      + dot3 N T * dot3 N T * dot3 N N
+      = dot3 N N * (dot3 T T * dot3 N N - dot3 T N * dot3 T N)
+  rw [dot3_comm N T]
+  int_ring
+
+/-- Componentwise additivity of the projection (universal). -/
+theorem gs_add_component (T U N : Fin 3 → Int) (i : Fin 3) :
+    gs (vadd T U) N i = gs T N i + gs U N i := by
+  have h : gs (vadd T U) N i
+      = dot3 N N * (vadd T U) i - dot3 N (vadd T U) * N i := rfl
+  rw [h, show (vadd T U) i = T i + U i from rfl, dot3_add,
+      show gs T N i = dot3 N N * T i - dot3 N T * N i from rfl,
+      show gs U N i = dot3 N N * U i - dot3 N U * N i from rfl]
+  int_ring
+
+/-- Additivity of the projection (universal). -/
+theorem gs_add (T U N : Fin 3 → Int) :
+    gs (vadd T U) N 0 = gs T N 0 + gs U N 0 ∧
+    gs (vadd T U) N 1 = gs T N 1 + gs U N 1 ∧
+    gs (vadd T U) N 2 = gs T N 2 + gs U N 2 :=
+  ⟨gs_add_component T U N 0, gs_add_component T U N 1, gs_add_component T U N 2⟩
+
+/-- Componentwise homogeneity of the projection (universal). -/
+theorem gs_smul_component (k : Int) (T N : Fin 3 → Int) (i : Fin 3) :
+    gs (vsmul k T) N i = k * gs T N i := by
+  have h : gs (vsmul k T) N i
+      = dot3 N N * (vsmul k T) i - dot3 N (vsmul k T) * N i := rfl
+  rw [h, show (vsmul k T) i = k * T i from rfl, dot3_smul,
+      show gs T N i = dot3 N N * T i - dot3 N T * N i from rfl]
+  int_ring
+
+/-- Homogeneity of the projection (universal). -/
+theorem gs_smul (k : Int) (T N : Fin 3 → Int) :
+    gs (vsmul k T) N 0 = k * gs T N 0 ∧
+    gs (vsmul k T) N 1 = k * gs T N 1 ∧
+    gs (vsmul k T) N 2 = k * gs T N 2 :=
+  ⟨gs_smul_component k T N 0, gs_smul_component k T N 1, gs_smul_component k T N 2⟩
+
+/-- Componentwise fixed point for already-orthogonal tangents (universal). -/
+theorem gs_of_orthogonal_component (T N : Fin 3 → Int) (i : Fin 3)
+    (h : dot3 T N = 0) : gs T N i = dot3 N N * T i := by
+  have hNT : dot3 N T = 0 := by rw [dot3_comm N T]; exact h
+  have hg : gs T N i = dot3 N N * T i - dot3 N T * N i := rfl
+  rw [hg, hNT]
+  int_ring
+
+/-- The projection fixes already-orthogonal tangents up to `|N|^2` (universal). -/
+theorem gs_of_orthogonal (T N : Fin 3 → Int) (h : dot3 T N = 0) :
+    gs T N 0 = dot3 N N * T 0 ∧
+    gs T N 1 = dot3 N N * T 1 ∧
+    gs T N 2 = dot3 N N * T 2 :=
+  ⟨gs_of_orthogonal_component T N 0 h, gs_of_orthogonal_component T N 1 h,
+   gs_of_orthogonal_component T N 2 h⟩
+
+/-- Componentwise idempotence of the projection (universal). -/
+theorem gs_idempotent_component (T N : Fin 3 → Int) (i : Fin 3) :
+    gs (gs T N) N i = dot3 N N * gs T N i := by
+  have hNG : dot3 N (gs T N) = 0 := by
+    rw [dot3_comm N (gs T N)]
+    exact gs_orthogonal T N
+  have hg : gs (gs T N) N i
+      = dot3 N N * gs T N i - dot3 N (gs T N) * N i := rfl
+  rw [hg, hNG]
+  int_ring
+
+/-- Idempotence of the projection up to `|N|^2` (universal). -/
+theorem gs_idempotent (T N : Fin 3 → Int) :
+    gs (gs T N) N 0 = dot3 N N * gs T N 0 ∧
+    gs (gs T N) N 1 = dot3 N N * gs T N 1 ∧
+    gs (gs T N) N 2 = dot3 N N * gs T N 2 :=
+  ⟨gs_idempotent_component T N 0, gs_idempotent_component T N 1,
+   gs_idempotent_component T N 2⟩
 
 end GeomLibFormal.TangentAlgebra

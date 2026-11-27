@@ -103,11 +103,15 @@ covered by `fallback_axis_y`.
 identities for **all integers** (not a bounded box) using the core
 `Init.Omega` tactic (still mathlib-free): `det2_cyclic`, `det2_cyclic_third`,
 `det2_swap_neg`, `sdir_cyclic`, `tdir_cyclic`, `det2_sneg`, `tdir_sneg`,
-`uv_deriv_u/v` and `uv_system_first/second`, plus the universal vector cores
-`dot3_comm`, `sum_orth`, `gs_orthogonal_factored` and
-`cross_anticommutative`. Fully expanded vector folds (for example
-`dot3 (gs T N) N = 0`) remain bounded-domain checks, because a general
-polynomial-normalization (ring) tactic is outside core Lean.
+`uv_deriv_u/v` and `uv_system_first/second`, plus the universal vector results:
+dot-product commutativity and linearity (`dot3_comm`, `dot3_smul`, `dot3_add`),
+the distributive expansions (`sum_orth`, `sum_sq`, `gs_orthogonal_factored`),
+cross-product anticommutativity (`cross_anticommutative`), and the full
+Gram-Schmidt identities `gs_orthogonal`, `gs_norm_sq`, `gs_add`, `gs_smul`,
+`gs_of_orthogonal` and `gs_idempotent` (with component lemmas). These are proved
+for all integers by a structured reflection: unfold only the outer dot product
+with `rfl`, apply the verified distributive lemma, then close the small scalar
+residual with `int_ring` (a mathlib-free `simp`+`omega` normalization).
 
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
 pattern and establishes, with `decide +native`, dense 20 001-, 100 001- and
