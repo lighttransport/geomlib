@@ -24,6 +24,13 @@ cannot even be *stated* without mathlib. This is a deliberate design choice of
 the repository: checked files are mathlib-free (`formal/GeomLibFormal/*.lean`
 are run with plain `lean` by `formal/check.sh`).
 
+Additional blocking finding: the core prelude (`Init`) and the shipped `Std`
+library also lack `abs` and the generic ordered-ring lemmas (`abs_mul`,
+`mul_le_mul`, `mul_le_mul_of_nonneg_left`, …); those live in Mathlib. So even
+the *interval-arithmetic core* cannot be built in the checked mathlib-free files
+without first reimplementing a sizeable ordered-algebra library. This makes the
+global-bound development unambiguously a mathlib effort.
+
 ## Environment note
 
 `formal/lakefile.lean` requires mathlib `v4.36.0`. The prebuilt mathlibs on
