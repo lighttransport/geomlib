@@ -259,4 +259,55 @@ theorem gs_idempotent (T N : Fin 3 → Int) :
   ⟨gs_idempotent_component T N 0, gs_idempotent_component T N 1,
    gs_idempotent_component T N 2⟩
 
+/-! ### Universal cross-product identities -/
+
+/-- Cross product on triples. -/
+def cross3 (a b : Fin 3 → Int) : Fin 3 → Int := fun i =>
+  match i.val with
+  | 0 => a 1 * b 2 - a 2 * b 1
+  | 1 => a 2 * b 0 - a 0 * b 2
+  | _ => a 0 * b 1 - a 1 * b 0
+
+/-- 3x3 determinant (scalar triple product). -/
+def det3vec (a b c : Fin 3 → Int) : Int :=
+  a 0 * (b 1 * c 2 - b 2 * c 1)
+  - a 1 * (b 0 * c 2 - b 2 * c 0)
+  + a 2 * (b 0 * c 1 - b 1 * c 0)
+
+/-- A cross product is orthogonal to its first factor (universal). -/
+theorem cross_orthogonal_left (a b : Fin 3 → Int) :
+    dot3 (cross3 a b) a = 0 := by
+  have h : dot3 (cross3 a b) a
+      = (a 1 * b 2 - a 2 * b 1) * a 0
+      + (a 2 * b 0 - a 0 * b 2) * a 1
+      + (a 0 * b 1 - a 1 * b 0) * a 2 := rfl
+  rw [h]
+  int_ring
+
+/-- A cross product is orthogonal to its second factor (universal). -/
+theorem cross_orthogonal_right (a b : Fin 3 → Int) :
+    dot3 (cross3 a b) b = 0 := by
+  have h : dot3 (cross3 a b) b
+      = (a 1 * b 2 - a 2 * b 1) * b 0
+      + (a 2 * b 0 - a 0 * b 2) * b 1
+      + (a 0 * b 1 - a 1 * b 0) * b 2 := rfl
+  rw [h]
+  int_ring
+
+/-- The scalar triple product equals the 3x3 determinant (universal). -/
+theorem triple_product (a b c : Fin 3 → Int) :
+    dot3 (cross3 a b) c = det3vec a b c := by
+  have h : dot3 (cross3 a b) c
+      = (a 1 * b 2 - a 2 * b 1) * c 0
+      + (a 2 * b 0 - a 0 * b 2) * c 1
+      + (a 0 * b 1 - a 1 * b 0) * c 2 := rfl
+  rw [h]
+  show (a 1 * b 2 - a 2 * b 1) * c 0
+      + (a 2 * b 0 - a 0 * b 2) * c 1
+      + (a 0 * b 1 - a 1 * b 0) * c 2
+      = a 0 * (b 1 * c 2 - b 2 * c 1)
+        - a 1 * (b 0 * c 2 - b 2 * c 0)
+        + a 2 * (b 0 * c 1 - b 1 * c 0)
+  int_ring
+
 end GeomLibFormal.TangentAlgebra

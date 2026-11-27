@@ -106,9 +106,11 @@ identities for **all integers** (not a bounded box) using the core
 `uv_deriv_u/v` and `uv_system_first/second`, plus the universal vector results:
 dot-product commutativity and linearity (`dot3_comm`, `dot3_smul`, `dot3_add`),
 the distributive expansions (`sum_orth`, `sum_sq`, `gs_orthogonal_factored`),
-cross-product anticommutativity (`cross_anticommutative`), and the full
-Gram-Schmidt identities `gs_orthogonal`, `gs_norm_sq`, `gs_add`, `gs_smul`,
-`gs_of_orthogonal` and `gs_idempotent` (with component lemmas). These are proved
+cross-product anticommutativity and orthogonality (`cross_anticommutative`,
+`cross_orthogonal_left/right`), the scalar triple product (`triple_product`),
+and the full Gram-Schmidt identities `gs_orthogonal`, `gs_norm_sq`, `gs_add`,
+`gs_smul`, `gs_of_orthogonal` and `gs_idempotent` (with component lemmas).
+These are proved
 for all integers by a structured reflection: unfold only the outer dot product
 with `rfl`, apply the verified distributive lemma, then close the small scalar
 residual with `int_ring` (a mathlib-free `simp`+`omega` normalization).
