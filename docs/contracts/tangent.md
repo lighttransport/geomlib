@@ -108,6 +108,7 @@ higher-degree identities in `TangentSpace.lean` remain bounded-domain checks
 (kernel `decide` or `decide +native`).
 
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
-pattern and establishes, with `decide +native`, dense 20 001- and 100 001-point
-error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact `acos(1) = 0`,
-clamping, range `[0, pi]` and the reflection identity `f(x) + f(-x) ~ pi`.
+pattern and establishes, with `decide +native`, dense 20 001-, 100 001- and
+1 000 001-point error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact
+`acos(1) = 0`, clamping, range `[0, pi]` and the reflection identity
+`f(x) + f(-x) ~ pi`.

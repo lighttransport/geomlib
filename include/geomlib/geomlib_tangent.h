@@ -55,10 +55,10 @@ typedef struct {
  *
  * Evaluates acos(x) ≈ sqrt(1-|x|) * P(|x|) with a degree-6 polynomial P and
  * reflects negative arguments via pi - r. Inputs outside [-1, 1] are clamped.
- * The float32 error stays below 1e-6 on dense grids (a 20 001-point certificate
- * is machine checked in formal/GeomLibFormal/TangentApprox.lean; the test scans
- * 200 001 points). Used for angle weighting where the libm acosf call is
- * unnecessary.
+ * The float32 error stays below 1e-6 on dense grids (certificates up to one
+ * million points are machine checked in
+ * formal/GeomLibFormal/TangentApprox.lean; the test scans 200 001 points).
+ * Used for angle weighting where the libm acosf call is unnecessary.
  */
 float geomlib_tangent_acos(float x);
 

@@ -91,6 +91,10 @@ theorem fastAcos_zero :
 theorem fastAcos_error_100001 : boundOk 100000 1.0e-6 = true := by
   decide +native
 
+/-- A million-point certificate of the same bound. -/
+theorem fastAcos_error_1000001 : boundOk 1000000 1.0e-6 = true := by
+  decide +native
+
 /-- `rangeOk n` holds when the approximation stays in `[0, pi]` on the grid. -/
 def rangeOk (n : Nat) : Bool :=
   (List.range (n + 1)).all (fun k =>
