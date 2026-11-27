@@ -221,5 +221,6 @@
 #include "geomlib_circle_ellipse.h"
 #include "geomlib_geodesic_mmp.h"
 #include "geomlib_metric.h"
+#include "geomlib_tangent.h"
 
 #endif /* GEOMLIB_H */

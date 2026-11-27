@@ -201,4 +201,5 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_circle_ellipse.c
     ${GEOMLIB_ROOT}/src/geomlib_geodesic_mmp.c
     ${GEOMLIB_ROOT}/src/geomlib_metric.c
+    ${GEOMLIB_ROOT}/src/geomlib_tangent.c
 )

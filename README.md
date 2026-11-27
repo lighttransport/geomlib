@@ -8,6 +8,7 @@ A portable geometry processing library in C++17 with core functions implemented 
 - **Linear Solvers**: Gaussian elimination, LU decomposition, Conjugate Gradient, Jacobi iteration
 - **Mesh Processing**: Triangle meshes, polygon meshes, primitive generation
 - **Geometry Processing**: Heat-method geodesics, HC/Taubin smoothing, Loop and modified Butterfly subdivision, point-cloud reconstruction
+- **Tangent Spaces**: Streaming per-vertex SWTA tangents and Mikkelsen-compatible per-corner tangents for normal mapping
 - **No External Dependencies**: Custom linear algebra implementation (no Eigen required)
 - **C++17 Compatible**: No RTTI, no C++ exceptions
 - **Cross-platform**: Core functions in C for maximum portability
@@ -457,6 +458,8 @@ checked specifications:
 - `GeomLibFormal/Delaunay.lean` — in-circle translation, swap, scaling and
   rotation axioms verified over a bounded integer domain.
 - `GeomLibFormal/Topology.lean` — combinatorial map inverse and ∂² cancellation.
+- `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
+  determinants, Gram-Schmidt orthogonality and accumulation order independence.
 
 Check them with `lean formal/GeomLibFormal/*.lean` (Lean 4.36). A
 `lakefile.lean` declaring mathlib is provided for larger future developments,

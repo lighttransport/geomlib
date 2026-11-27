@@ -1865,6 +1865,52 @@ val metricDemo() {
     return result;
 }
 
+val tangentDemo() {
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 4, 2);
+    geomlib_vec3 n = geomlib_vec3_create(0, 0, 1);
+    const float us[4] = {0, 1, 1, 0};
+    const float vs[4] = {0, 0, 1, 1};
+    for (int i = 0; i < 4; ++i) {
+        geomlib_vec3 p = geomlib_vec3_create(us[i], vs[i], 0);
+        geomlib_vec2 uv = geomlib_vec2_create(us[i], vs[i]);
+        geomlib_trimesh_add_vertex(&mesh, p, &n, &uv);
+    }
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&mesh, 0, 2, 3);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc1 = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    int rc2 = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+
+    bool ok = rc1 == GEOMLIB_MESH_SUCCESS && rc2 == GEOMLIB_MESH_SUCCESS &&
+              f.count == 4 && m.count == 6;
+    if (ok) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            if (std::fabs(t.x - 1.0f) > 1e-4f || std::fabs(t.y) > 1e-4f ||
+                std::fabs(t.z) > 1e-4f || std::fabs(t.w - 1.0f) > 1e-4f)
+                ok = false;
+        }
+    }
+
+    val result = val::object();
+    result.set("success", ok);
+    result.set("streamingCount", static_cast<int>(f.count));
+    result.set("mikktspaceCount", static_cast<int>(m.count));
+    if (f.count > 0) {
+        result.set("tangentX", f.tangents[0].x);
+        result.set("tangentW", f.tangents[0].w);
+    }
+    geomlib_tangent_field_free(&f);
+    geomlib_tangent_field_free(&m);
+    geomlib_trimesh_free(&mesh);
+    return result;
+}
+
 val geodesicMmpDemo() {
     geomlib_trimesh cube;
     geomlib_trimesh_init(&cube, 8, 12);
@@ -4730,6 +4776,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("circleEllipseDemo", &circleEllipseDemo);
     function("geodesicMmpDemo", &geodesicMmpDemo);
     function("metricDemo", &metricDemo);
+    function("tangentDemo", &tangentDemo);
     function("reconstructRBF", &reconstructRBF);
 
     // Memory-buffer I/O and robust predicates

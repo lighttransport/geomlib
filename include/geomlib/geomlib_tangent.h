@@ -1,0 +1,97 @@
+/*
+ * geomlib - Tangent-space frames for triangle meshes
+ *
+ * UV-aligned per-vertex and per-face-corner tangent frames for normal
+ * mapping. Provides two algorithms:
+ *
+ *   - geomlib_tangent_compute_streaming(): SWTA, a single-pass,
+ *     O(vertex_count) auxiliary-memory algorithm for pre-split meshes.
+ *     Emits per-vertex tangent (+handedness) and flags seam vertices.
+ *   - geomlib_mikktspace_compute(): a Mikkelsen-compatible, per-corner,
+ *     order-independent algorithm that welds vertices, averages by corner
+ *     angle, and handles mirrored UVs and degenerate faces.
+ *
+ * Tangent output is a vec4 whose xyz is a unit tangent and whose w is the
+ * handedness sign (+1/-1); the bitangent is B = w * cross(N, T). Meshes must
+ * carry per-vertex normals and texture coordinates. Because geomlib stores a
+ * single UV per vertex, UV seams must be pre-split into distinct vertices.
+ */
+
+#ifndef GEOMLIB_TANGENT_H
+#define GEOMLIB_TANGENT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "geomlib_mesh.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Per-vertex diagnostic flags (streaming algorithm, per-vertex mode). */
+#define GEOMLIB_TANGENT_FLAG_DEGENERATE 0x1u /* no valid non-degenerate incident face */
+#define GEOMLIB_TANGENT_FLAG_SEAM       0x2u /* conflicting UV orientation at vertex  */
+#define GEOMLIB_TANGENT_FLAG_ZERO_UV    0x4u /* all incident UV areas are zero       */
+
+typedef struct {
+    geomlib_vec4 *tangents;   /* xyz = unit tangent, w = handedness sign (+/-1)  */
+    geomlib_vec3 *bitangents; /* optional unit bitangent B = w*cross(N,T), or NULL */
+    uint8_t      *flags;      /* per-vertex flags (per-vertex mode), else NULL   */
+    size_t        count;      /* vertex_count or 3 * triangle_count              */
+    bool          per_corner; /* true when count is a per-corner array           */
+} geomlib_tangent_field;
+
+typedef struct {
+    bool compute_bitangent;       /* also fill bitangents (default false)        */
+    bool per_corner;              /* streaming: emit 3*T corners (default false) */
+    bool compute_missing_normals; /* temp normals when mesh->normals == NULL     */
+    bool zero_fallback;           /* (1,0,0) for isolated degenerate vertices    */
+} geomlib_tangent_options;
+
+geomlib_tangent_options geomlib_tangent_options_default(void);
+
+/* Allocate an output field. `count` is vertex_count or 3*triangle_count. */
+geomlib_tangent_field geomlib_tangent_field_create(size_t count, bool per_corner);
+void geomlib_tangent_field_free(geomlib_tangent_field *f);
+
+/*
+ * Streaming Weighted Tangent Accumulation (SWTA).
+ *
+ * One pass over triangles accumulates angle-weighted UV derivatives per vertex
+ * using two vec3 accumulators and one orientation byte per vertex, then
+ * orthogonalizes against the vertex normal (Gram-Schmidt). No per-triangle or
+ * per-corner scratch memory is allocated.
+ *
+ * Requires mesh->texcoords; normals are computed into a temporary buffer when
+ * mesh->normals is NULL and compute_missing_normals is set. When a vertex is
+ * incident to triangles of both UV orientations (a mirrored UV seam) the
+ * result is undefined for that vertex; GEOMLIB_TANGENT_FLAG_SEAM is set so the
+ * caller can split it. `flags` is only produced in per-vertex mode.
+ */
+int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
+                                      const geomlib_tangent_options *opts,
+                                      geomlib_tangent_field *out);
+
+/*
+ * Mikkelsen-compatible tangent spaces (per-corner, unindexed output).
+ *
+ * Welds vertices that are bit-identical in position, normal and UV, computes
+ * raw per-face tangents from UV gradients, averages them per
+ * (welded vertex, UV orientation) group weighted by corner angle, then
+ * orthonormalizes against the vertex normal. Every face corner receives one
+ * vec4. Degenerate faces inherit a neighbouring frame. Results are independent
+ * of face and vertex order.
+ *
+ * `opts->per_corner` is ignored; output is always 3 * triangle_count.
+ */
+int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
+                               const geomlib_tangent_options *opts,
+                               geomlib_tangent_field *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GEOMLIB_TANGENT_H */

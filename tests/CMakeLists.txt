@@ -769,3 +769,7 @@ add_test(NAME test_geodesic_mmp COMMAND test_geodesic_mmp)
 add_executable(test_metric test_metric.cpp)
 target_link_libraries(test_metric PRIVATE geomlib)
 add_test(NAME test_metric COMMAND test_metric)
+
+add_executable(test_tangent test_tangent.cpp)
+target_link_libraries(test_tangent PRIVATE geomlib)
+add_test(NAME test_tangent COMMAND test_tangent)

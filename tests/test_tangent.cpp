@@ -1,0 +1,414 @@
+/*
+ * Tangent-space tests: SWTA per-vertex frames and Mikkelsen-compatible
+ * per-corner tangents on analytic fixtures (flat, mirrored, rotated),
+ * a UV-mapped sphere, degenerate faces, mirror seams and order independence.
+ */
+#include <geomlib/geomlib_mesh.h>
+#include <geomlib/geomlib_tangent.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+static int failures = 0;
+static void check(bool ok, const char *name)
+{
+    if (!ok) {
+        std::printf("FAIL %s\n", name);
+        failures++;
+    }
+}
+
+static float dot3(geomlib_vec3 a, geomlib_vec3 b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static bool near(float a, float b, float eps = 1e-4f)
+{
+    return std::fabs(a - b) <= eps;
+}
+
+static bool finite3(geomlib_vec3 v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+static bool valid_frame(geomlib_vec3 t, geomlib_vec3 n, float w)
+{
+    return finite3(t) && near(std::sqrt(dot3(t, t)), 1.0f) &&
+           std::fabs(dot3(t, n)) < 1e-4f && near(std::fabs(w), 1.0f);
+}
+
+/* Build a planar quad spanned by U, V from origin O with UV = (u, v). */
+static geomlib_trimesh make_quad(geomlib_vec3 origin, geomlib_vec3 U,
+                                 geomlib_vec3 V, bool mirror_u)
+{
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 4, 2);
+    geomlib_vec3 n = geomlib_vec3_normalize(geomlib_vec3_cross(U, V));
+    const float us[4] = {0.0f, 1.0f, 1.0f, 0.0f};
+    const float vs[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    for (int i = 0; i < 4; ++i) {
+        geomlib_vec3 p = geomlib_vec3_add(origin, geomlib_vec3_add(
+            geomlib_vec3_mul(U, us[i]), geomlib_vec3_mul(V, vs[i])));
+        geomlib_vec2 uv = {mirror_u ? -us[i] : us[i], vs[i]};
+        geomlib_trimesh_add_vertex(&mesh, p, &n, &uv);
+    }
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&mesh, 0, 2, 3);
+    return mesh;
+}
+
+static void test_flat_quad()
+{
+    geomlib_vec3 O = {0, 0, 0};
+    geomlib_vec3 U = {1, 0, 0};
+    geomlib_vec3 V = {0, 1, 0};
+    geomlib_trimesh mesh = make_quad(O, U, V, false);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "flat: streaming succeeds");
+    check(f.count == mesh.vertex_count && !f.per_corner, "flat: per-vertex field");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(near(t3.x, 1.0f) && near(t3.y, 0.0f) && near(t3.z, 0.0f),
+                  "flat: tangent is +u");
+            check(near(t.w, 1.0f), "flat: positive handedness");
+            check(valid_frame(t3, mesh.normals[i], t.w), "flat: unit/orthogonal");
+            check(f.bitangents != nullptr &&
+                  near(f.bitangents[i].x, 0.0f) &&
+                  near(f.bitangents[i].y, 1.0f) &&
+                  near(f.bitangents[i].z, 0.0f),
+                  "flat: bitangent is +v");
+            check(f.flags != nullptr && f.flags[i] == 0, "flat: no flags");
+        }
+    }
+    geomlib_tangent_field_free(&f);
+
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    rc = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+    check(rc == GEOMLIB_MESH_SUCCESS, "flat: mikktspace succeeds");
+    check(m.count == mesh.triangle_count * 3 && m.per_corner,
+          "flat: mikktspace per-corner count");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < m.count; ++i) {
+            geomlib_vec4 t = m.tangents[i];
+            check(near(t.x, 1.0f) && near(t.y, 0.0f) && near(t.z, 0.0f) &&
+                  near(t.w, 1.0f), "flat: mikktspace corner frame");
+        }
+    }
+    geomlib_tangent_field_free(&m);
+
+    /* Streaming per-corner broadcast without bitangents (aliasing guard). */
+    geomlib_tangent_options co = geomlib_tangent_options_default();
+    co.per_corner = true;
+    geomlib_tangent_field cf = geomlib_tangent_field_create(0, true);
+    rc = geomlib_tangent_compute_streaming(&mesh, &co, &cf);
+    check(rc == GEOMLIB_MESH_SUCCESS && cf.count == mesh.triangle_count * 3 &&
+          cf.per_corner, "flat: streaming per-corner count");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < cf.count; ++i) {
+            geomlib_vec4 t = cf.tangents[i];
+            check(near(t.x, 1.0f) && near(t.y, 0.0f) && near(t.z, 0.0f) &&
+                  near(t.w, 1.0f), "flat: streaming per-corner frame");
+        }
+    }
+    geomlib_tangent_field_free(&cf);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_mirrored_quad()
+{
+    geomlib_vec3 O = {0, 0, 0};
+    geomlib_vec3 U = {1, 0, 0};
+    geomlib_vec3 V = {0, 1, 0};
+    geomlib_trimesh mesh = make_quad(O, U, V, true);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "mirror: streaming succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(near(t.w, -1.0f), "mirror: negative handedness");
+            check(valid_frame(t3, mesh.normals[i], t.w), "mirror: unit/orthogonal");
+            check(f.bitangents != nullptr &&
+                  near(f.bitangents[i].y, 1.0f), "mirror: bitangent stays +v");
+            check(f.flags != nullptr && f.flags[i] == 0,
+                  "mirror: uniform orientation is not a seam");
+        }
+    }
+    geomlib_tangent_field_free(&f);
+
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    rc = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+    check(rc == GEOMLIB_MESH_SUCCESS, "mirror: mikktspace succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < m.count; ++i)
+            check(near(m.tangents[i].w, -1.0f), "mirror: mikktspace sign");
+    }
+    geomlib_tangent_field_free(&m);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_rotated_quad()
+{
+    const float theta = 0.78539816339f; /* 45 degrees about z */
+    float c = std::cos(theta), s = std::sin(theta);
+    geomlib_vec3 O = {1.0f, 2.0f, 3.0f};
+    geomlib_vec3 U = {c, s, 0.0f};
+    geomlib_vec3 V = {-s, c, 0.0f};
+    geomlib_trimesh mesh = make_quad(O, U, V, false);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "rotate: streaming succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(near(dot3(t3, U), 1.0f), "rotate: tangent follows +u");
+            check(near(dot3(t3, V), 0.0f), "rotate: tangent perpendicular to +v");
+            check(near(t.w, 1.0f), "rotate: positive handedness");
+            check(valid_frame(t3, mesh.normals[i], t.w), "rotate: unit/orthogonal");
+            check(f.bitangents != nullptr && near(dot3(f.bitangents[i], V), 1.0f),
+                  "rotate: bitangent follows +v");
+        }
+    }
+    geomlib_tangent_field_free(&f);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_sphere()
+{
+    geomlib_trimesh mesh;
+    if (geomlib_create_sphere(&mesh, 1.0f, 16, 8) != GEOMLIB_MESH_SUCCESS) {
+        check(false, "sphere: created");
+        return;
+    }
+    /* Generate spherical UVs (seam duplicated by the sphere grid). */
+    geomlib_vec2 *uv = (geomlib_vec2 *)std::calloc(mesh.vertex_count,
+                                                    sizeof(geomlib_vec2));
+    for (size_t i = 0; i < mesh.vertex_count; ++i) {
+        geomlib_vec3 p = mesh.vertices[i];
+        float theta = std::atan2(p.z, p.x);
+        float phi = std::acos(std::fmax(-1.0f, std::fmin(1.0f, p.y)));
+        uv[i].x = theta / (2.0f * 3.14159265358979f) + 0.5f;
+        uv[i].y = phi / 3.14159265358979f;
+    }
+    std::free(mesh.texcoords);
+    mesh.texcoords = uv;
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "sphere: streaming succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        bool all_ok = true;
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            if (!valid_frame(t3, mesh.normals[i], t.w)) all_ok = false;
+            if (f.bitangents && !finite3(f.bitangents[i])) all_ok = false;
+        }
+        check(all_ok, "sphere: all streaming frames finite/unit/orthogonal");
+    }
+    geomlib_tangent_field_free(&f);
+
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    rc = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+    check(rc == GEOMLIB_MESH_SUCCESS, "sphere: mikktspace succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        bool all_ok = true;
+        for (size_t i = 0; i < m.count; ++i) {
+            geomlib_vec4 t = m.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            size_t vertex = mesh.indices[i];
+            if (!valid_frame(t3, mesh.normals[vertex], t.w)) all_ok = false;
+        }
+        check(all_ok, "sphere: all mikktspace frames finite/unit/orthogonal");
+    }
+    geomlib_tangent_field_free(&m);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_degenerate()
+{
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 3, 1);
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv = {0, 0};
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 0, 0), &n, &uv);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 0, 0), &n, &uv);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 1, 0), &n, &uv);
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_bitangent = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "degenerate: streaming succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(valid_frame(t3, mesh.normals[i], t.w),
+                  "degenerate: fallback frame is valid");
+            check(f.flags != nullptr &&
+                  (f.flags[i] & GEOMLIB_TANGENT_FLAG_DEGENERATE) &&
+                  (f.flags[i] & GEOMLIB_TANGENT_FLAG_ZERO_UV),
+                  "degenerate: flags reported");
+        }
+    }
+    geomlib_tangent_field_free(&f);
+
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    rc = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+    check(rc == GEOMLIB_MESH_SUCCESS, "degenerate: mikktspace succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < m.count; ++i) {
+            geomlib_vec4 t = m.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(finite3(t3) && near(std::sqrt(dot3(t3, t3)), 1.0f),
+                  "degenerate: mikktspace fallback finite/unit");
+        }
+    }
+    geomlib_tangent_field_free(&m);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_mirror_seam()
+{
+    /* Two triangles sharing vertex 1 with opposite UV winding. */
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 5, 2);
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv0 = {0, 0}, uv1 = {1, 0}, uv2 = {0, 1};
+    geomlib_vec2 uv3 = {2, 0}, uv4 = {1, -1};
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(2, 0, 0), &n, &uv3);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 1, 0), &n, &uv4);
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2); /* det > 0 */
+    geomlib_trimesh_add_triangle(&mesh, 1, 3, 4); /* det < 0 */
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "seam: streaming succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(f.flags != nullptr && (f.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM),
+              "seam: shared vertex flagged");
+    }
+    geomlib_tangent_field_free(&f);
+
+    geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+    rc = geomlib_mikktspace_compute(&mesh, nullptr, &m);
+    check(rc == GEOMLIB_MESH_SUCCESS, "seam: mikktspace succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        /* Triangle 0 corners: +1; triangle 1 corners: -1. */
+        check(near(m.tangents[0].w, 1.0f) && near(m.tangents[1].w, 1.0f) &&
+              near(m.tangents[2].w, 1.0f), "seam: first triangle handedness +1");
+        check(near(m.tangents[3].w, -1.0f) && near(m.tangents[4].w, -1.0f) &&
+              near(m.tangents[5].w, -1.0f), "seam: mirrored triangle handedness -1");
+    }
+    geomlib_tangent_field_free(&m);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_order_independence()
+{
+    /* A well-conditioned UV-mapped heightfield: single chart, no poles. */
+    const int N = 8;
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, (size_t)(N + 1) * (N + 1), (size_t)(2 * N * N));
+    for (int j = 0; j <= N; ++j) {
+        for (int i = 0; i <= N; ++i) {
+            float u = (float)i / (float)N;
+            float v = (float)j / (float)N;
+            geomlib_vec3 p = {u, v, 0.2f * std::sin(3.0f * u) * std::cos(3.0f * v)};
+            geomlib_vec2 t = {u, v};
+            geomlib_trimesh_add_vertex(&mesh, p, nullptr, &t);
+        }
+    }
+    auto vid = [&](int i, int j) { return (uint32_t)(j * (N + 1) + i); };
+    for (int j = 0; j < N; ++j) {
+        for (int i = 0; i < N; ++i) {
+            geomlib_trimesh_add_triangle(&mesh, vid(i, j), vid(i + 1, j), vid(i + 1, j + 1));
+            geomlib_trimesh_add_triangle(&mesh, vid(i, j), vid(i + 1, j + 1), vid(i, j + 1));
+        }
+    }
+    geomlib_trimesh_compute_normals(&mesh);
+
+    size_t T = mesh.triangle_count;
+    std::vector<uint32_t> reordered(T * 3);
+    for (size_t t = 0; t < T; ++t) {
+        size_t src = T - 1 - t;
+        reordered[t * 3 + 0] = mesh.indices[src * 3 + 1];
+        reordered[t * 3 + 1] = mesh.indices[src * 3 + 2];
+        reordered[t * 3 + 2] = mesh.indices[src * 3 + 0];
+    }
+    geomlib_trimesh alt = mesh;
+    alt.indices = reordered.data();
+    alt.triangle_count = T;
+    alt.triangle_capacity = T;
+
+    geomlib_tangent_field a = geomlib_tangent_field_create(0, true);
+    geomlib_tangent_field b = geomlib_tangent_field_create(0, true);
+    int rca = geomlib_mikktspace_compute(&mesh, nullptr, &a);
+    int rcb = geomlib_mikktspace_compute(&alt, nullptr, &b);
+    check(rca == GEOMLIB_MESH_SUCCESS && rcb == GEOMLIB_MESH_SUCCESS,
+          "order: both computations succeed");
+    bool consistent = true;
+    if (rca == GEOMLIB_MESH_SUCCESS && rcb == GEOMLIB_MESH_SUCCESS) {
+        for (size_t t = 0; t < T; ++t) {
+            size_t dst = T - 1 - t;
+            for (size_t k = 0; k < 3; ++k) {
+                /* original corner k lives at new corner (k+2)%3 */
+                geomlib_vec4 ta = a.tangents[t * 3 + k];
+                geomlib_vec4 tb = b.tangents[dst * 3 + ((k + 2) % 3)];
+                if (!(near(ta.x, tb.x, 1e-5f) && near(ta.y, tb.y, 1e-5f) &&
+                      near(ta.z, tb.z, 1e-5f) && near(ta.w, tb.w, 1e-5f))) {
+                    consistent = false;
+                }
+            }
+        }
+    }
+    check(consistent, "order: mikktspace is order independent");
+    geomlib_tangent_field_free(&a);
+    geomlib_tangent_field_free(&b);
+    geomlib_trimesh_free(&mesh);
+}
+
+int main(void)
+{
+    test_flat_quad();
+    test_mirrored_quad();
+    test_rotated_quad();
+    test_sphere();
+    test_degenerate();
+    test_mirror_seam();
+    test_order_independence();
+
+    if (failures != 0) {
+        std::printf("%d tangent test(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("All tangent tests passed\n");
+    return 0;
+}

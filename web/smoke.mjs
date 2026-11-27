@@ -98,6 +98,11 @@ const met = m.metricDemo();
 check(met.success && Math.abs(met.distance - Math.sqrt(34)) < 1e-4,
       'anisotropic metric distance is exact in WASM');
 
+// Tangent spaces (SWTA per-vertex and Mikkelsen-compatible per-corner)
+const tan = m.tangentDemo();
+check(tan.success && tan.streamingCount === 4 && tan.mikktspaceCount === 6,
+      'tangent frames are generated in WASM');
+
 // MMP continuous geodesic
 const mmp = m.geodesicMmpDemo();
 check(mmp.success && Math.abs(mmp.length - Math.sqrt(5)) < 1e-4,

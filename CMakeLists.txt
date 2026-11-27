@@ -65,6 +65,8 @@ endif()
 if(GEOMLIB_BUILD_BENCHMARKS)
     add_executable(benchmark_sdf scripts/benchmark_sdf.c)
     target_link_libraries(benchmark_sdf PRIVATE geomlib)
+    add_executable(benchmark_tangent scripts/benchmark_tangent.c)
+    target_link_libraries(benchmark_tangent PRIVATE geomlib)
 endif()
 
 # Installation

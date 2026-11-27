@@ -192,4 +192,6 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Circle–ellipse overlap](circle_ellipse.md) — done (Wave 3).
 - [MMP continuous geodesic](geodesic_mmp.md) — done (Wave 3).
 - [Anisotropic metric tensors](metric.md) — done (Wave 3).
+- [Streaming tangent accumulation](tangent.md) — done (Wave 4).
+- [Mikkelsen-compatible tangent spaces](mikktspace.md) — done (Wave 4).
 - Future: anisotropic metric-tensor remeshing (restricted Voronoi diagrams).
