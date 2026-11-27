@@ -13,6 +13,21 @@
   reproduces all 2049 entries **bit-for-bit**, and a 200 001-point scan against
   `acosf` observes a maximum error of `4.77e-7`.
 
+### Mathlib workspace (optional) — first milestone done
+
+`formal/mathlib/GlobalAcos.lean` (separate, Mathlib-dependent, not run by
+`check.sh`) implements the verified interval foundation and proves, globally on
+`[0, 1]`:
+
+- `CI` — sound centered-interval arithmetic (`mem_add`, `mem_mul`);
+- `CI.horner_sound` — sound interval-Horner polynomial evaluation;
+- `P_pos`, `P_lt_two` — the polynomial factor `P` is positive and `< 2`;
+- `g_bounds` — `sqrt (1 - x) * P x ∈ [0, PUnit.c + PUnit.r]`.
+
+These are whole-interval facts, not samples. The remaining step is the
+`Real.arccos` comparison (certified arccos enclosures on a partition), described
+below.
+
 ## Why a *global* proof is not expressible in the core
 
 Core Lean (the toolchain the checked files use) has no `Real`, no
