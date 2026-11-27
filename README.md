@@ -454,6 +454,9 @@ checked specifications:
 - `GeomLibFormal/MarchingCubes.lean` — verified cube-face parity, crossing
   parity, complement symmetry and bound; `formal/gen_mc_table.lean` emits
   `include/geomlib/generated/mc_table.h` from those definitions.
+- `formal/gen_tangent_acos.lean` emits
+  `include/geomlib/generated/tangent_acos_table.h` from the verified arccosine
+  model; `test_tangent` checks the C implementation reproduces it bit-for-bit.
 - `GeomLibFormal/Predicates.lean` — exact integer determinant specifications.
 - `GeomLibFormal/Delaunay.lean` — in-circle translation, swap, scaling and
   rotation axioms verified over a bounded integer domain.
