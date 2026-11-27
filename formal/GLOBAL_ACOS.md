@@ -1,0 +1,68 @@
+# Global arccosine error bound — status and plan
+
+## What is verified today (core Lean, mathlib-free)
+
+- `GeomLibFormal/TangentApprox.lean`: the float32 arccosine approximation
+  `fastAcos` is within `1e-6` of `Float32.acos` on dense grids of 20 001,
+  100 001 and **1 000 001** points (`decide +native`), plus endpoint, clamp,
+  range and reflection identities.
+- `GeomLibFormal/TangentAlgebra.lean`: the whole tangent algebra is proved for
+  **all integers** (UV gradients, Gram–Schmidt, cross product).
+- `formal/gen_tangent_acos.lean` emits
+  `include/geomlib/generated/tangent_acos_table.h`; `tests/test_tangent.cpp`
+  reproduces all 2049 entries **bit-for-bit**, and a 200 001-point scan against
+  `acosf` observes a maximum error of `4.77e-7`.
+
+## Why a *global* proof is not expressible in the core
+
+Core Lean (the toolchain the checked files use) has no `Real`, no
+`Real.acos`, and no transcendental functions. The intended statement
+
+    ∀ x ∈ [-1, 1], |fastAcos x - Real.acos x| ≤ 1e-6
+
+cannot even be *stated* without mathlib. This is a deliberate design choice of
+the repository: checked files are mathlib-free (`formal/GeomLibFormal/*.lean`
+are run with plain `lean` by `formal/check.sh`).
+
+## Environment note
+
+`formal/lakefile.lean` requires mathlib `v4.36.0`. The prebuilt mathlibs on
+this machine are `v4.35.0`
+(`tinyobjloader/formal/.lake/packages/mathlib`,
+`tinyvdbio/lean/.lake/packages/mathlib`) and are version-incompatible.
+Building mathlib `v4.36.0` from source is a large, long-running task.
+
+## Design for a verified global bound (optional mathlib development)
+
+A realistic route is a *verified interval certificate*, separating exact
+computation from the analytic interface:
+
+1. **Exact rational interval arithmetic** — `Interval := Rat × Rat` with
+   kernel-checked soundness lemmas for `+`, `-`, `*`, and `sqrt` enclosures via
+   `lo^2 ≤ z ≤ hi^2`.
+2. **Partition** `[-1, 1]` into `N` subintervals. On each, enclose
+   `(1 - x) * P(x)^2` with interval Horner evaluation; bound
+   `sqrt (1 - |x|)` from the squared enclosure; reflect the sign branch with
+   `pi - r`.
+3. **Reference `acos`** — on `[x₀, x₁]`, use monotonicity
+   (`acos x ∈ [acos x₁, acos x₀]`) together with rational endpoint enclosures
+   produced by an independent high-precision generator (a *trusted analytic
+   input*, exactly like golden vectors, but with global coverage rather than
+   sampling).
+4. **Cover** the partition and take the maximum interval width; conclude
+   `|fastAcos x - acos x| ≤ ε` on the whole interval.
+
+The only non-kernel-checked inputs are (3) the monotonicity of `Real.acos` and
+the endpoint enclosures; everything else is exact rational arithmetic checked
+by Lean. With mathlib, steps (1)–(4) can be stated against `Real.acos`.
+
+Suggested location: `formal/mathlib/GlobalAcos.lean`, excluded from
+`formal/check.sh` (which globs `formal/GeomLibFormal/*.lean`) and built only in
+the optional mathlib workspace.
+
+## Recommendation
+
+Keep the core mathlib-free and retain the dense certificate + bit-exact
+refinement as the shipped guarantee. Add the mathlib interval-certificate
+development separately if a *global* real-analytic statement is required; that
+is a distinct, larger project.

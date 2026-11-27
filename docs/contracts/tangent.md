@@ -72,7 +72,10 @@ unit tangents orthogonal to the normals; an all-zero-UV triangle produces a
 valid fallback frame with `DEGENERATE|ZERO_UV`; a mirror seam sets `SEAM` on the
 shared vertex. `geomlib_tangent_acos` is scanned over 200 001 points against
 `acosf` (observed maximum error 4.8e-7, asserted below 1e-6) and checked for
-endpoints, clamping and monotonicity. WASM smoke checks `tangentDemo().success`.
+endpoints, clamping and monotonicity. A refinement check regenerates
+`include/geomlib/generated/tangent_acos_table.h` from the verified Lean model
+(`formal/gen_tangent_acos.lean`) and asserts the C implementation reproduces all
+2049 entries bit-for-bit. WASM smoke checks `tangentDemo().success`.
 
 ## Lean target
 
@@ -119,4 +122,7 @@ residual with `int_ring` (a mathlib-free `simp`+`omega` normalization).
 pattern and establishes, with `decide +native`, dense 20 001-, 100 001- and
 1 000 001-point error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact
 `acos(1) = 0`, clamping, range `[0, pi]` and the reflection identity
-`f(x) + f(-x) ~ pi`.
+`f(x) + f(-x) ~ pi`. A *global* real-analytic bound is not expressible in the
+mathlib-free core (no `Real.acos`); the exact status, environment constraint and
+verified interval-certificate design are recorded in
+[`formal/GLOBAL_ACOS.md`](../../formal/GLOBAL_ACOS.md).
