@@ -99,6 +99,14 @@ orthogonal-fix and idempotence (`gs_smul`, `gs_add`, `gs_norm_sq`,
 (`triple_product`, `cross_anticommutative`). The second fallback branch is
 covered by `fallback_axis_y`.
 
+`formal/GeomLibFormal/TangentAlgebra.lean` proves the scalar UV-gradient
+identities for **all integers** (not a bounded box) using the core
+`Init.Omega` tactic (still mathlib-free): `det2_cyclic`, `det2_cyclic_third`,
+`det2_swap_neg`, `sdir_cyclic`, `tdir_cyclic`, `det2_sneg`, `tdir_sneg`,
+`uv_deriv_u/v` and `uv_system_first/second`. The vector-valued and
+higher-degree identities in `TangentSpace.lean` remain bounded-domain checks
+(kernel `decide` or `decide +native`).
+
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
 pattern and establishes, with `decide +native`, dense 20 001- and 100 001-point
 error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact `acos(1) = 0`,

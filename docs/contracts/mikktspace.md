@@ -59,7 +59,8 @@ checks `tangentDemo().success`.
 UV-gradient correctness, cyclic/mirror determinant behaviour, Gram-Schmidt
 orthogonality and the parallel characterization, fallback non-degeneracy,
 handedness fixtures, welding equivalence, conflict-free orientation consistency
-and permutation-invariant weighted accumulation. The angle approximation is
-certified in `formal/GeomLibFormal/TangentApprox.lean` (dense float32 error
-certificate below `1e-6`). Welding and hash-table behaviour are implementation
-details covered by the order-independence test.
+and permutation-invariant weighted accumulation. The scalar UV-gradient algebra
+is also proved for all integers in `formal/GeomLibFormal/TangentAlgebra.lean`.
+The angle approximation is certified in `formal/GeomLibFormal/TangentApprox.lean`
+(dense float32 error certificate below `1e-6`). Welding and hash-table behaviour
+are implementation details covered by the order-independence test.
