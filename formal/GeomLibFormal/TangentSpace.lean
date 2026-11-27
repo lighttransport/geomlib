@@ -365,4 +365,67 @@ theorem fallback_axis_y :
     gs (mkvec 0 1 0) (mkvec 1 0 0) 2 = 0 := by
   decide
 
+/-! ### Gram-Schmidt structural identities -/
+
+/-- Squared norm of the Gram-Schmidt result:
+    `|gs T N|^2 = |N|^2 * (|T|^2 |N|^2 - (T.N)^2)`. -/
+theorem gs_norm_sq :
+    ∀ (t0 t1 t2 n0 n1 n2 : Fin 4),
+      let T := bvec t0 t1 t2
+      let N := bvec n0 n1 n2
+      dot3 (gs T N) (gs T N)
+      = dot3 N N * (dot3 T T * dot3 N N - dot3 T N * dot3 T N) := by
+  decide +native
+
+/-- Gram-Schmidt leaves an already-orthogonal tangent unchanged up to `|N|^2`. -/
+theorem gs_of_orthogonal :
+    ∀ (t0 t1 t2 n0 n1 n2 : Fin 4),
+      let T := bvec t0 t1 t2
+      let N := bvec n0 n1 n2
+      dot3 T N = 0 →
+      (gs T N 0 = dot3 N N * T 0 ∧
+       gs T N 1 = dot3 N N * T 1 ∧
+       gs T N 2 = dot3 N N * T 2) := by
+  decide +native
+
+/-- Gram-Schmidt is idempotent up to the `|N|^2` scale. -/
+theorem gs_idempotent :
+    ∀ (t0 t1 t2 n0 n1 n2 : Fin 4),
+      let T := bvec t0 t1 t2
+      let N := bvec n0 n1 n2
+      (gs (gs T N) N 0 = dot3 N N * gs T N 0 ∧
+       gs (gs T N) N 1 = dot3 N N * gs T N 1 ∧
+       gs (gs T N) N 2 = dot3 N N * gs T N 2) := by
+  decide +native
+
+/-! ### Cross product and determinant -/
+
+/-- 3x3 determinant (scalar triple product). -/
+def det3vec (a b c : Fin 3 → Int) : Int :=
+  a 0 * (b 1 * c 2 - b 2 * c 1)
+  - a 1 * (b 0 * c 2 - b 2 * c 0)
+  + a 2 * (b 0 * c 1 - b 1 * c 0)
+
+/-- The cross product relates to the determinant by the scalar triple product. -/
+theorem triple_product :
+    ∀ (a0 a1 a2 b0 b1 b2 c0 c1 c2 : Fin 3),
+      dot3 (cross3 (mkvec (toI a0) (toI a1) (toI a2))
+                    (mkvec (toI b0) (toI b1) (toI b2)))
+           (mkvec (toI c0) (toI c1) (toI c2))
+      = det3vec (mkvec (toI a0) (toI a1) (toI a2))
+                (mkvec (toI b0) (toI b1) (toI b2))
+                (mkvec (toI c0) (toI c1) (toI c2)) := by
+  decide +native
+
+/-- The cross product is anticommutative. -/
+theorem cross_anticommutative :
+    ∀ (a0 a1 a2 b0 b1 b2 : Fin 4),
+      (cross3 (bvec a0 a1 a2) (bvec b0 b1 b2) 0
+         = - cross3 (bvec b0 b1 b2) (bvec a0 a1 a2) 0 ∧
+       cross3 (bvec a0 a1 a2) (bvec b0 b1 b2) 1
+         = - cross3 (bvec b0 b1 b2) (bvec a0 a1 a2) 1 ∧
+       cross3 (bvec a0 a1 a2) (bvec b0 b1 b2) 2
+         = - cross3 (bvec b0 b1 b2) (bvec a0 a1 a2) 2) := by
+  decide +native
+
 end GeomLibFormal.TangentSpace

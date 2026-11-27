@@ -92,10 +92,12 @@ relation and orientation-separating group keys (`weld_key_equivalence`,
 grouped accumulators (`sum_perm_int`, `weighted_accum_perm`, `groupSum_perm`),
 that the UV numerators satisfy the original linear system
 (`uv_system_first/second`), TBN cross-product orthogonality
-(`cross_orthogonal_left/right`), Gram-Schmidt linearity
-(`gs_smul`, `gs_add`), and cosine-clamp stability
-(`clampCa_idempotent`, `clampCa_range`). The second fallback branch is covered
-by `fallback_axis_y`.
+(`cross_orthogonal_left/right`), Gram-Schmidt linearity, squared norm,
+orthogonal-fix and idempotence (`gs_smul`, `gs_add`, `gs_norm_sq`,
+`gs_of_orthogonal`, `gs_idempotent`), cosine-clamp stability
+(`clampCa_idempotent`, `clampCa_range`), and cross-product algebra
+(`triple_product`, `cross_anticommutative`). The second fallback branch is
+covered by `fallback_axis_y`.
 
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
 pattern and establishes, with `decide +native`, dense 20 001- and 100 001-point
