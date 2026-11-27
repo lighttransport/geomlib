@@ -87,4 +87,28 @@ theorem fastAcos_zero :
     Float32.abs (fastAcos 0.0 - piConst / 2.0) <= 1.0e-6 := by
   decide +native
 
+/-- A denser 100 001-point certificate of the same bound. -/
+theorem fastAcos_error_100001 : boundOk 100000 1.0e-6 = true := by
+  decide +native
+
+/-- `rangeOk n` holds when the approximation stays in `[0, pi]` on the grid. -/
+def rangeOk (n : Nat) : Bool :=
+  (List.range (n + 1)).all (fun k =>
+    let y := fastAcos (gridX n k)
+    decide (0.0 <= y ∧ y <= piConst))
+
+/-- The approximation stays inside `[0, pi]` (finite, correctly signed). -/
+theorem fastAcos_range_20000 : rangeOk 20000 = true := by
+  decide +native
+
+/-- `symOk n` holds when `f(x) + f(-x) ≈ pi` on the grid. -/
+def symOk (n : Nat) : Bool :=
+  (List.range (n + 1)).all (fun k =>
+    let x := gridX n k
+    decide (Float32.abs (fastAcos x + fastAcos (-x) - piConst) <= 1.0e-6))
+
+/-- The reflection identity `acos(-x) = pi - acos(x)` holds within the bound. -/
+theorem fastAcos_symmetric_20000 : symOk 20000 = true := by
+  decide +native
+
 end GeomLibFormal.TangentApprox

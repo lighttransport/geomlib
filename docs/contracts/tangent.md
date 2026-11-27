@@ -88,10 +88,16 @@ fallback-frame non-degeneracy (`fallback_nonzero`, `fallback_axis_x`),
 handedness fixtures (`handedness_identity/mirror`), welding as an equivalence
 relation and orientation-separating group keys (`weld_key_equivalence`,
 `group_splits_orientation`), a conflict-free mask
-(`mask_no_conflict_consistent`), and general permutation-invariant weighted
-sums (`sum_perm_int`, `weighted_accum_perm`).
+(`mask_no_conflict_consistent`), general permutation-invariant weighted sums and
+grouped accumulators (`sum_perm_int`, `weighted_accum_perm`, `groupSum_perm`),
+that the UV numerators satisfy the original linear system
+(`uv_system_first/second`), TBN cross-product orthogonality
+(`cross_orthogonal_left/right`), Gram-Schmidt linearity
+(`gs_smul`, `gs_add`), and cosine-clamp stability
+(`clampCa_idempotent`, `clampCa_range`). The second fallback branch is covered
+by `fallback_axis_y`.
 
 `formal/GeomLibFormal/TangentApprox.lean` pins the float32 coefficients by bit
-pattern and establishes, with `decide +native`, a dense 20 001-point error
-certificate `|fastAcos(x) - acos(x)| <= 1e-6`, exact `acos(1) = 0`, clamping,
-and sampled monotonicity.
+pattern and establishes, with `decide +native`, dense 20 001- and 100 001-point
+error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact `acos(1) = 0`,
+clamping, range `[0, pi]` and the reflection identity `f(x) + f(-x) ~ pi`.

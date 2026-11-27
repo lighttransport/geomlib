@@ -3,7 +3,8 @@
 
   Core-Lean only (no mathlib dependency). The C implementations compute UV
   gradients in single precision; here the same algebra is stated over `Int` and
-  checked exhaustively over a bounded `Fin 3` domain with `decide`.
+  checked exhaustively over bounded `Fin` domains. Small checks use kernel
+  `decide`; the larger multi-variable checks use `decide +native` for speed.
 
   Covered properties:
   * the UV-gradient formula recovers the affine surface derivative (`sdir`,
@@ -213,7 +214,7 @@ theorem gs_zero_iff_parallel :
           dot3 (bvec n0 n1 n2) (bvec n0 n1 n2)
         = dot3 (bvec t0 t1 t2) (bvec n0 n1 n2) *
           dot3 (bvec t0 t1 t2) (bvec n0 n1 n2))) := by
-  decide
+  decide +native
 
 /-- The fallback frame `|n|^2 r - (r.n) n` is non-zero whenever `n ≠ 0` and `r`
     is not parallel to `n` (strict Gram determinant). -/
@@ -226,7 +227,7 @@ theorem fallback_nonzero :
           dot3 (bvec r0 r1 r2) (bvec n0 n1 n2) →
       dot3 (gs (bvec r0 r1 r2) (bvec n0 n1 n2))
            (gs (bvec r0 r1 r2) (bvec n0 n1 n2)) > 0 := by
-  decide
+  decide +native
 
 /-- Concrete fallback: for `n = (0,0,1)` and reference `r = (1,0,0)` the frame
     is the unit x axis, covering isolated degenerate faces. -/
@@ -266,6 +267,102 @@ theorem weld_key_equivalence :
 
 /-- Orientation is part of the group key, so mirrored charts never merge. -/
 theorem group_splits_orientation : (1 : Int) ≠ -1 := by
+  decide
+
+/-- Grouped weighted sum: the total weight of entries whose key matches `k`.
+    This models one (welded vertex, orientation) accumulator. -/
+def groupSum (k : Int) (xs : List (Int × Int)) : Int :=
+  ((xs.filter (fun p => p.1 == k)).map (fun p => p.2)).sum
+
+/-- A grouped accumulator is independent of the order in which faces arrive. -/
+theorem groupSum_perm {xs ys : List (Int × Int)} (h : xs.Perm ys) (k : Int) :
+    groupSum k xs = groupSum k ys := by
+  unfold groupSum
+  exact sum_perm_int (h.filter (fun p => p.1 == k) |>.map (fun p => p.2))
+
+/-! ### The UV linear system is solved exactly -/
+
+/-- The u-numerator and v-numerator satisfy the first UV mapping equation,
+    cross-multiplied by the determinant. -/
+theorem uv_system_first :
+    ∀ (s1 t1 s2 t2 a b : Fin 5),
+      toI s1 * sdirNum (toI t1) (toI t2) (toI a) (toI b)
+      + toI t1 * tdirNum (toI s1) (toI s2) (toI a) (toI b)
+      = toI a * det2 (toI s1) (toI t1) (toI s2) (toI t2) := by
+  decide +native
+
+/-- The second UV mapping equation, cross-multiplied by the determinant. -/
+theorem uv_system_second :
+    ∀ (s1 t1 s2 t2 a b : Fin 5),
+      toI s2 * sdirNum (toI t1) (toI t2) (toI a) (toI b)
+      + toI t2 * tdirNum (toI s1) (toI s2) (toI a) (toI b)
+      = toI b * det2 (toI s1) (toI t1) (toI s2) (toI t2) := by
+  decide +native
+
+/-! ### TBN orthogonality -/
+
+/-- A cross product is orthogonal to its first factor. -/
+theorem cross_orthogonal_left :
+    ∀ (a0 a1 a2 b0 b1 b2 : Fin 4),
+      dot3 (cross3 (bvec a0 a1 a2) (bvec b0 b1 b2)) (bvec a0 a1 a2) = 0 := by
+  decide +native
+
+/-- A cross product is orthogonal to its second factor. -/
+theorem cross_orthogonal_right :
+    ∀ (a0 a1 a2 b0 b1 b2 : Fin 4),
+      dot3 (cross3 (bvec a0 a1 a2) (bvec b0 b1 b2)) (bvec b0 b1 b2) = 0 := by
+  decide +native
+
+/-! ### Gram-Schmidt linearity -/
+
+/-- Bounded vector from three `Fin 3` components. -/
+def bvec3 (a b c : Fin 3) : Fin 3 → Int := mkvec (toI a) (toI b) (toI c)
+
+def vadd (a b : Fin 3 → Int) : Fin 3 → Int := fun i => a i + b i
+def vsmul (k : Int) (a : Fin 3 → Int) : Fin 3 → Int := fun i => k * a i
+
+/-- Gram-Schmidt is homogeneous (componentwise). -/
+theorem gs_smul :
+    ∀ (k t0 t1 t2 n0 n1 n2 : Fin 3),
+      let T := bvec3 t0 t1 t2
+      let N := bvec3 n0 n1 n2
+      gs (vsmul (toI k) T) N 0 = toI k * gs T N 0 ∧
+      gs (vsmul (toI k) T) N 1 = toI k * gs T N 1 ∧
+      gs (vsmul (toI k) T) N 2 = toI k * gs T N 2 := by
+  decide
+
+/-- Gram-Schmidt is additive (componentwise). -/
+theorem gs_add :
+    ∀ (t0 t1 t2 u0 u1 u2 n0 n1 n2 : Fin 3),
+      let T := bvec3 t0 t1 t2
+      let U := bvec3 u0 u1 u2
+      let N := bvec3 n0 n1 n2
+      gs (vadd T U) N 0 = gs T N 0 + gs U N 0 ∧
+      gs (vadd T U) N 1 = gs T N 1 + gs U N 1 ∧
+      gs (vadd T U) N 2 = gs T N 2 + gs U N 2 := by
+  decide +native
+
+/-! ### Cosine clamping stability -/
+
+/-- Integer model of the `[-1,1]` clamp used before the arccosine. -/
+def clampCa (x : Int) : Int := if x > 1 then 1 else if x < -1 then -1 else x
+
+/-- Clamping is idempotent. -/
+theorem clampCa_idempotent :
+    ∀ (x : Fin 9), clampCa (clampCa (toI x - 4)) = clampCa (toI x - 4) := by
+  decide
+
+/-- Clamping always lands in `[-1, 1]`. -/
+theorem clampCa_range :
+    ∀ (x : Fin 9), -1 ≤ clampCa (toI x - 4) ∧ clampCa (toI x - 4) ≤ 1 := by
+  decide
+
+/-- The second fallback branch: for `n = (1,0,0)` and reference `r = (0,1,0)`
+    the frame is the unit y axis. -/
+theorem fallback_axis_y :
+    gs (mkvec 0 1 0) (mkvec 1 0 0) 0 = 0 ∧
+    gs (mkvec 0 1 0) (mkvec 1 0 0) 1 = 1 ∧
+    gs (mkvec 0 1 0) (mkvec 1 0 0) 2 = 0 := by
   decide
 
 end GeomLibFormal.TangentSpace
