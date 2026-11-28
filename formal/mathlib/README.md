@@ -39,9 +39,10 @@ basis for a short certified `arcsin` enclosure with a proven remainder.
 On top of that it proves:
 - `arctan_reflect`: `arctan z = π/4 − arctan((1−z)/(1+z))` on `[0,1]`;
 - `arccos_eq_two_mul_arctan`: `arccos x = 2·arctan(√((1−x)/(1+x)))` on `[0,1]`;
-- `arccos_enclosure_3e6_all`: **for every `x ∈ [-1,1]`, `arccos x` is within
-  `3e-6` of an explicit computable center** (a global, whole-interval certified
-  enclosure; `π` is bounded via `Real.pi_gt_d6`/`pi_lt_d6`).
+- `arccos_enclosure_1e6_all` (and `arccos_enclosure_3e6_all`): **for every
+  `x ∈ [-1,1]`, `arccos x` is within `1e-6` (resp. `3e-6`) of an explicit
+  computable center** — a global, whole-interval certified enclosure; `π` is
+  bounded via `Real.pi_gt_d6`/`pi_lt_d6`.
 
 This is a certified `arccos` evaluation engine. The remaining step toward a
 sharp bound *for the mesh approximation itself* is a numeric interval
