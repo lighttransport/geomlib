@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { resolve } from 'node:path'
 
 export default defineConfig({
   server: {
@@ -9,7 +10,13 @@ export default defineConfig({
     }
   },
   build: {
-    target: 'esnext'
+    target: 'esnext',
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        tangent: resolve(__dirname, 'tangent.html')
+      }
+    }
   },
   optimizeDeps: {
     exclude: ['geomlib.js']

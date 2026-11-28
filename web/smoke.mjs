@@ -103,6 +103,40 @@ const tan = m.tangentDemo();
 check(tan.success && tan.streamingCount === 4 && tan.mikktspaceCount === 6,
       'tangent frames are generated in WASM');
 
+// Tangent comparison bindings used by web/demo/tangent.html. Both algorithms
+// must emit per-corner arrays so they line up with three.js.
+const tangentQuadPos = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
+const tangentQuadNrm = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1];
+const tangentQuadUv = [0, 0, 1, 0, 1, 1, 0, 1];
+const tangentQuadIdx = [0, 1, 2, 0, 2, 3];
+const tangentQuad = m.createMeshFromArrays(
+    tangentQuadPos, tangentQuadNrm, tangentQuadUv, tangentQuadIdx);
+check(tangentQuad !== null && tangentQuad.getTriangleCount() === 2,
+      'createMeshFromArrays builds an indexed mesh');
+const tangentSwta = m.computeTangentFrames(tangentQuad, 0);
+const tangentMikk = m.computeTangentFrames(tangentQuad, 1);
+check(tangentSwta.success && tangentSwta.count === 6 && tangentSwta.flags.length === 6,
+      'SWTA returns per-corner tangents with flags');
+check(tangentMikk.success && tangentMikk.count === 6 && tangentMikk.flags === null,
+      'MikkTSpace returns per-corner tangents without flags');
+let tangentAgree = tangentSwta.success && tangentMikk.success;
+for (let c = 0; tangentAgree && c < 6; c++) {
+  for (let k = 0; k < 4; k++) {
+    if (Math.abs(tangentSwta.tangents[c * 4 + k] - tangentMikk.tangents[c * 4 + k]) > 1e-4) {
+      tangentAgree = false;
+    }
+  }
+}
+check(tangentAgree, 'SWTA and MikkTSpace agree on a planar quad');
+const tangentNoUv = m.createMeshFromArrays(
+    tangentQuadPos, tangentQuadNrm, [], tangentQuadIdx);
+check(tangentNoUv !== null && m.computeTangentFrames(tangentNoUv, 0).success === false,
+      'tangent frames reject a mesh without UVs');
+check(m.createMeshFromArrays(tangentQuadPos, tangentQuadNrm, tangentQuadUv, [0, 1, 99]) === null,
+      'createMeshFromArrays rejects out-of-range indices');
+tangentQuad.delete();
+tangentNoUv.delete();
+
 // MMP continuous geodesic
 const mmp = m.geodesicMmpDemo();
 check(mmp.success && Math.abs(mmp.length - Math.sqrt(5)) < 1e-4,

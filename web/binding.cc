@@ -1911,6 +1911,172 @@ val tangentDemo() {
     return result;
 }
 
+// ============================================================================
+// Tangent-space comparison (web/demo/tangent.html)
+// ============================================================================
+
+// Copy a wasm-heap vector into a fresh JS typed array (e.g. Float32Array).
+// val::array() yields a plain JS Array; constructing the typed array in JS
+// from the heap view keeps this a single bulk transfer.
+template <typename T>
+static val copyToTypedArray(const std::vector<T> &src, const char *js_type) {
+    val global = val::global(js_type);
+    val view = val(typed_memory_view(src.size(), src.data()));
+    return global.new_(view);
+}
+
+// Build a Mesh from indexed JS buffers. Inputs are JS arrays or typed arrays;
+// embind copies them through the heap in one bulk transfer each. Pass an empty
+// array for normals/uvs to leave those attributes absent.
+Mesh *createMeshFromArrays(val positions, val normals, val uvs, val indices) {
+    std::vector<float> pos = convertJSArrayToNumberVector<float>(positions);
+    std::vector<float> nrm = convertJSArrayToNumberVector<float>(normals);
+    std::vector<float> tex = convertJSArrayToNumberVector<float>(uvs);
+    std::vector<uint32_t> idx = convertJSArrayToNumberVector<uint32_t>(indices);
+
+    if (pos.size() < 3 || pos.size() % 3 != 0 || idx.size() % 3 != 0) {
+        return nullptr;
+    }
+    size_t vertex_count = pos.size() / 3;
+    size_t triangle_count = idx.size() / 3;
+    bool has_normals = nrm.size() == pos.size();
+    bool has_uvs = tex.size() == vertex_count * 2;
+
+    for (size_t i = 0; i < idx.size(); ++i) {
+        if (static_cast<size_t>(idx[i]) >= vertex_count) return nullptr;
+    }
+
+    Mesh *m = new Mesh();
+    geomlib_trimesh_free(&m->mesh);
+    if (geomlib_trimesh_init(&m->mesh, vertex_count, triangle_count) != GEOMLIB_MESH_SUCCESS) {
+        delete m;
+        return nullptr;
+    }
+    for (size_t i = 0; i < vertex_count; ++i) {
+        geomlib_vec3 p = geomlib_vec3_create(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+        geomlib_vec3 n = geomlib_vec3_create(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]);
+        geomlib_vec2 t = geomlib_vec2_create(tex[i * 2], tex[i * 2 + 1]);
+        if (geomlib_trimesh_add_vertex(&m->mesh, p, has_normals ? &n : nullptr,
+                                       has_uvs ? &t : nullptr) != GEOMLIB_MESH_SUCCESS) {
+            delete m;
+            return nullptr;
+        }
+    }
+    for (size_t i = 0; i < triangle_count; ++i) {
+        if (geomlib_trimesh_add_triangle(&m->mesh, idx[i * 3], idx[i * 3 + 1],
+                                         idx[i * 3 + 2]) != GEOMLIB_MESH_SUCCESS) {
+            delete m;
+            return nullptr;
+        }
+    }
+    return m;
+}
+
+// Compute per-corner tangent frames. algorithm 0 = SWTA, 1 = Mikkelsen.
+// Always returns 3*triangle_count corners so every algorithm lines up.
+val computeTangentFrames(const Mesh &mesh, int algorithm) {
+    val result = val::object();
+    const geomlib_trimesh &mesh_c = mesh.mesh;
+    size_t V = mesh_c.vertex_count;
+    size_t T = mesh_c.triangle_count;
+    size_t count = T * 3;
+
+    result.set("success", false);
+    result.set("algorithm", algorithm);
+    result.set("perCorner", true);
+    result.set("count", static_cast<int>(count));
+    if (!mesh_c.vertices || !mesh_c.indices || !mesh_c.texcoords || V == 0 || T == 0) {
+        result.set("error", std::string("mesh needs positions, indices and UVs"));
+        return result;
+    }
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.compute_missing_normals = true;
+    opts.compute_bitangent = false;
+
+    std::vector<float> out(count * 4, 0.0f);
+    std::vector<uint8_t> flags;
+    size_t degenerate = 0, seam = 0, zero_uv = 0;
+    int rc;
+
+    if (algorithm == 1) {
+        geomlib_tangent_field field = geomlib_tangent_field_create(count, true);
+        rc = geomlib_mikktspace_compute(&mesh_c, &opts, &field);
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            for (size_t i = 0; i < count; ++i) {
+                out[i * 4 + 0] = field.tangents[i].x;
+                out[i * 4 + 1] = field.tangents[i].y;
+                out[i * 4 + 2] = field.tangents[i].z;
+                out[i * 4 + 3] = field.tangents[i].w;
+            }
+        }
+        geomlib_tangent_field_free(&field);
+    } else {
+        // Per-vertex mode is the only one that reports flags; expand it to
+        // corners in index order, which matches three's toNonIndexed().
+        opts.per_corner = false;
+        geomlib_tangent_field field = geomlib_tangent_field_create(V, false);
+        rc = geomlib_tangent_compute_streaming(&mesh_c, &opts, &field);
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            flags.assign(count, 0);
+            for (size_t t = 0; t < T; ++t) {
+                for (size_t k = 0; k < 3; ++k) {
+                    uint32_t v = mesh_c.indices[t * 3 + k];
+                    size_t c = t * 3 + k;
+                    out[c * 4 + 0] = field.tangents[v].x;
+                    out[c * 4 + 1] = field.tangents[v].y;
+                    out[c * 4 + 2] = field.tangents[v].z;
+                    out[c * 4 + 3] = field.tangents[v].w;
+                    uint8_t f = field.flags ? field.flags[v] : 0;
+                    flags[c] = f;
+                    if (f & GEOMLIB_TANGENT_FLAG_DEGENERATE) degenerate++;
+                    if (f & GEOMLIB_TANGENT_FLAG_SEAM) seam++;
+                    if (f & GEOMLIB_TANGENT_FLAG_ZERO_UV) zero_uv++;
+                }
+            }
+        }
+        geomlib_tangent_field_free(&field);
+    }
+
+    bool ok = rc == GEOMLIB_MESH_SUCCESS;
+    result.set("success", ok);
+    if (!ok) {
+        result.set("error", std::string("tangent computation failed"));
+        return result;
+    }
+
+    result.set("tangents", copyToTypedArray(out, "Float32Array"));
+    result.set("flags", flags.empty() ? val::null() : copyToTypedArray(flags, "Uint8Array"));
+
+    size_t vertex_degenerate = 0, vertex_seam = 0, vertex_zero_uv = 0;
+    if (!flags.empty()) {
+        // Per-vertex counts (each corner counted once) for a friendlier stat.
+        std::vector<uint8_t> per_vertex(V, 0);
+        for (size_t t = 0; t < T; ++t) {
+            for (size_t k = 0; k < 3; ++k) {
+                per_vertex[mesh_c.indices[t * 3 + k]] = flags[t * 3 + k];
+            }
+        }
+        for (size_t v = 0; v < V; ++v) {
+            if (per_vertex[v] & GEOMLIB_TANGENT_FLAG_DEGENERATE) vertex_degenerate++;
+            if (per_vertex[v] & GEOMLIB_TANGENT_FLAG_SEAM) vertex_seam++;
+            if (per_vertex[v] & GEOMLIB_TANGENT_FLAG_ZERO_UV) vertex_zero_uv++;
+        }
+    }
+
+    val stats = val::object();
+    stats.set("vertexCount", static_cast<int>(V));
+    stats.set("triangleCount", static_cast<int>(T));
+    stats.set("degenerateCorners", static_cast<int>(degenerate));
+    stats.set("seamCorners", static_cast<int>(seam));
+    stats.set("zeroUvCorners", static_cast<int>(zero_uv));
+    stats.set("degenerateVertices", static_cast<int>(vertex_degenerate));
+    stats.set("seamVertices", static_cast<int>(vertex_seam));
+    stats.set("zeroUvVertices", static_cast<int>(vertex_zero_uv));
+    result.set("stats", stats);
+    return result;
+}
+
 val geodesicMmpDemo() {
     geomlib_trimesh cube;
     geomlib_trimesh_init(&cube, 8, 12);
@@ -4777,6 +4943,8 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("geodesicMmpDemo", &geodesicMmpDemo);
     function("metricDemo", &metricDemo);
     function("tangentDemo", &tangentDemo);
+    function("createMeshFromArrays", &createMeshFromArrays, allow_raw_pointers());
+    function("computeTangentFrames", &computeTangentFrames);
     function("reconstructRBF", &reconstructRBF);
 
     // Memory-buffer I/O and robust predicates

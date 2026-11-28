@@ -38,8 +38,59 @@ cd demo
 bun install    # First time only
 bun run dev    # Start development server
 
-# Open http://localhost:3000/
+# Main demo: http://localhost:3000/
+# Tangent comparison: http://localhost:3000/tangent.html
 ```
+
+## Tangent Space Comparison
+
+`web/demo/tangent.html` is a standalone tool for comparing tangent-frame
+algorithms on your own meshes. It uses the tangent bindings added alongside the
+Wave 4 implementation (`createMeshFromArrays`, `computeTangentFrames`).
+
+### Algorithms compared
+
+- **geomlib SWTA** (`geomlib_tangent_compute_streaming`) — per-vertex frames,
+  expanded to face corners; reports seam/degenerate/zero-UV flags.
+- **geomlib MikkTSpace** (`geomlib_mikktspace_compute`) — per-corner,
+  Mikkelsen-compatible.
+- **three.js `computeTangents()`** — the classic Lengyel per-vertex baseline.
+- **Reference MikkTSpace** — three's bundled `mikktspace.module.js`, run with
+  `negateSign = false` so its handedness matches geomlib's `B = w·cross(N,T)`.
+
+All four are compared per face corner, so every algorithm lands in the same
+`tri*3 + k` slot.
+
+### What it shows
+
+- **Diff heatmap** — per-corner angle between A's and B's tangents, with a
+  tunable 0–90° range. Handedness flips are drawn in magenta so they never read
+  as "max angle".
+- **Tangent RGB** — the tangent direction encoded as color; handedness dims it.
+- **Shaded** — normal-map, anisotropy, matcap and UV-checker materials, which
+  only reveal tangent error through materials that actually use the TBN.
+  Side-by-side layout compares A and B directly.
+- **Glyphs** — A cyan / B magenta tangent vectors at sampled corners.
+- **Stress rotation** — rotates B's tangents about the normal by a known angle
+  and feeds it into both the diff and the shading, so you can calibrate how much
+  error each shading mode reveals (20° in, 20° reported).
+
+### Sanity checks to run first
+
+- geomlib MikkTSpace vs Reference MikkTSpace → mean difference below ~1° (this
+  is the correctness check; the two are specification-compatible, not
+  bit-identical).
+- The same algorithm on both sides → exactly 0°.
+
+### Mesh input
+
+Drop or browse OBJ, glTF/GLB, PLY, STL or FBX. Files are flattened to one
+merged, indexed geometry. Meshes without UVs need parameterization first; the
+tool offers geomlib harmonic/Tutte or LSCM and explains that synthesized UVs
+add their own distortion. glTF's V-axis convention is flipped relative to
+OBJ/FBX, so the "Flip UV V axis" toggle defaults on for `.gltf`/`.glb`. Triangle
+soups (STL) have no shared vertices, so their synthesized UV charts are
+degenerate — the statistics panel calls this out rather than hiding it.
 
 ## Features
 
@@ -193,6 +244,28 @@ const hit = bvh.traceRay(0, 0, 5, 0, 0, -1);
 if (hit.hit) {
   console.log('Hit at:', hit.x, hit.y, hit.z);
 }
+```
+
+Build a mesh from indexed JS buffers and compute per-corner tangent frames.
+Both algorithms return `3 * triangle_count` corners so the output lines up with
+`BufferGeometry.toNonIndexed()` and can be assigned straight to a three.js
+`tangent` attribute (xyz = unit tangent, w = handedness, `B = w·cross(N,T)`).
+
+```javascript
+// positions/normals/uvs are flat Float32Arrays; indices is Uint32Array.
+const tangentMesh = geomlib.createMeshFromArrays(
+  positions, normals, uvs, indices);
+
+// algorithm: 0 = SWTA (per-vertex, expanded to corners, with flags),
+//            1 = Mikkelsen-compatible per-corner.
+const swta = geomlib.computeTangentFrames(tangentMesh, 0);
+const mikk = geomlib.computeTangentFrames(tangentMesh, 1);
+
+console.log(swta.count, mikk.count);          // 3 * triangle_count
+console.log(swta.flags instanceof Uint8Array); // seam/degenerate/zero-UV per corner
+geometry.setAttribute('tangent', new THREE.BufferAttribute(mikk.tangents, 4));
+
+tangentMesh.delete(); // free owned Embind objects as usual
 ```
 
 Generate a signed distance field from a closed mesh and extract a new mesh at
