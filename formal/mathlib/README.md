@@ -16,7 +16,11 @@ Mathlib. It is deliberately outside the mathlib-free checked core
   a proof that its error equals the error of `g` at `|x|` (via `Real.arccos_neg`);
 - `arccos_mem`, `abs_sub_le_of_intervals` — monotonicity enclosure of
   `Real.arccos` and a generic interval error-combination lemma;
-- `G_error_lt_two` — **global** bound `|G x - arccos x| < 2` on `[-1, 1]`.
+- `G_error_lt_two` — **global** bound `|G x - arccos x| < 2` on `[-1, 1]`;
+- `g_error_anchor` / `G_error_anchor` — anchor-partition bound `≤ 11/10`
+  (improving `<2`), using the exact `arccos` values `π/2, π/3, 0` at
+  `0, 1/2, 1`, interval enclosures of `P` on each half, and rational
+  `√(1/2)` bounds.
 
 These are proved for whole intervals, not sampled.
 
