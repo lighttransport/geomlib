@@ -144,7 +144,7 @@ def tailErr (N : ℕ) : ℝ := (1 / 2) * (1 / 4) ^ N * (1 - 1 / 4)⁻¹
 /-- Rational approximation of `π/4` (`0.7853982`). -/
 def qPi4 : ℝ := 7853982 / 10000000
 
-theorem qPi4_close : |qPi4 - Real.pi / 4| ≤ 1 / 1000000 := by
+theorem qPi4_close : |qPi4 - Real.pi / 4| ≤ 1 / 4000000 := by
   unfold qPi4
   rw [abs_le]
   constructor <;> nlinarith [Real.pi_gt_d6, Real.pi_lt_d6]
@@ -152,12 +152,12 @@ theorem qPi4_close : |qPi4 - Real.pi / 4| ≤ 1 / 1000000 := by
 /-- Certified `arctan` enclosure for all `z ∈ [0, 1]`: there is a computable
     center within `tailErr N + 1e-6`. -/
 theorem arctan_enclosure_le (N : ℕ) {z : ℝ} (hz0 : 0 ≤ z) (hz1 : z ≤ 1) :
-    ∃ S : ℝ, |Real.arctan z - S| ≤ tailErr N + 1 / 1000000 := by
+    ∃ S : ℝ, |Real.arctan z - S| ≤ tailErr N + 1 / 4000000 := by
   by_cases hhalf : z ≤ 1 / 2
   · refine ⟨∑ n ∈ Finset.range N, term z n, ?_⟩
     have h : |Real.arctan z - ∑ n ∈ Finset.range N, term z n| ≤ tailErr N :=
       arctan_tail_bound (z := z) (by rwa [abs_of_nonneg hz0]) N
-    have hpos : (0 : ℝ) ≤ 1 / 1000000 := by norm_num
+    have hpos : (0 : ℝ) ≤ 1 / 4000000 := by norm_num
     linarith
   · have hzg : (1 / 2 : ℝ) ≤ z := le_of_lt (not_le.mp hhalf)
     have h1z : (0 : ℝ) < 1 + z := by linarith
@@ -187,14 +187,14 @@ theorem arctan_enclosure_le (N : ℕ) {z : ℝ} (hz0 : 0 ≤ z) (hz1 : z ≤ 1) 
         (Real.arctan w - ∑ n ∈ Finset.range N, term w n)
       simp only [sub_zero, zero_sub, abs_neg] at h
       exact h
-    have hqpi : |Real.pi / 4 - qPi4| ≤ 1 / 1000000 := by
+    have hqpi : |Real.pi / 4 - qPi4| ≤ 1 / 4000000 := by
       rw [abs_sub_comm]; exact qPi4_close
     linarith [htri, hqpi, hwbound]
 
 /-- Certified `arccos` enclosure for all `x ∈ [0, 1]`: some computable center
     lies within `2 * (tailErr N + 1e-6)`. -/
 theorem arccos_enclosure_le (N : ℕ) {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1) :
-    ∃ S : ℝ, |Real.arccos x - S| ≤ 2 * (tailErr N + 1 / 1000000) := by
+    ∃ S : ℝ, |Real.arccos x - S| ≤ 2 * (tailErr N + 1 / 4000000) := by
   have h1x : (0 : ℝ) < 1 + x := by linarith
   set z := Real.sqrt ((1 - x) / (1 + x)) with hzdef
   have hz0 : 0 ≤ z := Real.sqrt_nonneg _
@@ -238,5 +238,31 @@ theorem arccos_enclosure_3e6_all {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
     rw [hsub, abs_neg]
     exact hS
   · exact arccos_enclosure_3e6 (not_lt.mp hneg) hx1
+
+/-- Concrete `1e-6` enclosure on `[0, 1]` with `N = 12`. -/
+theorem arccos_enclosure_1e6 {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1) :
+    ∃ S : ℝ, |Real.arccos x - S| ≤ 1 / 1000000 := by
+  obtain ⟨S, hS⟩ := arccos_enclosure_le 12 h0 h1
+  refine ⟨S, le_trans hS ?_⟩
+  unfold tailErr
+  norm_num
+
+/-- Global `1e-6` certified `arccos` enclosure on `[-1, 1]`. -/
+theorem arccos_enclosure_1e6_all {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
+    ∃ S : ℝ, |Real.arccos x - S| ≤ 1 / 1000000 := by
+  by_cases hneg : x < 0
+  · have hxpos : 0 ≤ -x := by linarith
+    have hxpos1 : -x ≤ 1 := by linarith
+    obtain ⟨S, hS⟩ := arccos_enclosure_1e6 hxpos hxpos1
+    refine ⟨Real.pi - S, ?_⟩
+    have hcos : Real.arccos x = Real.pi - Real.arccos (-x) := by
+      have := Real.arccos_neg (-x)
+      simpa using this
+    rw [hcos]
+    have hsub : Real.pi - Real.arccos (-x) - (Real.pi - S)
+        = -(Real.arccos (-x) - S) := by ring
+    rw [hsub, abs_neg]
+    exact hS
+  · exact arccos_enclosure_1e6 (not_lt.mp hneg) hx1
 
 end GeomLib.ArctanEnclosure
