@@ -30,6 +30,13 @@ for `x ∈ [-1, 1]`, and that on `[0, 1]` the reduced argument is `≤ 1/√2`, 
 arcsin Maclaurin series converges geometrically (ratio `≤ 1/2`). This is the
 basis for a short certified `arcsin` enclosure with a proven remainder.
 
+`ArctanEnclosure.lean` proves the **certified `arctan` tail bound**: for
+`|z| ≤ 1/2`, the error after `N` Maclaurin terms is at most
+`(1/2)·(1/4)^N / (1 − 1/4)` (`arctan_tail_bound`, built on the term bound
+`term_abs_le`, `Real.hasSum_arctan`, and a geometric majorant via
+`norm_tsum_le_tsum_norm` / `Summable.tsum_le_tsum`). This is the numeric engine
+for a certified `arccos` enclosure.
+
 ## Building
 
 The package pins Lean 4.36 and Mathlib v4.36 (matching `../lakefile.lean`):

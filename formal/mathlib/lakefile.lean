@@ -9,4 +9,4 @@ require mathlib from git
 
 @[default_target]
 lean_lib GeomLibMathlib where
-  roots := #[`GlobalAcos, `ArcsinEnclosure]
+  roots := #[`GlobalAcos, `ArcsinEnclosure, `ArctanEnclosure]
