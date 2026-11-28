@@ -169,4 +169,79 @@ theorem g_bounds {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1) :
   exact ⟨mul_nonneg hs0 hP.le,
     by simpa using mul_le_mul hs1 hPle hP.le zero_le_one⟩
 
+/-! ### Full model with negative-argument reflection -/
+
+/-- Nonnegative-argument approximation `g(x) = sqrt(1 - x) * P(x)` on `[0,1]`. -/
+def g (x : ℝ) : ℝ := Real.sqrt (1 - x) * P x
+
+/-- The full approximation, including the `pi - r` reflection for `x < 0`. -/
+def G (x : ℝ) : ℝ := if x < 0 then Real.pi - g (-x) else g x
+
+/-- The error of the full model equals the error of `g` at `|x|` (all `x`). -/
+theorem G_error_reduction (x : ℝ) :
+    abs (G x - Real.arccos x) = abs (g (abs x) - Real.arccos (abs x)) := by
+  by_cases hneg : x < 0
+  · have hG : G x = Real.pi - g (-x) := by simp [G, hneg]
+    have habs : abs x = -x := abs_of_neg hneg
+    have hcos : Real.arccos x = Real.pi - Real.arccos (-x) := by
+      have := Real.arccos_neg (-x)
+      simpa using this
+    have hsub : (Real.pi - g (-x)) - (Real.pi - Real.arccos (-x))
+        = -(g (-x) - Real.arccos (-x)) := by ring
+    have hfin : g (-x) - Real.arccos (-x) = g (abs x) - Real.arccos (abs x) := by
+      simp [habs]
+    calc abs (G x - Real.arccos x)
+        = abs ((Real.pi - g (-x)) - (Real.pi - Real.arccos (-x))) := by
+            simp only [hG, hcos]
+      _ = abs (g (-x) - Real.arccos (-x)) := by simp only [hsub, abs_neg]
+      _ = abs (g (abs x) - Real.arccos (abs x)) := by simp only [hfin]
+  · have hnonneg : 0 ≤ x := not_lt.mp hneg
+    have hG : G x = g x := by simp [G, not_lt.mpr hnonneg]
+    have habs : abs x = x := abs_of_nonneg hnonneg
+    simp only [hG, habs]
+
+/-- Monotonicity enclosure of `arccos` on `[a, b]`. -/
+theorem arccos_mem {a b x : ℝ} (hax : a ≤ x) (hxb : x ≤ b) :
+    Real.arccos b ≤ Real.arccos x ∧ Real.arccos x ≤ Real.arccos a :=
+  ⟨Real.arccos_le_arccos hxb, Real.arccos_le_arccos hax⟩
+
+/-- Combining two interval enclosures bounds the difference. -/
+theorem abs_sub_le_of_intervals {u v cg ca rg ra : ℝ}
+    (hg : abs (u - cg) ≤ rg) (ha : abs (v - ca) ≤ ra) :
+    abs (u - v) ≤ rg + abs (cg - ca) + ra := by
+  have h2 : abs (ca - v) = abs (v - ca) := abs_sub_comm _ _
+  have hstep : abs ((u - cg) + (cg - ca) + (ca - v))
+      ≤ (abs (u - cg) + abs (cg - ca)) + abs (ca - v) := by
+    calc abs ((u - cg) + (cg - ca) + (ca - v))
+        ≤ abs ((u - cg) + (cg - ca)) + abs (ca - v) := abs_add_le _ _
+      _ ≤ (abs (u - cg) + abs (cg - ca)) + abs (ca - v) :=
+            add_le_add (abs_add_le _ _) (le_refl _)
+  calc abs (u - v) = abs ((u - cg) + (cg - ca) + (ca - v)) := by
+        rw [show u - v = (u - cg) + (cg - ca) + (ca - v) by ring]
+    _ ≤ (abs (u - cg) + abs (cg - ca)) + abs (ca - v) := hstep
+    _ = (abs (u - cg) + abs (cg - ca)) + abs (v - ca) := by rw [h2]
+    _ ≤ (rg + abs (cg - ca)) + ra :=
+          add_le_add (add_le_add hg (le_refl _)) ha
+
+/-- **Global error bound (coarse):** the full approximation differs from
+    `Real.arccos` by less than `2` everywhere on `[-1, 1]`. A genuine
+    whole-interval bound from the reflection reduction, the global range of
+    `g`, and `arccos ∈ [0, π/2]`; tightening it requires certified `arccos`
+    enclosures on a partition. -/
+theorem G_error_lt_two {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
+    abs (G x - Real.arccos x) < 2 := by
+  rw [G_error_reduction x]
+  have hxabs0 : 0 ≤ abs x := abs_nonneg x
+  have hxabs1 : abs x ≤ 1 := by
+    rw [abs_le]; exact ⟨hx, hx1⟩
+  obtain ⟨hg0, hgU⟩ := g_bounds hxabs0 hxabs1
+  have hg0' : 0 ≤ g (abs x) := hg0
+  have hgU' : g (abs x) ≤ PUnit.c + PUnit.r := hgU
+  have hC2 : PUnit.c + PUnit.r < 2 := PUnit_upper
+  have ha0 : 0 ≤ Real.arccos (abs x) := Real.arccos_nonneg _
+  have haU : Real.arccos (abs x) ≤ Real.pi / 2 := Real.arccos_le_pi_div_two.mpr hxabs0
+  have hpi2 : Real.pi / 2 < 2 := by linarith [Real.pi_lt_four]
+  rw [abs_lt]
+  constructor <;> linarith
+
 end GeomLib.GlobalAcos
