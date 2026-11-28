@@ -20,7 +20,11 @@ Mathlib. It is deliberately outside the mathlib-free checked core
 - `g_error_anchor` / `G_error_anchor` — anchor-partition bound `≤ 11/10`
   (improving `<2`), using the exact `arccos` values `π/2, π/3, 0` at
   `0, 1/2, 1`, interval enclosures of `P` on each half, and rational
-  `√(1/2)` bounds.
+  `√(1/2)` bounds;
+- `g_one`, `g_error_one`, `g_nonneg`, `sqrt_one_sub_antitone` — endpoint and
+  monotonicity facts used as anchors when the final partition bound treats
+  `x = 1` (where the `arccos` derivative is singular but the error is exactly
+  `0`).
 
 These are proved for whole intervals, not sampled.
 
@@ -88,6 +92,13 @@ engine already exists in `ArctanEnclosure.lean`
 (`arccos_enclosure_1e6_all`, `arccos_enclosure_3e6_all`: every `x ∈ [-1, 1]`
 enclosed to `1e-6`, resp. `3e-6`); the reflection reduction,
 `Real.arccos_le_arccos` monotonicity enclosure, and the interval-combination
-lemma are in place. The missing ingredient is wiring the certified `arccos`
-centres into the `g(x)` partition comparison, which turns the certified
-`arccos` bound into a certified bound on the shipped `fastAcos` model.
+lemma are in place.
+
+`GLOBAL_ACOS.md` records a *measured* feasibility study of the remaining
+partition step: the polynomial really is a `~2e-7` approximation of `arccos`,
+but the error oscillates at that scale, so a partition is mandatory, and the
+centered-interval radius shrinks only linearly in the cell count — reaching a
+`1e-6` radius needs on the order of `10^5`–`10^6` kernel-checked evaluations.
+That is a computational proof (generated data plus `decide`), a distinct and
+sizable effort rather than a short lemma. The lemmas added above are the
+endpoint/monotonicity scaffolding such a proof builds on.

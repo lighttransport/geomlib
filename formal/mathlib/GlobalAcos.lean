@@ -385,4 +385,32 @@ theorem G_error_anchor {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
   have h1 : |x| ≤ 1 := by rw [abs_le]; exact ⟨hx, hx1⟩
   exact g_error_anchor h0 h1
 
+/-! ### Endpoint and monotonicity facts for the final `1e-6` step
+
+  These are the reusable pieces the measured feasibility note in
+  `GLOBAL_ACOS.md` identifies: the right endpoint vanishes exactly, and the
+  model is nonnegative there, so the error tends to zero as `x → 1`. They let a
+  future partition proof treat `x = 1` as an exact anchor instead of a
+  singularity. -/
+
+/-- The model vanishes at `x = 1`. -/
+theorem g_one : g 1 = 0 := by
+  unfold g
+  rw [show (1 : ℝ) - 1 = 0 by ring, Real.sqrt_zero, zero_mul]
+
+/-- The error at the right endpoint is exactly zero. -/
+theorem g_error_one : |g 1 - Real.arccos 1| = 0 := by
+  rw [g_one, Real.arccos_one, sub_zero, abs_zero]
+
+/-- `g` is nonnegative on `[0,1]`. -/
+theorem g_nonneg {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1) : 0 ≤ g x := by
+  have hP := P_pos h0 h1
+  exact mul_nonneg (Real.sqrt_nonneg _) hP.le
+
+/-- `sqrt (1 - x)` is antitone on `[0,1]`. -/
+theorem sqrt_one_sub_antitone {a b : ℝ} (_ha : 0 ≤ a) (hab : a ≤ b) (_hb : b ≤ 1) :
+    Real.sqrt (1 - b) ≤ Real.sqrt (1 - a) := by
+  apply Real.sqrt_le_sqrt
+  linarith
+
 end GeomLib.GlobalAcos

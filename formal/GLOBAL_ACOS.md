@@ -92,6 +92,34 @@ Suggested location: `formal/mathlib/GlobalAcos.lean`, excluded from
 `formal/check.sh` (which globs `formal/GeomLibFormal/*.lean`) and built only in
 the optional mathlib workspace.
 
+### Measured feasibility of steps (2)–(4)
+
+A concrete numerical study (scripts simulated the exact `CI` arithmetic Lean
+uses) shows why this is a sizable project rather than a small addition:
+
+- The shipped `sqrt(1-x)·P(x)` really is a `~1e-7` approximation of `arccos`
+  (max error `1.95e-7`, attained at `x = 0`), and in the regularised variable
+  `s = sqrt(1-x)` the error is `s·h(s)` with `|h| ≤ 1.95e-7`; the residue
+  `P(1) - sqrt(2) = 1.18e-7` sets the scale. So `1e-6` is a true statement
+  about the polynomial — it is *not* an artifact of the table generator.
+- But the error **oscillates** (`d/dx (g - arccos)` changes sign repeatedly at
+  the `1e-7` scale): it is a minimax fit, so endpoint comparisons cannot bound
+  it. A partition is genuinely required.
+- The existing proof style (exact anchors plus range separation) converges only
+  like `O(1/sqrt(N))`: `N = 1024` cells still give a bound of `4.4e-2`.
+- The centered-interval radius of the degree-6 `P` over a cell is `O(1/N)`:
+  `1.3e-4` at `N = 1024`. Reaching a `1e-6` radius by shrinking cells alone
+  needs on the order of `10^5`–`10^6` kernel-checked Horner evaluations, plus a
+  certified `arccos` enclosure per cell. That is a real computational proof
+  (data generation + `decide`/`native_decide` over a dense table), not a short
+  lemma.
+
+Hence the honest current state: the `11/10` whole-interval bound is proved in
+closed form, and the `1e-6` figure remains the dense-`decide` certificate over
+up to one million points (`TangentApprox.lean`) plus the bit-exact table
+refinement (`test_tangent`), not a whole-interval real-analytic statement.
+Closing that last step is the optional mathlib development described above.
+
 ## Recommendation
 
 Keep the core mathlib-free and retain the dense certificate + bit-exact
