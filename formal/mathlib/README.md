@@ -20,6 +20,16 @@ Mathlib. It is deliberately outside the mathlib-free checked core
 
 These are proved for whole intervals, not sampled.
 
+`ArcsinEnclosure.lean` proves the half-angle reduction
+
+```
+Real.arccos x = 2 * Real.arcsin (Real.sqrt ((1 - x) / 2))
+```
+
+for `x ∈ [-1, 1]`, and that on `[0, 1]` the reduced argument is `≤ 1/√2`, so the
+arcsin Maclaurin series converges geometrically (ratio `≤ 1/2`). This is the
+basis for a short certified `arcsin` enclosure with a proven remainder.
+
 ## Building
 
 The package pins Lean 4.36 and Mathlib v4.36 (matching `../lakefile.lean`):
