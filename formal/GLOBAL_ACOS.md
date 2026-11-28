@@ -13,20 +13,24 @@
   reproduces all 2049 entries **bit-for-bit**, and a 200 001-point scan against
   `acosf` observes a maximum error of `4.77e-7`.
 
-### Mathlib workspace (optional) — first milestone done
+### Mathlib workspace (optional) — first two milestones done
 
 `formal/mathlib/GlobalAcos.lean` (separate, Mathlib-dependent, not run by
-`check.sh`) implements the verified interval foundation and proves, globally on
-`[0, 1]`:
+`check.sh`) implements the verified interval foundation and proves, globally:
 
 - `CI` — sound centered-interval arithmetic (`mem_add`, `mem_mul`);
 - `CI.horner_sound` — sound interval-Horner polynomial evaluation;
-- `P_pos`, `P_lt_two` — the polynomial factor `P` is positive and `< 2`;
-- `g_bounds` — `sqrt (1 - x) * P x ∈ [0, PUnit.c + PUnit.r]`.
+- `P_pos`, `P_lt_two` — the polynomial factor `P` is positive and `< 2` on `[0,1]`;
+- `g_bounds` — `sqrt (1 - x) * P x` has a global range on `[0,1]`;
+- `G` / `G_error_reduction` — full model with the `x < 0` reflection, and that
+  its error equals the error of `g` at `|x|` (via `Real.arccos_neg`);
+- `arccos_mem`, `abs_sub_le_of_intervals` — `arccos` monotonicity enclosure and
+  a generic interval error-combination lemma;
+- `G_error_lt_two` — **global** `|G x - arccos x| < 2` on `[-1, 1]`.
 
-These are whole-interval facts, not samples. The remaining step is the
-`Real.arccos` comparison (certified arccos enclosures on a partition), described
-below.
+These are whole-interval facts, not samples. Tightening `< 2` to a small `ε`
+needs certified `Real.arccos` enclosures on a fine partition (Taylor with
+remainder bounds, or special-angle endpoints plus concavity), described below.
 
 ## Why a *global* proof is not expressible in the core
 
