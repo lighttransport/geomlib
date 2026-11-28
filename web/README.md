@@ -82,6 +82,22 @@ All four are compared per face corner, so every algorithm lands in the same
   bit-identical).
 - The same algorithm on both sides → exactly 0°.
 
+### Built-in demo meshes
+
+Five deliberately awkward cases are available from the **Demo mesh** dropdown,
+each chosen to stress a different part of tangent generation:
+
+| Mesh | Why it is hard |
+|---|---|
+| **Tessellated sphere** | Convergent UV poles (every triangle collapses to one UV point) and a duplicated seam column — the textbook singular case. |
+| **Icosphere** | No UV layout exists for this topology, so UVs are synthesized by parameterization; near-uniform triangles make any difference purely algorithmic. |
+| **Cylinder with caps** | Fan-triangulated caps meet the side wall at a UV discontinuity, so tangents along the rim are genuinely ambiguous. |
+| **Mirrored-UV plane** | Two UV charts mirror across a shared edge; handedness must flip between them, which naive averaging gets wrong (shows as a magenta seam). |
+| **Twisted UV frame** | The UV u axis rotates across a curved surface, so the faces around each vertex disagree about the tangent direction — the case where angle-weighted normalized accumulation (geomlib) and raw magnitude-weighted accumulation (three.js) actually diverge (~1.4° mean, up to 180° at seam corners). |
+
+The first four agree closely across algorithms by design (they are correctness
+controls); the mirrored and twisted meshes are the ones that separate them.
+
 ### Mesh input
 
 Drop or browse OBJ, glTF/GLB, PLY, STL or FBX. Files are flattened to one

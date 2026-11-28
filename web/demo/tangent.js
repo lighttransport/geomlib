@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { computeMikkTSpaceTangents } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { computeMikkTSpaceTangents, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { loadMeshFromFile, SUPPORTED_EXTENSIONS } from './meshLoaders.js';
 
 // ---------------------------------------------------------------------------
@@ -406,9 +406,22 @@ function buildCornerIndex() {
   state.cornerIndex = new Uint32Array(index);
 }
 
-function setSource(geometry, { flipV = false } = {}) {
+// Every downstream step assumes an indexed geometry. three's polyhedra (and
+// some loaders) produce non-indexed geometries, so synthesize the identity
+// index up front rather than special-casing each sample.
+function ensureIndexed(geometry) {
+  if (geometry.getIndex()) return geometry;
+  const count = geometry.getAttribute('position').count;
+  const idx = new Uint32Array(count);
+  for (let i = 0; i < count; i++) idx[i] = i;
+  geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geometry;
+}
+
+function setSource(inputGeometry, { flipV = false } = {}) {
+  const geometry = ensureIndexed(inputGeometry);
   const index = geometry.getIndex();
-  const triangleCount = index ? index.count / 3 : geometry.getAttribute('position').count / 3;
+  const triangleCount = index.count / 3;
   if (triangleCount > MAX_TRIANGLES) {
     throw new Error(`Mesh has ${Math.round(triangleCount).toLocaleString()} triangles, ` +
                     `above the ${MAX_TRIANGLES.toLocaleString()} limit`);
@@ -682,15 +695,17 @@ function renderStats(diff, a, b) {
 
 // Colormap stops, identical to the CSS legend gradient so the bar is truthful.
 // Hex values are sRGB; convert to the renderer's linear working space because
-// three treats vertex colors as linear.
+// three treats vertex colors as linear. The low end is a light neutral grey so
+// a cold (0 deg) heatmap still reads as a solid object against the dark scene,
+// rather than vanishing into the background.
 const HEATMAP_STOPS = [
-  [0.00, 0x2c2f36],
-  [0.12, 0x3b2f6b],
-  [0.26, 0x5b3ba8],
-  [0.40, 0x2f6fbf],
-  [0.54, 0x23b0a8],
-  [0.68, 0x86c73f],
-  [0.80, 0xf3d23c],
+  [0.00, 0xd9dee6],
+  [0.10, 0xa9b6d6],
+  [0.22, 0x7d6bd6],
+  [0.36, 0x3f7fd6],
+  [0.50, 0x23b0a8],
+  [0.64, 0x86c73f],
+  [0.78, 0xf3d23c],
   [0.90, 0xf08a2c],
   [1.00, 0xd63b2f],
 ].map(([t, hex]) => [t, [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255]]);
@@ -1171,31 +1186,155 @@ async function synthesizeUvs() {
 }
 
 // ---------------------------------------------------------------------------
-// Samples
+// Samples — deliberately awkward cases for tangent generation
 // ---------------------------------------------------------------------------
 
-function loadSample(factory) {
+async function loadSample(key) {
+  const sample = samples[key];
+  if (!sample) return;
   try {
-    setSource(factory(), { flipV: false });
-    recompute();
+    state.uvSynthesized = false;
+    $('sample-hint').textContent = sample.hint;
+    setSource(sample.build(), { flipV: false });
+    // A sample may have no UV layout at all (e.g. an icosphere); synthesize one
+    // so the comparison is immediately usable.
+    if (!hasUvs(activeGeometry())) {
+      await synthesizeUvs();
+    } else {
+      await recompute();
+    }
   } catch (error) {
     console.error(error);
     setBanner(error.message, true);
   }
 }
 
+// Attach per-vertex normals derived from the analytic surface when the geometry
+// does not provide them, so both algorithms see consistent input.
+function ensureSmoothNormals(geometry) {
+  if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+  return geometry;
+}
+
 const samples = {
-  sphere: () => {
-    const g = new THREE.SphereGeometry(1, 64, 40);
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    return g;
+  // A high-resolution UV sphere: the poles are convergent UV singularities
+  // where many triangles share a single uv coordinate, and the seam is a
+  // duplicated column. This is the textbook hard case for tangent frames.
+  'sphere-tess': {
+    hint: 'UV sphere: convergent UV poles and a duplicated seam column. ' +
+          'Watch the poles, where every triangle collapses to a single UV point.',
+    build: () => ensureSmoothNormals(new THREE.SphereGeometry(1, 96, 64)),
   },
-  torus: () => {
-    const g = new THREE.TorusKnotGeometry(0.75, 0.26, 160, 24);
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    return g;
+
+  // An icosphere has no UVs in three's builder, and it is non-indexed. Weld
+  // its vertices first so it is a connected manifold that UV charts can
+  // actually be laid out on; otherwise parameterization sees a triangle soup.
+  icosphere: {
+    hint: 'Welded icosphere with synthesized UVs (no UV layout exists for this ' +
+          'topology). Nearly uniform triangles make algorithmic differences clear.',
+    build: () => ensureSmoothNormals(
+      mergeVertices(new THREE.IcosahedronGeometry(1, 3), 1e-6)),
+  },
+
+  // A cylinder triangulates its caps as fans around a centre vertex, and the
+  // side/cap boundary is a UV discontinuity. Tangents at the rim are ambiguous.
+  'cylinder-caps': {
+    hint: 'Cylinder: fan-triangulated caps meet the side wall at a UV ' +
+          'discontinuity, so tangents along the rim are genuinely ambiguous.',
+    build: () => ensureSmoothNormals(new THREE.CylinderGeometry(0.6, 0.6, 1.4, 64, 1, false)),
+  },
+
+  // Two mirrored UV charts across a shared edge. A tangent algorithm that
+  // averages without separating orientation gets the handedness wrong here.
+  'mirrored-uv': {
+    hint: 'Mirrored UV charts sharing an edge: the left half is uv-mirrored. ' +
+          'Handedness must flip between the charts, which naive averaging breaks.',
+    build: buildMirroredUvPlane,
+  },
+
+  // A UV frame that rotates across the surface (a twist), on a curved mesh.
+  // Around a single vertex the incident faces then disagree about the u
+  // direction, which is the case that separates angle-weighted normalized
+  // accumulation (geomlib) from raw magnitude-weighted accumulation
+  // (three.js) most clearly.
+  'uv-twist': {
+    hint: 'Twisted UV frame: the UV u axis rotates across the surface, so the ' +
+          'faces around each vertex disagree about the tangent direction. ' +
+          'This is where accumulation weighting actually matters.',
+    build: buildUvTwistGrid,
   },
 };
+
+// A curved grid whose UV mapping is exponentially compressed *and* twisted, so
+// both the UV scale and the UV direction vary between neighbouring faces.
+function buildUvTwistGrid() {
+  const N = 64;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const k = 2.2; // texel-density ratio e^k across the sheet
+  const twist = 1.2; // radians of UV rotation across the sheet
+  const remap = (t) => (Math.exp(k * t) - 1) / (Math.exp(k) - 1);
+  for (let y = 0; y <= N; y++) {
+    for (let x = 0; x <= N; x++) {
+      const u = x / N, v = y / N;
+      positions.push(u * 2 - 1, v * 2 - 1,
+                     0.20 * Math.sin(u * Math.PI * 2.5) * Math.cos(v * Math.PI * 2));
+      // Compress u and rotate the (u,v) frame by an amount that grows with u.
+      const s = remap(u);
+      const a = twist * u;
+      const du = s * Math.cos(a) - v * Math.sin(a);
+      const dv = s * Math.sin(a) + v * Math.cos(a);
+      uvs.push(du, dv);
+    }
+  }
+  const idx = (x, y) => y * (N + 1) + x;
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const a = idx(x, y), b = idx(x + 1, y), c = idx(x + 1, y + 1), d = idx(x, y + 1);
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  return ensureSmoothNormals(g);
+}
+
+// A plane split into two charts whose UVs mirror across the shared x = 0 edge.
+// Non-indexed output means the seam vertices are duplicated, so each side can
+// carry the opposite handedness.
+function buildMirroredUvPlane() {
+  const N = 40;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let y = 0; y <= N; y++) {
+    for (let x = 0; x <= N; x++) {
+      const u = x / N, v = y / N;
+      const px = u * 2 - 1;
+      const py = v * 2 - 1;
+      const pz = 0.12 * Math.sin((u - 0.5) * Math.PI * 3);
+      positions.push(px, py, pz);
+      // Mirror u on the right half: the two charts wind oppositely.
+      const uu = u > 0.5 ? 1 - u : u;
+      uvs.push(uu, v);
+    }
+  }
+  const idx = (x, y) => y * (N + 1) + x;
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const a = idx(x, y), b = idx(x + 1, y), c = idx(x + 1, y + 1), d = idx(x, y + 1);
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  return ensureSmoothNormals(g);
+}
 
 // ---------------------------------------------------------------------------
 // File handling
@@ -1275,8 +1414,7 @@ function setupUi() {
     if (file) await handleFile(file);
   });
 
-  $('btn-sample-sphere').addEventListener('click', () => loadSample(samples.sphere));
-  $('btn-sample-torus').addEventListener('click', () => loadSample(samples.torus));
+  $('sel-sample').addEventListener('change', (e) => loadSample(e.target.value));
 
   $('chk-flip-v').addEventListener('change', async (e) => {
     if (!state.source) return;
@@ -1369,7 +1507,7 @@ async function init() {
     console.log('Geomlib wasm ready');
 
     showLoading(false);
-    loadSample(samples.sphere);
+    loadSample('sphere-tess');
   } catch (error) {
     console.error(error);
     setStatus(`Failed to start: ${error.message}`, true);

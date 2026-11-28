@@ -235,9 +235,10 @@ input[type="range"] { accent-color: var(--accent); margin-top: 2px; }
   flex: 1;
   height: 12px;
   border-radius: 6px;
+  /* Keep in sync with HEATMAP_STOPS in tangent.js. */
   background: linear-gradient(90deg,
-    #2c2f36 0%, #3b2f6b 12%, #5b3ba8 26%, #2f6fbf 40%,
-    #23b0a8 54%, #86c73f 68%, #f3d23c 80%, #f08a2c 90%, #d63b2f 100%);
+    #d9dee6 0%, #a9b6d6 10%, #7d6bd6 22%, #3f7fd6 36%, #23b0a8 50%,
+    #86c73f 64%, #f3d23c 78%, #f08a2c 90%, #d63b2f 100%);
 }
 .legend-ticks {
   display: flex;

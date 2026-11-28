@@ -24,10 +24,17 @@
           <span class="hint">or click to browse</span>
         </div>
         <input type="file" id="file-input" accept=".obj,.gltf,.glb,.ply,.stl,.fbx" hidden>
-        <div class="row">
-          <button id="btn-sample-sphere" class="secondary">Sample sphere</button>
-          <button id="btn-sample-torus" class="secondary">Torus</button>
-        </div>
+        <label class="field">
+          <span>Demo mesh</span>
+          <select id="sel-sample">
+            <option value="sphere-tess">Tessellated sphere</option>
+            <option value="icosphere">Icosphere</option>
+            <option value="cylinder-caps">Cylinder with caps</option>
+            <option value="mirrored-uv">Mirrored-UV plane</option>
+            <option value="uv-twist">Twisted UV frame</option>
+          </select>
+        </label>
+        <p id="sample-hint" class="hint"></p>
         <div id="mesh-info" class="info"></div>
         <div id="uv-banner" class="banner" hidden></div>
       </section>
