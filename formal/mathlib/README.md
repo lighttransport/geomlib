@@ -34,8 +34,18 @@ basis for a short certified `arcsin` enclosure with a proven remainder.
 `|z| ≤ 1/2`, the error after `N` Maclaurin terms is at most
 `(1/2)·(1/4)^N / (1 − 1/4)` (`arctan_tail_bound`, built on the term bound
 `term_abs_le`, `Real.hasSum_arctan`, and a geometric majorant via
-`norm_tsum_le_tsum_norm` / `Summable.tsum_le_tsum`). This is the numeric engine
-for a certified `arccos` enclosure.
+`norm_tsum_le_tsum_norm` / `Summable.tsum_le_tsum`).
+
+On top of that it proves:
+- `arctan_reflect`: `arctan z = π/4 − arctan((1−z)/(1+z))` on `[0,1]`;
+- `arccos_eq_two_mul_arctan`: `arccos x = 2·arctan(√((1−x)/(1+x)))` on `[0,1]`;
+- `arccos_enclosure_3e6_all`: **for every `x ∈ [-1,1]`, `arccos x` is within
+  `3e-6` of an explicit computable center** (a global, whole-interval certified
+  enclosure; `π` is bounded via `Real.pi_gt_d6`/`pi_lt_d6`).
+
+This is a certified `arccos` evaluation engine. The remaining step toward a
+sharp bound *for the mesh approximation itself* is a numeric interval
+comparison of `g(x)` against these centers over a fine partition.
 
 ## Building
 
