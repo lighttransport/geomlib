@@ -244,4 +244,145 @@ theorem G_error_lt_two {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
   rw [abs_lt]
   constructor <;> linarith
 
+/-! ### Anchor-partition global bound (≤ 11/10)
+
+  Using exact `arccos` values at `0`, `1/2`, `1` (i.e. `π/2`, `π/3`, `0`) and
+  interval enclosures of `P` on `[0,1/2]` and `[1/2,1]`, we sharpen the global
+  approximation-error bound from `< 2` to `≤ 11/10`. -/
+
+/-- Centered interval for `[a, b]` with `a ≤ b`. -/
+def CIof (a b : ℝ) (h : a ≤ b) : CI := ⟨(a + b) / 2, (b - a) / 2, by linarith⟩
+
+theorem CIof_mem {a b x : ℝ} (h : a ≤ b) (hax : a ≤ x) (hxb : x ≤ b) :
+    (CIof a b h).mem x := by
+  show |x - (a + b) / 2| ≤ (b - a) / 2
+  rw [abs_le]
+  constructor <;> linarith
+
+def PLeft : CI := CI.horner coeffs (CIof 0 (1 / 2) (by norm_num))
+def PRight : CI := CI.horner coeffs (CIof (1 / 2) 1 (by norm_num))
+
+theorem PLeft_pos : 0 < PLeft.c - PLeft.r := by
+  norm_num [PLeft, coeffs, c0, c1, c2, c3, c4, c5, c6, CI.horner, CI.mul, CI.add,
+    CI.ofPoint, CIof]
+theorem PRight_pos : 0 < PRight.c - PRight.r := by
+  norm_num [PRight, coeffs, c0, c1, c2, c3, c4, c5, c6, CI.horner, CI.mul, CI.add,
+    CI.ofPoint, CIof]
+
+theorem P_mem_left {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1 / 2) : PLeft.mem (P x) := by
+  have := CI.horner_sound coeffs (CIof 0 (1 / 2) (by norm_num)) x
+    (CIof_mem (by norm_num) h0 h1)
+  simpa [PLeft, P] using this
+
+theorem P_mem_right {x : ℝ} (h0 : 1 / 2 ≤ x) (h1 : x ≤ 1) : PRight.mem (P x) := by
+  have := CI.horner_sound coeffs (CIof (1 / 2) 1 (by norm_num)) x
+    (CIof_mem (by norm_num) h0 h1)
+  simpa [PRight, P] using this
+
+theorem sqrt_half_ge : (707 / 1000 : ℝ) ≤ Real.sqrt (1 / 2) := by
+  rw [Real.le_sqrt (by norm_num) (by norm_num)]
+  norm_num
+
+theorem sqrt_half_le : Real.sqrt (1 / 2) ≤ (708 / 1000 : ℝ) := by
+  rw [Real.sqrt_le_iff]
+  constructor <;> norm_num
+
+theorem arccos_half : Real.arccos (1 / 2) = Real.pi / 3 := by
+  have h := Real.arccos_cos (x := Real.pi / 3)
+    (by linarith [Real.pi_pos]) (by linarith [Real.pi_pos])
+  rwa [Real.cos_pi_div_three] at h
+
+/-- Farthest-corner interval bound. -/
+theorem abs_sub_le_interval {u v L H l h : ℝ} (hL : L ≤ u) (hH : u ≤ H)
+    (hl : l ≤ v) (hh : v ≤ h) : |u - v| ≤ max (H - l) (h - L) := by
+  rw [abs_le]
+  constructor
+  · have h1 : v - u ≤ h - L := by linarith
+    have h2 : v - u ≤ max (H - l) (h - L) := le_trans h1 (le_max_right _ _)
+    linarith
+  · have h1 : u - v ≤ H - l := by linarith
+    exact le_trans h1 (le_max_left _ _)
+
+theorem g_error_left {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1 / 2) :
+    |g x - Real.arccos x|
+      ≤ max (PLeft.c + PLeft.r - Real.pi / 3)
+          (Real.pi / 2 - (707 / 1000) * (PLeft.c - PLeft.r)) := by
+  have hP := P_mem_left h0 h1
+  have hPl : PLeft.c - PLeft.r ≤ P x := by linarith [(abs_le.mp hP).1]
+  have hPh : P x ≤ PLeft.c + PLeft.r := by linarith [(abs_le.mp hP).2]
+  have hsq_le : Real.sqrt (1 - x) ≤ 1 := Real.sqrt_le_one.mpr (by linarith)
+  have hsq_ge : (707 / 1000 : ℝ) ≤ Real.sqrt (1 - x) := by
+    have hmono : Real.sqrt (1 / 2) ≤ Real.sqrt (1 - x) := Real.sqrt_le_sqrt (by linarith)
+    linarith [sqrt_half_ge]
+  have hg_ge : (707 / 1000) * (PLeft.c - PLeft.r) ≤ g x := by
+    have hm := mul_le_mul hsq_ge hPl (le_of_lt PLeft_pos) (Real.sqrt_nonneg _)
+    simpa [g] using hm
+  have hg_le : g x ≤ PLeft.c + PLeft.r := by
+    have hm := mul_le_mul hsq_le hPh (le_of_lt (P_pos h0 (by linarith))) zero_le_one
+    simpa [g, mul_one] using hm
+  have harccos_ge : Real.pi / 3 ≤ Real.arccos x := by
+    rw [← arccos_half]
+    exact Real.arccos_le_arccos h1
+  have harccos_le : Real.arccos x ≤ Real.pi / 2 := by
+    rw [← Real.arccos_zero]
+    exact Real.arccos_le_arccos h0
+  exact abs_sub_le_interval hg_ge hg_le harccos_ge harccos_le
+
+theorem g_error_right {x : ℝ} (h0 : 1 / 2 ≤ x) (h1 : x ≤ 1) :
+    |g x - Real.arccos x|
+      ≤ max ((PRight.c + PRight.r) * (708 / 1000)) (Real.pi / 3) := by
+  have hP := P_mem_right h0 h1
+  have hPh : P x ≤ PRight.c + PRight.r := by linarith [(abs_le.mp hP).2]
+  have hPpos : 0 < P x := P_pos (by linarith) h1
+  have hsq_le : Real.sqrt (1 - x) ≤ (708 / 1000 : ℝ) := by
+    have hmono : Real.sqrt (1 - x) ≤ Real.sqrt (1 / 2) := Real.sqrt_le_sqrt (by linarith)
+    linarith [sqrt_half_le]
+  have hsq_ge : 0 ≤ Real.sqrt (1 - x) := Real.sqrt_nonneg _
+  have hg_ge : 0 ≤ g x := by
+    have hm := mul_nonneg hsq_ge hPpos.le
+    simpa [g] using hm
+  have hg_le : g x ≤ (PRight.c + PRight.r) * (708 / 1000) := by
+    have hm := mul_le_mul hsq_le hPh hPpos.le (by norm_num : (0:ℝ) ≤ 708 / 1000)
+    have hc : (708 / 1000 : ℝ) * (PRight.c + PRight.r)
+        = (PRight.c + PRight.r) * (708 / 1000) := by ring
+    rw [hc] at hm
+    simpa [g] using hm
+  have harccos_ge : 0 ≤ Real.arccos x := Real.arccos_nonneg x
+  have harccos_le : Real.arccos x ≤ Real.pi / 3 := by
+    rw [← arccos_half]
+    exact Real.arccos_le_arccos h0
+  have h := abs_sub_le_interval hg_ge hg_le harccos_ge harccos_le
+  simpa using h
+
+theorem g_error_anchor {x : ℝ} (h0 : 0 ≤ x) (h1 : x ≤ 1) :
+    |g x - Real.arccos x| ≤ 11 / 10 := by
+  by_cases hx : x ≤ 1 / 2
+  · refine le_trans (g_error_left h0 hx) ?_
+    apply max_le
+    · have hPhi : PLeft.c + PLeft.r ≤ (15842 : ℝ) / 10000 := by
+        norm_num [PLeft, coeffs, c0, c1, c2, c3, c4, c5, c6, CI.horner, CI.mul, CI.add,
+          CI.ofPoint, CIof]
+      nlinarith [hPhi, Real.pi_gt_d6]
+    · have hlo : (1030 : ℝ) / 1000 ≤ (707 / 1000) * (PLeft.c - PLeft.r) := by
+        norm_num [PLeft, coeffs, c0, c1, c2, c3, c4, c5, c6, CI.horner, CI.mul, CI.add,
+          CI.ofPoint, CIof]
+      have hpi : Real.pi / 2 ≤ (15708 : ℝ) / 10000 := by nlinarith [Real.pi_lt_d6]
+      linarith
+  · have hx2 : (1 / 2 : ℝ) ≤ x := le_of_lt (not_le.mp hx)
+    refine le_trans (g_error_right hx2 h1) ?_
+    apply max_le
+    · have hPhi : (PRight.c + PRight.r) * (708 / 1000) ≤ (108 : ℝ) / 100 := by
+        norm_num [PRight, coeffs, c0, c1, c2, c3, c4, c5, c6, CI.horner, CI.mul, CI.add,
+          CI.ofPoint, CIof]
+      linarith
+    · have hpi : Real.pi / 3 ≤ (105 : ℝ) / 100 := by nlinarith [Real.pi_lt_d6]
+      linarith
+
+theorem G_error_anchor {x : ℝ} (hx : -1 ≤ x) (hx1 : x ≤ 1) :
+    |G x - Real.arccos x| ≤ 11 / 10 := by
+  rw [G_error_reduction x]
+  have h0 : 0 ≤ |x| := abs_nonneg x
+  have h1 : |x| ≤ 1 := by rw [abs_le]; exact ⟨hx, hx1⟩
+  exact g_error_anchor h0 h1
+
 end GeomLib.GlobalAcos
