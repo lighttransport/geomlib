@@ -108,6 +108,13 @@ OBJ/FBX, so the "Flip UV V axis" toggle defaults on for `.gltf`/`.glb`. Triangle
 soups (STL) have no shared vertices, so their synthesized UV charts are
 degenerate — the statistics panel calls this out rather than hiding it.
 
+**Split UV seams** (`geomlib_tangent_split_seams`) addresses the case where a
+vertex is shared by faces that disagree about UV orientation. It duplicates each
+such vertex once per orientation, so the mesh becomes pre-split and SWTA has an
+unambiguous frame everywhere; the seam statistic drops to 0 and the two
+algorithms stop disagreeing at those vertices. On the mirrored-UV demo mesh it
+splits 41 vertices and takes the mean diff from 2.23° to 0.002°.
+
 ## Features
 
 ### Mesh Generation

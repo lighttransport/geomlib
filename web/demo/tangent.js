@@ -448,6 +448,7 @@ function setSource(inputGeometry, { flipV = false } = {}) {
   buildCornerIndex();
 
   $('chk-flip-v').checked = flipV;
+  $('seam-info').textContent = '';
   updateMeshInfo();
   updateUvBanner();
 }
@@ -468,12 +469,16 @@ function updateMeshInfo() {
 function updateUvBanner() {
   const geom = activeGeometry();
   const paramButton = $('btn-param');
+  const splitButton = $('btn-split-seams');
   if (!geom) {
     setBanner('');
     paramButton.disabled = true;
+    splitButton.disabled = true;
     return;
   }
   paramButton.disabled = false;
+  // Splitting only makes sense once the mesh has UVs to disagree about.
+  splitButton.disabled = !hasUvs(geom);
   if (hasUvs(geom)) {
     setBanner(state.uvSynthesized
       ? 'UVs were synthesized by geomlib parameterization. Tangent quality here ' +
@@ -483,6 +488,61 @@ function updateUvBanner() {
   } else {
     setBanner('This mesh has no UVs, and every tangent algorithm needs them. ' +
               'Use “Re-parameterize now” to synthesize a UV layout.');
+  }
+}
+
+// Duplicate seam vertices in the active geometry so SWTA has an unambiguous
+// frame at every vertex. The result replaces the source geometry in place.
+function splitSeamsNow() {
+  if (!state.source || recomputing) return;
+  const geom = activeGeometry();
+  if (!hasUvs(geom)) return;
+
+  try {
+    const pos = geom.getAttribute('position').array;
+    const normals = geom.getAttribute('normal');
+    const uv = geom.getAttribute('uv').array;
+    const idx = geom.getIndex().array;
+
+    const mesh = state.geomlib.createMeshFromArrays(
+      pos, normals ? normals.array : [], uv, idx);
+    if (!mesh) throw new Error('geomlib could not build the mesh');
+
+    let splits;
+    let newPos, newNrm, newUv, newIdx, newUvs;
+    try {
+      splits = state.geomlib.splitSeams(mesh);
+      if (splits < 0) throw new Error(`seam split failed (${splits})`);
+      newPos = mesh.getVertices();
+      newNrm = mesh.getNormals();
+      newIdx = mesh.getIndices();
+      newUvs = mesh.getUVs();
+    } finally {
+      mesh.delete();
+    }
+
+    // Rebuild the base geometry from the split arrays. The active geometry is
+    // the one that was split, so adopt it with its UV convention: when flipping
+    // V, unflip first so the base stays in the original convention.
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(newPos), 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(newNrm), 3));
+    const uvArr = new Float32Array(newUvs);
+    if (state.flipV) {
+      for (let i = 1; i < uvArr.length; i += 2) uvArr[i] = 1 - uvArr[i];
+    }
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(newIdx), 1));
+
+    setSource(g, { flipV: state.flipV });
+    $('seam-info').textContent = splits > 0
+      ? `Split ${splits} seam vertex${splits === 1 ? '' : 'es'}.`
+      : 'No UV seams found — nothing to split.';
+    recompute();
+  } catch (error) {
+    console.error(error);
+    setBanner(error.message, true);
+    setStatus(error.message, true);
   }
 }
 
@@ -1425,6 +1485,7 @@ function setupUi() {
   });
 
   $('btn-param').addEventListener('click', synthesizeUvs);
+  $('btn-split-seams').addEventListener('click', splitSeamsNow);
 
   $('sel-alg-a').addEventListener('change', async (e) => {
     state.algorithmA = e.target.value;

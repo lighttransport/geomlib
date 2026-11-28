@@ -80,10 +80,14 @@ workspace above is the authoritative check.
 
 ## Remaining step
 
-The current global bound is `< 2`. Tightening it to a small `ε` needs certified
-rational enclosures of `Real.arccos` on a fine partition of `[0, 1]` (a
-Taylor-series evaluation with remainder bounds, or special-angle endpoints plus
-concavity-based chord/tangent refinement). The reflection reduction,
+The global bound on the *polynomial model itself* is `≤ 11/10`
+(`G_error_anchor`, improving the earlier `< 2`). Tightening it to a small `ε`
+needs a numeric interval comparison of `g(x)` against certified `Real.arccos`
+enclosures over a fine partition of `[0, 1]`. The certified `arccos` evaluation
+engine already exists in `ArctanEnclosure.lean`
+(`arccos_enclosure_1e6_all`, `arccos_enclosure_3e6_all`: every `x ∈ [-1, 1]`
+enclosed to `1e-6`, resp. `3e-6`); the reflection reduction,
 `Real.arccos_le_arccos` monotonicity enclosure, and the interval-combination
-lemma are already in place; the missing ingredient is the certified `arccos`
-evaluation.
+lemma are in place. The missing ingredient is wiring the certified `arccos`
+centres into the `g(x)` partition comparison, which turns the certified
+`arccos` bound into a certified bound on the shipped `fastAcos` model.

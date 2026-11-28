@@ -249,7 +249,6 @@ geomlib_tangent_options geomlib_tangent_options_default(void)
     o.compute_bitangent = false;
     o.per_corner = false;
     o.compute_missing_normals = true;
-    o.zero_fallback = true;
     return o;
 }
 
@@ -696,5 +695,132 @@ cleanup:
     free(w_p);
     free(w_n);
     free(temp_normals);
+    return rc;
+}
+
+/* ------------------------------------------------------------------------- */
+/* UV seam splitting                                                         */
+/* ------------------------------------------------------------------------- */
+
+int geomlib_tangent_split_seams(const geomlib_trimesh *mesh, geomlib_trimesh *out)
+{
+    size_t V;
+    size_t T;
+    size_t i;
+    size_t tri;
+    int8_t *face_sign = NULL;
+    uint8_t *has_pos = NULL;
+    uint8_t *has_neg = NULL;
+    /* Per source vertex: the index of its positive- and negative-orientation
+     * copy in the output. A vertex on a seam gets two distinct copies; every
+     * other vertex has a single copy that both slots alias. Note that index 0
+     * is a valid output index, so validity is tracked by has_pos/has_neg (the
+     * seam test), never by testing a copy index against zero. */
+    uint32_t *copy_pos = NULL;
+    uint32_t *copy_neg = NULL;
+    int rc = GEOMLIB_MESH_SUCCESS;
+    int splits = 0;
+
+    if (!out) return -GEOMLIB_MESH_ERROR_INVALID;
+    rc = tangent_validate(mesh);
+    if (rc != GEOMLIB_MESH_SUCCESS) return -rc;
+
+    V = mesh->vertex_count;
+    T = mesh->triangle_count;
+
+    face_sign = (int8_t *)malloc(T * sizeof(int8_t));
+    has_pos = (uint8_t *)calloc(V, sizeof(uint8_t));
+    has_neg = (uint8_t *)calloc(V, sizeof(uint8_t));
+    copy_pos = (uint32_t *)calloc(V, sizeof(uint32_t));
+    copy_neg = (uint32_t *)calloc(V, sizeof(uint32_t));
+    if (!face_sign || !has_pos || !has_neg || !copy_pos || !copy_neg) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto cleanup;
+    }
+
+    /* First pass: classify every face's UV orientation and note, per vertex,
+     * which orientations touch it. */
+    for (tri = 0; tri < T; ++tri) {
+        tangent_deriv d = tangent_tri_deriv(mesh, tri);
+        int sigma = d.det > 0.0f ? 1 : (d.det < 0.0f ? -1 : 0);
+        int k;
+        face_sign[tri] = (int8_t)sigma;
+        for (k = 0; k < 3; ++k) {
+            uint32_t iv = mesh->indices[tri * 3 + (size_t)k];
+            if (sigma > 0) has_pos[iv] = 1;
+            else if (sigma < 0) has_neg[iv] = 1;
+        }
+    }
+
+    rc = geomlib_trimesh_init(out, V, T);
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        out->vertices = NULL; /* leave a state free() tolerates */
+        out->indices = NULL;
+        goto cleanup;
+    }
+
+    /* Emit the copies. A non-seam vertex is copied once and both orientation
+     * slots alias that copy; a seam vertex gets one copy per orientation. */
+    for (i = 0; i < V; ++i) {
+        geomlib_vec3 n;
+        geomlib_vec2 uv;
+        int has_n = mesh->normals != NULL;
+        bool seam = has_pos[i] && has_neg[i];
+
+        if (has_n) n = mesh->normals[i];
+        uv = mesh->texcoords[i];
+
+        if (!seam) {
+            uint32_t v = (uint32_t)out->vertex_count;
+            rc = geomlib_trimesh_add_vertex(out, mesh->vertices[i],
+                                            has_n ? &n : NULL, &uv);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+            copy_pos[i] = v;
+            copy_neg[i] = v;
+            continue;
+        }
+
+        if (has_pos[i]) {
+            copy_pos[i] = (uint32_t)out->vertex_count;
+            rc = geomlib_trimesh_add_vertex(out, mesh->vertices[i],
+                                            has_n ? &n : NULL, &uv);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+        }
+        if (has_neg[i]) {
+            copy_neg[i] = (uint32_t)out->vertex_count;
+            rc = geomlib_trimesh_add_vertex(out, mesh->vertices[i],
+                                            has_n ? &n : NULL, &uv);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+            splits++;
+        }
+    }
+
+    /* Second pass: renumber each corner to the copy matching its face's
+     * orientation. Faces with zero UV area (sigma 0), and vertices that only
+     * appear in one orientation, fall back to whichever copy exists. */
+    for (tri = 0; tri < T; ++tri) {
+        uint32_t remapped[3];
+        int sigma = face_sign[tri];
+        int k;
+        for (k = 0; k < 3; ++k) {
+            uint32_t iv = mesh->indices[tri * 3 + (size_t)k];
+            bool seam = has_pos[iv] && has_neg[iv];
+            if (!seam) remapped[k] = copy_pos[iv];
+            else if (sigma < 0 && has_neg[iv]) remapped[k] = copy_neg[iv];
+            else remapped[k] = copy_pos[iv];
+        }
+        rc = geomlib_trimesh_add_triangle(out, remapped[0], remapped[1], remapped[2]);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    }
+
+    rc = splits;
+
+cleanup:
+    if (rc < 0) geomlib_trimesh_free(out);
+    free(face_sign);
+    free(has_pos);
+    free(has_neg);
+    free(copy_pos);
+    free(copy_neg);
     return rc;
 }

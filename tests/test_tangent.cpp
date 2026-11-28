@@ -333,6 +333,62 @@ static void test_mirror_seam()
     geomlib_trimesh_free(&mesh);
 }
 
+static void test_seam_split()
+{
+    /* Same mirrored fixture as test_mirror_seam: vertex 1 is shared by a
+     * positive-orientation and a negative-orientation triangle. */
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 5, 2);
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv0 = {0, 0}, uv1 = {1, 0}, uv2 = {0, 1};
+    geomlib_vec2 uv3 = {2, 0}, uv4 = {1, -1};
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(2, 0, 0), &n, &uv3);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 1, 0), &n, &uv4);
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&mesh, 1, 3, 4);
+
+    geomlib_trimesh split;
+    std::memset(&split, 0, sizeof(split));
+    int splits = geomlib_tangent_split_seams(&mesh, &split);
+    check(splits == 1, "split: one seam vertex duplicated");
+    check(split.triangle_count == mesh.triangle_count, "split: triangle count preserved");
+    check(split.vertex_count == mesh.vertex_count + 1, "split: one extra vertex");
+    check(split.texcoords != nullptr && split.normals != nullptr,
+          "split: attributes preserved");
+
+    if (splits >= 0 && split.triangle_count == mesh.triangle_count) {
+        /* Triangle 0 uses old vertex 1 at corner 1; triangle 1 uses old vertex
+         * 1 at corner 0. After splitting they must reference distinct copies
+         * that sit at the same position. */
+        uint32_t a = split.indices[0 * 3 + 1];
+        uint32_t b = split.indices[1 * 3 + 0];
+        check(a != b, "split: shared vertex is no longer shared");
+        check(split.vertices[a].x == split.vertices[b].x &&
+              split.vertices[a].y == split.vertices[b].y &&
+              split.vertices[a].z == split.vertices[b].z,
+              "split: duplicated vertex keeps its position");
+
+        /* The split mesh must now have no seam flags at all. */
+        geomlib_tangent_options opts = geomlib_tangent_options_default();
+        geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+        int rc = geomlib_tangent_compute_streaming(&split, &opts, &f);
+        check(rc == GEOMLIB_MESH_SUCCESS, "split: tangents computed on split mesh");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            bool any_seam = false;
+            for (size_t v = 0; v < split.vertex_count; ++v) {
+                if (f.flags && (f.flags[v] & GEOMLIB_TANGENT_FLAG_SEAM)) any_seam = true;
+            }
+            check(!any_seam, "split: no seam flags remain after splitting");
+        }
+        geomlib_tangent_field_free(&f);
+    }
+    geomlib_trimesh_free(&split);
+    geomlib_trimesh_free(&mesh);
+}
+
 static void test_order_independence()
 {
     /* A well-conditioned UV-mapped heightfield: single chart, no poles. */
@@ -470,6 +526,7 @@ int main(void)
     test_sphere();
     test_degenerate();
     test_mirror_seam();
+    test_seam_split();
     test_order_independence();
 
     if (failures != 0) {

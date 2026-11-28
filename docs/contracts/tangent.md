@@ -63,6 +63,13 @@ Degenerate tests use exact zero for the UV determinant and position area.
 `geomlib_tangent_acos` clamps inputs outside `[-1,1]` and is finite throughout.
 C11, wasm32 safe.
 
+`geomlib_tangent_split_seams(mesh, out)` resolves the `SEAM` condition the
+caller is told about: it duplicates each vertex whose incident faces disagree
+about UV orientation, once per orientation, so the output mesh is pre-split and
+has no seam flags. Positions, normals, UVs, triangle count and the surface are
+preserved; only indices are renumbered. Returns the number of splits (>= 0, like
+`geomlib_split_nonmanifold_vertices`) or a negative error code.
+
 ## Acceptance
 
 `tests/test_tangent.cpp`: flat quad gives `T=(1,0,0)`, `w=+1`,
@@ -70,7 +77,10 @@ C11, wasm32 safe.
 quad recovers the object-space u/v directions; a UV-mapped sphere yields finite
 unit tangents orthogonal to the normals; an all-zero-UV triangle produces a
 valid fallback frame with `DEGENERATE|ZERO_UV`; a mirror seam sets `SEAM` on the
-shared vertex. `geomlib_tangent_acos` is scanned over 200 001 points against
+shared vertex; `geomlib_tangent_split_seams` duplicates exactly that vertex,
+preserves positions/attributes and triangle count, leaves no `SEAM` flags, and
+the split mesh keeps the same surface. `geomlib_tangent_acos` is scanned over
+200 001 points against
 `acosf` (observed maximum error 4.8e-7, asserted below 1e-6) and checked for
 endpoints, clamping and monotonicity. A refinement check regenerates
 `include/geomlib/generated/tangent_acos_table.h` from the verified Lean model

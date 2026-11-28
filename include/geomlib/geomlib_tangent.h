@@ -47,7 +47,6 @@ typedef struct {
     bool compute_bitangent;       /* also fill bitangents (default false)        */
     bool per_corner;              /* streaming: emit 3*T corners (default false) */
     bool compute_missing_normals; /* temp normals when mesh->normals == NULL     */
-    bool zero_fallback;           /* (1,0,0) for isolated degenerate vertices    */
 } geomlib_tangent_options;
 
 /*
@@ -101,6 +100,27 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
 int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                                const geomlib_tangent_options *opts,
                                geomlib_tangent_field *out);
+
+/*
+ * Split UV seams so every vertex carries a single, consistent UV orientation.
+ *
+ * geomlib stores one UV per vertex, so a vertex shared by triangles whose UVs
+ * wind in opposite directions (a mirrored chart touching an unmirrored one, or
+ * a UV wrap) cannot have a well-defined tangent. SWTA reports these as
+ * GEOMLIB_TANGENT_FLAG_SEAM; this helper resolves them by duplicating the
+ * offending vertices once per UV orientation, so the output mesh is pre-split
+ * and either tangent algorithm can run without ambiguity.
+ *
+ * `mesh` is not modified. `out` must be uninitialized or freshly freed; it is
+ * initialized here and the caller frees it with geomlib_trimesh_free(). The
+ * split preserves positions, normals and UVs, the triangle count and the
+ * surface itself; only vertex indices are renumbered. Vertices not on a seam
+ * are carried over unchanged.
+ *
+ * Returns the number of vertex splits performed (>= 0), matching
+ * geomlib_split_nonmanifold_vertices, or a negative GEOMLIB_MESH_* error code.
+ */
+int geomlib_tangent_split_seams(const geomlib_trimesh *mesh, geomlib_trimesh *out);
 
 #ifdef __cplusplus
 }

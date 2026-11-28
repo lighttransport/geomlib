@@ -2077,6 +2077,18 @@ val computeTangentFrames(const Mesh &mesh, int algorithm) {
     return result;
 }
 
+// Split UV seams off the mesh in place, so SWTA can produce an unambiguous
+// frame at every vertex. Returns the number of splits, or a negative error.
+int splitSeams(Mesh &mesh) {
+    geomlib_trimesh split;
+    int rc = geomlib_tangent_split_seams(&mesh.mesh, &split);
+    if (rc < 0) return rc;
+
+    geomlib_trimesh_free(&mesh.mesh);
+    mesh.mesh = split;
+    return rc;
+}
+
 val geodesicMmpDemo() {
     geomlib_trimesh cube;
     geomlib_trimesh_init(&cube, 8, 12);
@@ -4945,6 +4957,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("tangentDemo", &tangentDemo);
     function("createMeshFromArrays", &createMeshFromArrays, allow_raw_pointers());
     function("computeTangentFrames", &computeTangentFrames);
+    function("splitSeams", &splitSeams);
     function("reconstructRBF", &reconstructRBF);
 
     // Memory-buffer I/O and robust predicates

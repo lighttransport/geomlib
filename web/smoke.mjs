@@ -137,6 +137,21 @@ check(m.createMeshFromArrays(tangentQuadPos, tangentQuadNrm, tangentQuadUv, [0, 
 tangentQuad.delete();
 tangentNoUv.delete();
 
+// Seam splitting: a quad whose right half is UV-mirrored has a seam at the
+// shared vertices, and splitting must remove every seam flag.
+const mirrorUv = [0, 0, 1, 0, -1, 1, 0, 1];
+const seamMesh = m.createMeshFromArrays(tangentQuadPos, tangentQuadNrm, mirrorUv, tangentQuadIdx);
+const beforeSplit = m.computeTangentFrames(seamMesh, 0);
+check(beforeSplit.success && beforeSplit.stats.seamVertices > 0,
+      'mirrored quad reports seam vertices before splitting');
+const seamSplits = m.splitSeams(seamMesh);
+const afterSplit = m.computeTangentFrames(seamMesh, 0);
+check(seamSplits >= 1, 'splitSeams duplicates the seam vertices');
+check(afterSplit.success && afterSplit.stats.seamVertices === 0,
+      'splitSeams removes every seam flag');
+check(seamMesh.getTriangleCount() === 2, 'splitSeams preserves the triangle count');
+seamMesh.delete();
+
 // MMP continuous geodesic
 const mmp = m.geodesicMmpDemo();
 check(mmp.success && Math.abs(mmp.length - Math.sqrt(5)) < 1e-4,

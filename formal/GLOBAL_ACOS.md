@@ -26,11 +26,17 @@
   its error equals the error of `g` at `|x|` (via `Real.arccos_neg`);
 - `arccos_mem`, `abs_sub_le_of_intervals` — `arccos` monotonicity enclosure and
   a generic interval error-combination lemma;
-- `G_error_lt_two` — **global** `|G x - arccos x| < 2` on `[-1, 1]`.
+- `G_error_lt_two` — **global** `|G x - arccos x| < 2` on `[-1, 1]`;
+- `g_error_anchor` / `G_error_anchor` — **global** `|G x - arccos x| ≤ 11/10`
+  on `[-1, 1]`, sharpening `< 2` via an anchor partition at the exact values
+  `arccos(1/2) = π/3` and `arccos(1) = 0`, interval enclosures of the polynomial
+  factor on each half, and rational `√(1/2)` bounds.
 
-These are whole-interval facts, not samples. Tightening `< 2` to a small `ε`
-needs certified `Real.arccos` enclosures on a fine partition (Taylor with
-remainder bounds, or special-angle endpoints plus concavity), described below.
+These are whole-interval facts, not samples. Tightening `≤ 11/10` to a small
+`ε` needs a numeric interval comparison of `g(x)` against certified `arccos`
+enclosures on a fine partition; the certified `arccos` evaluation engine itself
+is already proved in `ArctanEnclosure.lean` (`arccos_enclosure_1e6_all`,
+`arccos_enclosure_3e6_all`), described below.
 
 ## Why a *global* proof is not expressible in the core
 
