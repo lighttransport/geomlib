@@ -290,10 +290,18 @@ static int tangent_ensure_field(geomlib_tangent_field *out, size_t expected,
         out->flags = (uint8_t *)calloc(expected ? expected : 1, sizeof(uint8_t));
         if (!out->flags) return GEOMLIB_MESH_ERROR_MEMORY;
     }
-    if (need_bitangent && !out->bitangents) {
-        out->bitangents = (geomlib_vec3 *)calloc(expected ? expected : 1,
-                                                 sizeof(geomlib_vec3));
-        if (!out->bitangents) return GEOMLIB_MESH_ERROR_MEMORY;
+    if (need_bitangent) {
+        if (!out->bitangents) {
+            out->bitangents = (geomlib_vec3 *)calloc(expected ? expected : 1,
+                                                     sizeof(geomlib_vec3));
+            if (!out->bitangents) return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+    } else if (out->bitangents) {
+        /* The caller reused a field from an earlier compute_bitangent run but
+         * no longer wants bitangents. Free and clear rather than leaving the
+         * previous mesh's data behind a non-NULL pointer. */
+        free(out->bitangents);
+        out->bitangents = NULL;
     }
     out->count = expected;
     out->per_corner = per_corner;

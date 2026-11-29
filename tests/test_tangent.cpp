@@ -389,6 +389,49 @@ static void test_seam_split()
     geomlib_trimesh_free(&mesh);
 }
 
+static void test_field_reuse_bitangent()
+{
+    /* Reusing a field across runs must not leak the previous run's bitangents
+     * when the caller turns compute_bitangent off. The contract says bitangents
+     * is NULL when not requested. */
+    geomlib_vec3 nz = {0, 0, 1};
+    geomlib_vec3 nx = {1, 0, 0};
+    geomlib_vec2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+
+    geomlib_trimesh a;
+    geomlib_trimesh_init(&a, 4, 2);
+    geomlib_vec3 pa[4] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
+    for (int i = 0; i < 4; ++i) geomlib_trimesh_add_vertex(&a, pa[i], &nz, &uv[i]);
+    geomlib_trimesh_add_triangle(&a, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&a, 0, 2, 3);
+
+    geomlib_trimesh b;
+    geomlib_trimesh_init(&b, 4, 2);
+    geomlib_vec3 pb[4] = {{0, 0, 0}, {0, 1, 0}, {0, 1, 1}, {0, 0, 1}};
+    for (int i = 0; i < 4; ++i) geomlib_trimesh_add_vertex(&b, pb[i], &nx, &uv[i]);
+    geomlib_trimesh_add_triangle(&b, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&b, 0, 2, 3);
+
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+    geomlib_tangent_options o = geomlib_tangent_options_default();
+    o.compute_bitangent = true;
+    check(geomlib_tangent_compute_streaming(&a, &o, &f) == GEOMLIB_MESH_SUCCESS,
+          "reuse: first run with bitangents succeeds");
+    check(f.bitangents != nullptr, "reuse: bitangents allocated on request");
+
+    geomlib_tangent_options o2 = geomlib_tangent_options_default();
+    o2.compute_bitangent = false;
+    check(geomlib_tangent_compute_streaming(&b, &o2, &f) == GEOMLIB_MESH_SUCCESS,
+          "reuse: second run without bitangents succeeds");
+    check(f.bitangents == nullptr,
+          "reuse: bitangents cleared when no longer requested");
+    check(f.count == b.vertex_count, "reuse: count follows the new mesh");
+
+    geomlib_tangent_field_free(&f);
+    geomlib_trimesh_free(&a);
+    geomlib_trimesh_free(&b);
+}
+
 static void test_order_independence()
 {
     /* A well-conditioned UV-mapped heightfield: single chart, no poles. */
@@ -527,6 +570,7 @@ int main(void)
     test_degenerate();
     test_mirror_seam();
     test_seam_split();
+    test_field_reuse_bitangent();
     test_order_independence();
 
     if (failures != 0) {

@@ -79,7 +79,9 @@ void geomlib_tangent_field_free(geomlib_tangent_field *f);
  * mesh->normals is NULL and compute_missing_normals is set. When a vertex is
  * incident to triangles of both UV orientations (a mirrored UV seam) the
  * result is undefined for that vertex; GEOMLIB_TANGENT_FLAG_SEAM is set so the
- * caller can split it. `flags` is only produced in per-vertex mode.
+ * caller can split it (or call geomlib_tangent_split_seams first). `flags` is
+ * only produced in per-vertex mode; a per-corner request emits no flags, so
+ * run per-vertex first if you need seam diagnostics.
  */
 int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
                                       const geomlib_tangent_options *opts,
