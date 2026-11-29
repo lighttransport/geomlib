@@ -26,6 +26,25 @@ Mathlib. It is deliberately outside the mathlib-free checked core
   `x = 1` (where the `arccos` derivative is singular but the error is exactly
   `0`).
 
+`GlobalAcosSharp.lean` attacks the `1e-6` bound in the regularized variable
+`s = sqrt(1 - x)`, where the arccos singularity disappears. It proves the
+structural half of a grid certificate:
+
+- the **exact derivative identity** `e'(s) = H(s)/((2-s²)(R(s)+S(s)))`, from
+  the polynomial factorization `H = (2-s²)(R-S)(R+S)` (`H_factor`, `S_sq`);
+- `R(s) ≥ 1` on `[0,1]` (a degree-12 polynomial bound, `R_ge_one`), hence the
+  denominator `R + S ≥ 2` (`den_ge_two`);
+- the Lipschitz corollary `|e'| ≤ |H|` when the denominator is `≥ 1`
+  (`eprime_abs_le`) and the exact anchors `e 0 = 0`, `e 1 = P 0 - π/2`
+  (`e_zero`, `e_one`).
+
+What remains is the numeric table: `max_{[0,1]} |H| < 1.46e-4` over a partition
+(each cell a `nlinarith` fact on the degree-13 polynomial in `s²`) and
+`|e(s_k)|` at ~30 rational grid points, each needing a certified `arcsin`
+(reachable in-kernel via `Real.sin_gt_sub_cube`). The grid then yields
+`|e| ≤ 1e-6` by `gridMax + L/(2N)`; the constants are worked out in
+`GLOBAL_ACOS.md`.
+
 These are proved for whole intervals, not sampled.
 
 `ArcsinEnclosure.lean` proves the half-angle reduction
