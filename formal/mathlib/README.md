@@ -38,15 +38,33 @@ structural half of a grid certificate:
   (`eprime_abs_le`) and the exact anchors `e 0 = 0`, `e 1 = P 0 - π/2`
   (`e_zero`, `e_one`).
 
-What remains is the numeric table, now known to be *mechanical*: `max|H|` is
-`1.4591e-4` (four `nlinarith` cells certify it in seconds, verified), and each
-`e(s_k)` value is exact rational arithmetic — at a grid point `s = k/N` the
-arctan argument is `k/√q` with `q = 2N²-k²` an integer, and
-`(k/√q)^(2n+1) = (k^(2n+1)/q^n)/√q` (`arctan_term_closed`), so every partial
-sum is `R/√q` with `R` rational and `|e(s_k)| ≤ c` reduces to `lo² ≤ q ≤ hi²`
-comparisons. Concretely: 4 `H`-cells plus ~46 grid values give
-`|e| ≤ 1.947e-7 + L/(2N) < 1e-6` with `L = 7.30e-5`; the grid lemmas are a
-generated table of `norm_num`-closable rational facts, not further mathematics.
+`GlobalAcosBound.lean` **closes** the `1e-6` bound as a whole-interval statement
+in the regularized variable `s = sqrt(1 - x)`. It is `sorry`-free and proves:
+
+- `HasDerivAt efn (R(s) − 2/√(2−s²)) s` and `Continuous efn` (`hasDerivAt_efn`,
+  `continuous_efn`);
+- `H_abs_le`: `|H(s)| ≤ 1.5e-4` on `[0,1]` (eight center-shifted `nlinarith`
+  cells on `H(s) = (2−s²)R(s)² − 4`);
+- `eprime_bound2`: `|e'(s)| ≤ 7.5e-5` (numerator `H`, denominator `≥ 2`);
+- `efn_lipschitz`: `|e(y) − e(x)| ≤ 7.5e-5·|y−x|`, by the mean value theorem;
+- `arccos_grid`: `arccos(1−(k/N)²) = 2·arctan(k/√(2N²−k²))`;
+- per-node bounds `|efn(k/64)| ≤ 4e-7` for `k = 0..64`. Direct nodes (`z =
+  k/√Q ≤ 1/2`) use the Maclaurin partial sum + geometric tail
+  (`arctan_tail_bound`). Band nodes (`z > 1/2`, `Q = 2N²−k²`) use the π/4 shift
+  `arctan z = π/4 + arctan w`, `w = (z−1)/(1+z)`, with `w` bracketed by rationals,
+  the monotone `arctan`, and the alternating Taylor tail
+  (`arctan_tail_abs`) — deliberately avoiding rationalising `w` into `ℚ(√Q)`,
+  whose coefficients blow up (`r1 ~ 1e24` for the `k ≈ N` nodes);
+- nearest-node interpolation (`exists_nearest`, `1/128` spacing) and
+
+```
+theorem efn_global_le : ∀ s, 0 ≤ s → s ≤ 1 → |efn s| ≤ 1/1000000
+theorem g_arccos_global_le (x : ℝ) (h0 : 0 ≤ x) (h1 : x ≤ 1) :
+    |g x - Real.arccos x| ≤ 1/1000000
+```
+
+The grid tables are generated; the emitted values are plain rational literals
+closed by `norm_num`/`nlinarith`.
 
 These are proved for whole intervals, not sampled.
 
@@ -74,9 +92,9 @@ On top of that it proves:
   computable center** — a global, whole-interval certified enclosure; `π` is
   bounded via `Real.pi_gt_d6`/`pi_lt_d6`.
 
-This is a certified `arccos` evaluation engine. The remaining step toward a
-sharp bound *for the mesh approximation itself* is a numeric interval
-comparison of `g(x)` against these centers over a fine partition.
+This is a certified `arccos` evaluation engine. The sharp bound *for the mesh
+approximation itself* is proved in `GlobalAcosBound.lean`
+(`g_arccos_global_le`), built on this file.
 
 ## Building
 
@@ -104,23 +122,18 @@ The file uses only API that is stable across v4.35/v4.36 (`Real.arccos`,
 `abs_mul`, `mul_le_mul`, `Real.sqrt_le_iff`, …). Building the pinned v4.36
 workspace above is the authoritative check.
 
-## Remaining step
+## The global `1e-6` bound
 
-The global bound on the *polynomial model itself* is `≤ 11/10`
-(`G_error_anchor`, improving the earlier `< 2`). Tightening it to a small `ε`
-needs a numeric interval comparison of `g(x)` against certified `Real.arccos`
-enclosures over a fine partition of `[0, 1]`. The certified `arccos` evaluation
-engine already exists in `ArctanEnclosure.lean`
-(`arccos_enclosure_1e6_all`, `arccos_enclosure_3e6_all`: every `x ∈ [-1, 1]`
-enclosed to `1e-6`, resp. `3e-6`); the reflection reduction,
-`Real.arccos_le_arccos` monotonicity enclosure, and the interval-combination
-lemma are in place.
+The `11/10` whole-interval bound (`G_error_anchor`) is superseded for the
+*sharp* question by `GlobalAcosBound.lean`, which proves
 
-`GLOBAL_ACOS.md` records a *measured* feasibility study of the remaining
-partition step: the polynomial really is a `~2e-7` approximation of `arccos`,
-but the error oscillates at that scale, so a partition is mandatory, and the
-centered-interval radius shrinks only linearly in the cell count — reaching a
-`1e-6` radius needs on the order of `10^5`–`10^6` kernel-checked evaluations.
-That is a computational proof (generated data plus `decide`), a distinct and
-sizable effort rather than a short lemma. The lemmas added above are the
-endpoint/monotonicity scaffolding such a proof builds on.
+```
+g_arccos_global_le : ∀ x ∈ [0,1], |g x - Real.arccos x| ≤ 1/1000000
+```
+
+whole-interval and `sorry`-free. It is **not** a dense-`decide` sampling of up
+to a million points: it is a real-analytic Lipschitz argument on the exact
+derivative `e'(s) = H(s)/((2-s²)(R(s)+S(s)))`, bounding `|e'| ≤ 7.5e-5` and
+pinning `|e|` on a 65-point grid whose per-node values are exact rational
+arithmetic, then interpolating. The per-node tables are generated; see the
+`GlobalAcosBound.lean` header and `GLOBAL_ACOS.md`.

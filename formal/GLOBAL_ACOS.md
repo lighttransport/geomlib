@@ -114,15 +114,39 @@ uses) shows why this is a sizable project rather than a small addition:
   (data generation + `decide`/`native_decide` over a dense table), not a short
   lemma.
 
-Hence the honest current state: the `11/10` whole-interval bound is proved in
-closed form, and the `1e-6` figure remains the dense-`decide` certificate over
-up to one million points (`TangentApprox.lean`) plus the bit-exact table
-refinement (`test_tangent`), not a whole-interval real-analytic statement.
-Closing that last step is the optional mathlib development described above.
+### Status: the `1e-6` whole-interval bound is now **proved**
+
+The `11/10` whole-interval bound is proved in closed form in the mathlib-free
+core. The `1e-6` figure is also now a genuine whole-interval real-analytic
+statement, proved in the mathlib workspace (`GlobalAcosBound.lean`):
+
+```
+theorem g_arccos_global_le (x : ℝ) (h0 : 0 ≤ x) (h1 : x ≤ 1) :
+    |g x - Real.arccos x| ≤ 1/1000000
+```
+
+and, in the regularised variable, `efn_global_le : ∀ s ∈ [0,1], |efn s| ≤ 1e-6`.
+The proof is `sorry`-free and uses only kernel-checked `norm_num`/`nlinarith`/
+`linear_combination` plus the Mathlib real-analysis library. Sketch:
+
+* In `s = sqrt(1-x)` (so `x = 1-s²`), `e(s) = g(1-s²) - arccos(1-s²)`, whose
+  derivative is `e'(s) = R(s) - 2/√(2-s²) = H(s)/((2-s²)(R(s)+S(s)))`.
+* `|H| ≤ 1.5e-4` on `[0,1]` (eight center-shifted `nlinarith` cells) and the
+  denominator is `≥ 2`, so `|e'| ≤ 7.5e-5`; by the mean value theorem `e` is
+  `7.5e-5`-Lipschitz.
+* On the `65`-point grid `k/64`, `|e(k/64)| ≤ 4e-7`. Direct nodes (`z = k/√Q ≤
+  1/2`) use the Maclaurin partial sum and the geometric tail. The remaining
+  ("band") nodes with `z > 1/2` use `arctan z = π/4 + arctan w`, `w = (z-1)/(1+z)`;
+  `w` is bracketed by rationals, `arctan` is monotone, and the alternating tail
+  of the Taylor series of `arctan w` is tiny — no rationalisation of `w` into
+  `ℚ(√Q)`, which would blow up the coefficients.
+* Nearest grid point is within `1/128`; hence `|e(s)| ≤ 4e-7 + 7.5e-5/128 < 1e-6`.
+
+The grid tables are generated (rational `√Q` brackets, per-node data, `sqrt`
+lemmas); the emitted values are plain rational literals verified by `norm_num`.
 
 ## Recommendation
 
 Keep the core mathlib-free and retain the dense certificate + bit-exact
-refinement as the shipped guarantee. Add the mathlib interval-certificate
-development separately if a *global* real-analytic statement is required; that
-is a distinct, larger project.
+refinement as the shipped runtime guarantee. The optional mathlib development
+that closes the `1e-6` interval statement is now done (`GlobalAcosBound.lean`).
