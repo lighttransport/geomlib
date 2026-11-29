@@ -49,10 +49,20 @@
   so a modest `N` suffices once each `|e(s_k)|` is certified. **This file
   proves the structural half** — the exact identity, the derivative bound
   `|e'| ≤ L`, the polynomial bounds `R ≥ 1` (hence `R + S > 2` and denominator
-  `> 2`), and the exact anchors `e 0 = 0`, `e 1 = P 0 - π/2` — from which the
-  finite grid certificate follows. The remaining piece is the numeric table of
-  `|e(s_k)|` at ~30 rational grid points, each needing a certified `arcsin`
-  (reachable in-kernel via `Real.sin_gt_sub_cube`, but ~60 hand-machined lemmas).
+  `> 2`), the exact anchors `e 0 = 0`, `e 1 = P 0 - π/2`, and the closed form
+  that makes the grid mechanical — from which the finite grid certificate
+  follows.
+
+  ## The grid values are exact rational arithmetic
+
+  At a grid point `s = k/N`, `arccos(1-s²) = 2·arctan(s/√(2-s²))` and the
+  arctan argument is `k/√q` with `q = 2N² - k²` an **integer**. Because
+  `(k/√q)^(2n+1) = (k^(2n+1)/q^n)/√q` (proved as `arctan_term_closed`), every
+  Maclaurin partial sum is `R/√q` with `R` rational. So each grid value is
+  `A - 2B/√q` with `A,B,q` exact integers, and bounding `|e(s_k)| ≤ c` reduces
+  to rational comparisons against `√q` via `lo² ≤ q ≤ hi²` — no transcendental
+  interval arithmetic at all. That is what makes a mechanical table feasible;
+  the table itself (values for the chosen `N`) is the remaining generated data.
 
   Everything here is whole-interval (no sampling): the identity and the
   Lipschitz bound hold for *every* `s ∈ [0,1]`.
@@ -138,6 +148,20 @@ theorem H_factor {s : ℝ} (h : s ^ 2 < 2) :
       _ = (2 - s ^ 2) * Rfn s ^ 2 - (2 - s ^ 2) * S ^ 2 := by ring
       _ = (2 - s ^ 2) * Rfn s ^ 2 - 4 := by rw [hsq']
   exact key
+
+/-! ### The closed form that makes the grid mechanical
+
+  For `q > 0`, `(k/√q)^(2n+1) = (k^(2n+1)/q^n)/√q`. Hence every term of the
+  arctan Maclaurin series at a grid argument `k/√q` is a rational numerator over
+  `√q`, and so is every partial sum. -/
+theorem arctan_term_closed (k q : ℝ) (hq : 0 < q) (n : ℕ) :
+    (k / Real.sqrt q) ^ (2 * n + 1) = (k ^ (2 * n + 1) / q ^ n) / Real.sqrt q := by
+  have hs : Real.sqrt q ≠ 0 := by positivity
+  have hs2 : Real.sqrt q ^ 2 = q := Real.sq_sqrt hq.le
+  rw [div_pow]
+  rw [show (Real.sqrt q) ^ (2 * n + 1) = q ^ n * Real.sqrt q by
+    rw [pow_succ, pow_mul, hs2]]
+  field_simp
 
 /-! ### The model, the reference, and the error in the `s` variable
 

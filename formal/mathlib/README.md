@@ -38,12 +38,15 @@ structural half of a grid certificate:
   (`eprime_abs_le`) and the exact anchors `e 0 = 0`, `e 1 = P 0 - π/2`
   (`e_zero`, `e_one`).
 
-What remains is the numeric table: `max_{[0,1]} |H| < 1.46e-4` over a partition
-(each cell a `nlinarith` fact on the degree-13 polynomial in `s²`) and
-`|e(s_k)|` at ~30 rational grid points, each needing a certified `arcsin`
-(reachable in-kernel via `Real.sin_gt_sub_cube`). The grid then yields
-`|e| ≤ 1e-6` by `gridMax + L/(2N)`; the constants are worked out in
-`GLOBAL_ACOS.md`.
+What remains is the numeric table, now known to be *mechanical*: `max|H|` is
+`1.4591e-4` (four `nlinarith` cells certify it in seconds, verified), and each
+`e(s_k)` value is exact rational arithmetic — at a grid point `s = k/N` the
+arctan argument is `k/√q` with `q = 2N²-k²` an integer, and
+`(k/√q)^(2n+1) = (k^(2n+1)/q^n)/√q` (`arctan_term_closed`), so every partial
+sum is `R/√q` with `R` rational and `|e(s_k)| ≤ c` reduces to `lo² ≤ q ≤ hi²`
+comparisons. Concretely: 4 `H`-cells plus ~46 grid values give
+`|e| ≤ 1.947e-7 + L/(2N) < 1e-6` with `L = 7.30e-5`; the grid lemmas are a
+generated table of `norm_num`-closable rational facts, not further mathematics.
 
 These are proved for whole intervals, not sampled.
 
