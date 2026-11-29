@@ -249,6 +249,7 @@ geomlib_tangent_options geomlib_tangent_options_default(void)
     o.compute_bitangent = false;
     o.per_corner = false;
     o.compute_missing_normals = true;
+    o.per_vertex = false;
     return o;
 }
 
@@ -258,10 +259,13 @@ geomlib_tangent_field geomlib_tangent_field_create(size_t count, bool per_corner
     size_t n = count ? count : 1;
     f.tangents = (geomlib_vec4 *)calloc(n, sizeof(geomlib_vec4));
     f.bitangents = NULL;
-    f.flags = per_corner ? NULL : (uint8_t *)calloc(n, sizeof(uint8_t));
+    /* Flags are allocated by the compute routine when the algorithm reports
+     * them (SWTA in either mode); created NULL here so a caller that never runs
+     * a flag-producing algorithm sees an explicit NULL, not a zeroed array. */
+    f.flags = NULL;
     f.count = count;
     f.per_corner = per_corner;
-    if (!f.tangents || (!per_corner && !f.flags)) geomlib_tangent_field_free(&f);
+    if (!f.tangents) geomlib_tangent_field_free(&f);
     return f;
 }
 
@@ -279,16 +283,25 @@ void geomlib_tangent_field_free(geomlib_tangent_field *f)
 }
 
 static int tangent_ensure_field(geomlib_tangent_field *out, size_t expected,
-                                bool per_corner, bool need_bitangent)
+                                bool per_corner, bool need_bitangent,
+                                bool want_flags)
 {
     if (!out->tangents || out->count != expected || out->per_corner != per_corner) {
         geomlib_tangent_field_free(out);
         *out = geomlib_tangent_field_create(expected, per_corner);
     }
     if (!out->tangents) return GEOMLIB_MESH_ERROR_MEMORY;
-    if (!per_corner && !out->flags) {
-        out->flags = (uint8_t *)calloc(expected ? expected : 1, sizeof(uint8_t));
-        if (!out->flags) return GEOMLIB_MESH_ERROR_MEMORY;
+    if (want_flags) {
+        if (!out->flags) {
+            out->flags = (uint8_t *)calloc(expected ? expected : 1, sizeof(uint8_t));
+            if (!out->flags) return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+    } else if (out->flags) {
+        /* This algorithm does not report flags; drop any left by a previous
+         * run on the same field so the pointer stays consistent with the
+         * documented contract. */
+        free(out->flags);
+        out->flags = NULL;
     }
     if (need_bitangent) {
         if (!out->bitangents) {
@@ -311,6 +324,19 @@ static int tangent_ensure_field(geomlib_tangent_field *out, size_t expected,
 /* ------------------------------------------------------------------------- */
 /* Streaming Weighted Tangent Accumulation (SWTA)                            */
 /* ------------------------------------------------------------------------- */
+
+/* Per-vertex diagnostic flags from the SWTA accumulation state. Shared by the
+ * per-vertex and per-corner emitters so both report identical flags. */
+static uint8_t tangent_swta_flags(uint8_t st)
+{
+    uint8_t flags = 0;
+    if (!(st & TANGENT_ST_VALID)) flags |= GEOMLIB_TANGENT_FLAG_DEGENERATE;
+    if ((st & TANGENT_ST_POS) && (st & TANGENT_ST_NEG))
+        flags |= GEOMLIB_TANGENT_FLAG_SEAM;
+    if ((st & TANGENT_ST_SEEN) && !(st & TANGENT_ST_VALID))
+        flags |= GEOMLIB_TANGENT_FLAG_ZERO_UV;
+    return flags;
+}
 
 int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
                                       const geomlib_tangent_options *opts,
@@ -391,7 +417,7 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
     }
 
     rc = tangent_ensure_field(out, expected, per_corner,
-                              opts->compute_bitangent);
+                              opts->compute_bitangent, true);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
 
     if (!per_corner) {
@@ -399,16 +425,10 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
             geomlib_vec3 t3;
             geomlib_vec3 b3;
             float w;
-            uint8_t flags = 0;
             tangent_finalize(acc_s[v], acc_t[v], normals[v], 1, &t3, &w, &b3);
             out->tangents[v] = geomlib_vec4_create(t3.x, t3.y, t3.z, w);
             if (out->bitangents) out->bitangents[v] = b3;
-            if (!(state[v] & TANGENT_ST_VALID)) flags |= GEOMLIB_TANGENT_FLAG_DEGENERATE;
-            if ((state[v] & TANGENT_ST_POS) && (state[v] & TANGENT_ST_NEG))
-                flags |= GEOMLIB_TANGENT_FLAG_SEAM;
-            if ((state[v] & TANGENT_ST_SEEN) && !(state[v] & TANGENT_ST_VALID))
-                flags |= GEOMLIB_TANGENT_FLAG_ZERO_UV;
-            out->flags[v] = flags;
+            out->flags[v] = tangent_swta_flags(state[v]);
         }
     } else {
         ft = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
@@ -423,6 +443,9 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
             tangent_finalize(acc_s[v], acc_t[v], normals[v], 1,
                              &ft[v], &fw[v], fb ? &fb[v] : &scratch_b);
         }
+        /* Corner flags mirror the source vertex's diagnostic state, so a caller
+         * using per-corner output can still find seams without a second
+         * per-vertex pass. */
         for (tri = 0; tri < T; ++tri) {
             const uint32_t *idx = &mesh->indices[tri * 3];
             int k;
@@ -432,6 +455,7 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
                 out->tangents[c] = geomlib_vec4_create(ft[iv].x, ft[iv].y,
                                                        ft[iv].z, fw[iv]);
                 if (out->bitangents && fb) out->bitangents[c] = fb[iv];
+                out->flags[c] = tangent_swta_flags(state[iv]);
             }
         }
     }
@@ -646,9 +670,86 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
         }
     }
 
-    rc = tangent_ensure_field(out, T * 3, true, opts->compute_bitangent);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    if (opts->per_vertex) {
+        /* Collapse the per-corner result to one frame per *source* vertex. A
+         * source vertex may belong to several (weld, orientation) groups when
+         * it sits on a mirror seam; in that case we mark it SEAM and pick its
+         * dominant group's frame, matching SWTA's per-vertex contract. */
+        uint8_t *vstate = (uint8_t *)calloc(V, sizeof(uint8_t));
+        geomlib_vec3 *vt = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
+        float *vw = (float *)calloc(V, sizeof(float));
+        if (!vstate || !vt || !vw) {
+            free(vstate); free(vt); free(vw);
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto cleanup;
+        }
+        rc = tangent_ensure_field(out, V, false, opts->compute_bitangent, true);
+        if (rc != GEOMLIB_MESH_SUCCESS) {
+            free(vstate); free(vt); free(vw);
+            goto cleanup;
+        }
 
+        /* Resolve each source vertex. fs<0 corners take the negative group;
+         * everything else takes the positive one. Track both so a vertex seen
+         * with two orientations is flagged SEAM. */
+        for (tri = 0; tri < T; ++tri) {
+            const uint32_t *idx = &mesh->indices[tri * 3];
+            int8_t fs = face_sign[tri];
+            int k;
+            for (k = 0; k < 3; ++k) {
+                uint32_t iv = idx[k];
+                uint32_t rep = weld[iv];
+                int neg = (fs < 0);
+                if (neg) {
+                    if (!(vstate[iv] & TANGENT_ST_NEG) && has_neg[rep]) {
+                        vt[iv] = frame_n[rep];
+                        vw[iv] = w_n[rep];
+                    }
+                    vstate[iv] |= TANGENT_ST_NEG;
+                    if (has_neg[rep]) vstate[iv] |= TANGENT_ST_VALID;
+                } else {
+                    if (!(vstate[iv] & TANGENT_ST_POS) && has_pos[rep]) {
+                        vt[iv] = frame_p[rep];
+                        vw[iv] = w_p[rep];
+                    }
+                    vstate[iv] |= TANGENT_ST_POS;
+                    if (has_pos[rep]) vstate[iv] |= TANGENT_ST_VALID;
+                }
+                vstate[iv] |= TANGENT_ST_SEEN;
+            }
+        }
+
+        for (i = 0; i < V; ++i) {
+            uint8_t flags = 0;
+            if (!(vstate[i] & TANGENT_ST_VALID)) {
+                /* No non-degenerate incident face: fall back deterministically. */
+                geomlib_vec3 nv = tangent_normalize_or(
+                    normals[i], geomlib_vec3_create(0.0f, 0.0f, 1.0f));
+                vt[i] = tangent_fallback(nv);
+                vw[i] = 1.0f;
+                flags |= GEOMLIB_TANGENT_FLAG_DEGENERATE;
+                if (vstate[i] & TANGENT_ST_SEEN)
+                    flags |= GEOMLIB_TANGENT_FLAG_ZERO_UV;
+            }
+            if ((vstate[i] & TANGENT_ST_POS) && (vstate[i] & TANGENT_ST_NEG))
+                flags |= GEOMLIB_TANGENT_FLAG_SEAM;
+
+            out->tangents[i] = geomlib_vec4_create(vt[i].x, vt[i].y, vt[i].z, vw[i]);
+            out->flags[i] = flags;
+            if (out->bitangents) {
+                geomlib_vec3 nv = tangent_normalize_or(
+                    normals[i], geomlib_vec3_create(0.0f, 0.0f, 1.0f));
+                out->bitangents[i] = geomlib_vec3_mul(geomlib_vec3_cross(nv, vt[i]), vw[i]);
+            }
+        }
+
+        free(vstate); free(vt); free(vw);
+        rc = GEOMLIB_MESH_SUCCESS;
+        goto cleanup;
+    }
+
+    rc = tangent_ensure_field(out, T * 3, true, opts->compute_bitangent, false);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     for (tri = 0; tri < T; ++tri) {
         const uint32_t *idx = &mesh->indices[tri * 3];
         int8_t fs = face_sign[tri];

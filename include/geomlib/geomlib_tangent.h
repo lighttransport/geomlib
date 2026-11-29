@@ -38,7 +38,7 @@ extern "C" {
 typedef struct {
     geomlib_vec4 *tangents;   /* xyz = unit tangent, w = handedness sign (+/-1)  */
     geomlib_vec3 *bitangents; /* optional unit bitangent B = w*cross(N,T), or NULL */
-    uint8_t      *flags;      /* per-vertex flags (per-vertex mode), else NULL   */
+    uint8_t      *flags;      /* per-vertex or per-corner flags, or NULL         */
     size_t        count;      /* vertex_count or 3 * triangle_count              */
     bool          per_corner; /* true when count is a per-corner array           */
 } geomlib_tangent_field;
@@ -47,6 +47,8 @@ typedef struct {
     bool compute_bitangent;       /* also fill bitangents (default false)        */
     bool per_corner;              /* streaming: emit 3*T corners (default false) */
     bool compute_missing_normals; /* temp normals when mesh->normals == NULL     */
+    bool per_vertex;              /* MikkTSpace: collapse to one frame per vertex,
+                                   * with SEAM/DEGENERATE flags (default false)  */
 } geomlib_tangent_options;
 
 /*
@@ -79,9 +81,9 @@ void geomlib_tangent_field_free(geomlib_tangent_field *f);
  * mesh->normals is NULL and compute_missing_normals is set. When a vertex is
  * incident to triangles of both UV orientations (a mirrored UV seam) the
  * result is undefined for that vertex; GEOMLIB_TANGENT_FLAG_SEAM is set so the
- * caller can split it (or call geomlib_tangent_split_seams first). `flags` is
- * only produced in per-vertex mode; a per-corner request emits no flags, so
- * run per-vertex first if you need seam diagnostics.
+ * caller can split it (or call geomlib_tangent_split_seams first). Flags are
+ * produced in both per-vertex and per-corner mode; in per-corner mode each
+ * corner carries its source vertex's flags.
  */
 int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
                                       const geomlib_tangent_options *opts,
@@ -97,7 +99,11 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
  * vec4. Degenerate faces inherit a neighbouring frame. Results are independent
  * of face and vertex order.
  *
- * `opts->per_corner` is ignored; output is always 3 * triangle_count.
+ * `opts->per_corner` is ignored; output is per-corner by default, matching the
+ * standard. Set `opts->per_vertex` to collapse the result to one frame per
+ * source vertex (vertex_count entries) with SEAM/DEGENERATE/ZERO_UV flags, for
+ * callers that want an indexed per-vertex buffer. This algorithm does not emit
+ * per-corner flags, so in the default mode `out->flags` is NULL on return.
  */
 int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                                const geomlib_tangent_options *opts,

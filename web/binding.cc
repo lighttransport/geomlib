@@ -2012,27 +2012,23 @@ val computeTangentFrames(const Mesh &mesh, int algorithm) {
         }
         geomlib_tangent_field_free(&field);
     } else {
-        // Per-vertex mode is the only one that reports flags; expand it to
-        // corners in index order, which matches three's toNonIndexed().
-        opts.per_corner = false;
-        geomlib_tangent_field field = geomlib_tangent_field_create(V, false);
+        // SWTA now reports flags in per-corner mode too, so emit true per-corner
+        // output directly. The corner order matches three's toNonIndexed().
+        opts.per_corner = true;
+        geomlib_tangent_field field = geomlib_tangent_field_create(count, true);
         rc = geomlib_tangent_compute_streaming(&mesh_c, &opts, &field);
         if (rc == GEOMLIB_MESH_SUCCESS) {
             flags.assign(count, 0);
-            for (size_t t = 0; t < T; ++t) {
-                for (size_t k = 0; k < 3; ++k) {
-                    uint32_t v = mesh_c.indices[t * 3 + k];
-                    size_t c = t * 3 + k;
-                    out[c * 4 + 0] = field.tangents[v].x;
-                    out[c * 4 + 1] = field.tangents[v].y;
-                    out[c * 4 + 2] = field.tangents[v].z;
-                    out[c * 4 + 3] = field.tangents[v].w;
-                    uint8_t f = field.flags ? field.flags[v] : 0;
-                    flags[c] = f;
-                    if (f & GEOMLIB_TANGENT_FLAG_DEGENERATE) degenerate++;
-                    if (f & GEOMLIB_TANGENT_FLAG_SEAM) seam++;
-                    if (f & GEOMLIB_TANGENT_FLAG_ZERO_UV) zero_uv++;
-                }
+            for (size_t c = 0; c < count; ++c) {
+                out[c * 4 + 0] = field.tangents[c].x;
+                out[c * 4 + 1] = field.tangents[c].y;
+                out[c * 4 + 2] = field.tangents[c].z;
+                out[c * 4 + 3] = field.tangents[c].w;
+                uint8_t f = field.flags ? field.flags[c] : 0;
+                flags[c] = f;
+                if (f & GEOMLIB_TANGENT_FLAG_DEGENERATE) degenerate++;
+                if (f & GEOMLIB_TANGENT_FLAG_SEAM) seam++;
+                if (f & GEOMLIB_TANGENT_FLAG_ZERO_UV) zero_uv++;
             }
         }
         geomlib_tangent_field_free(&field);

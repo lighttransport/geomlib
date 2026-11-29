@@ -40,9 +40,15 @@ commutative, and group lookup is key-based.
 
 ## API / constraints
 
-`geomlib_mikktspace_compute(mesh, opts, out)` always produces a per-corner field
-(`out->per_corner == true`, `out->count == 3*triangle_count`).
-`opts->compute_bitangent` also fills `B = w*cross(N,T)`. C11, wasm32 safe.
+`geomlib_mikktspace_compute(mesh, opts, out)` produces a per-corner field by
+default (`out->per_corner == true`, `out->count == 3*triangle_count`), matching
+the standard. Set `opts->per_vertex` to collapse the per-corner result to one
+frame per source vertex (`out->count == vertex_count`, `per_corner == false`)
+with `SEAM`/`DEGENERATE`/`ZERO_UV` flags, for callers that want an indexed
+per-vertex buffer; a vertex whose corners fall in more than one
+(weld, orientation) group is flagged `SEAM` and takes its dominant group's
+frame. `opts->compute_bitangent` also fills `B = w*cross(N,T)`. Per-corner mode
+emits no flags. C11, wasm32 safe.
 
 ## Acceptance
 

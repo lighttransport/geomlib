@@ -116,14 +116,52 @@ static void test_flat_quad()
     rc = geomlib_tangent_compute_streaming(&mesh, &co, &cf);
     check(rc == GEOMLIB_MESH_SUCCESS && cf.count == mesh.triangle_count * 3 &&
           cf.per_corner, "flat: streaming per-corner count");
+    check(cf.flags != nullptr, "flat: per-corner mode reports flags");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         for (size_t i = 0; i < cf.count; ++i) {
             geomlib_vec4 t = cf.tangents[i];
             check(near(t.x, 1.0f) && near(t.y, 0.0f) && near(t.z, 0.0f) &&
                   near(t.w, 1.0f), "flat: streaming per-corner frame");
+            check(cf.flags != nullptr && cf.flags[i] == 0, "flat: per-corner no flags");
         }
     }
     geomlib_tangent_field_free(&cf);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_per_corner_flags()
+{
+    /* Per-corner SWTA must set SEAM on the corners of a mirrored shared vertex,
+     * matching what per-vertex mode reports. */
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 5, 2);
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv0 = {0, 0}, uv1 = {1, 0}, uv2 = {0, 1};
+    geomlib_vec2 uv3 = {2, 0}, uv4 = {1, -1};
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(2, 0, 0), &n, &uv3);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 1, 0), &n, &uv4);
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&mesh, 1, 3, 4);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.per_corner = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, true);
+    int rc = geomlib_tangent_compute_streaming(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS && f.count == 6, "pc-flags: six corners");
+    if (rc == GEOMLIB_MESH_SUCCESS && f.flags != nullptr) {
+        /* Corner 1 (tri 0, vertex 1) and corner 3 (tri 1, vertex 1) share the
+         * seamed vertex. */
+        check((f.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+              "pc-flags: corner of triangle 0 flagged SEAM");
+        check((f.flags[3] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+              "pc-flags: corner of triangle 1 flagged SEAM");
+        check((f.flags[0] & GEOMLIB_TANGENT_FLAG_SEAM) == 0,
+              "pc-flags: non-seam corner not flagged");
+    }
+    geomlib_tangent_field_free(&f);
     geomlib_trimesh_free(&mesh);
 }
 
@@ -426,10 +464,87 @@ static void test_field_reuse_bitangent()
     check(f.bitangents == nullptr,
           "reuse: bitangents cleared when no longer requested");
     check(f.count == b.vertex_count, "reuse: count follows the new mesh");
+    check(f.flags != nullptr, "reuse: SWTA reports per-vertex flags");
+
+    /* Reuse the same field for MikkTSpace, which emits no flags. Any flags from
+     * the SWTA run above must be cleared, not left dangling on the field. */
+    if (geomlib_mikktspace_compute(&b, nullptr, &f) == GEOMLIB_MESH_SUCCESS) {
+        check(f.flags == nullptr, "reuse: MikkTSpace clears stale flags");
+        check(f.count == b.triangle_count * 3 && f.per_corner,
+              "reuse: field resized to per-corner");
+    } else {
+        check(false, "reuse: MikkTSpace on reused field succeeds");
+    }
 
     geomlib_tangent_field_free(&f);
     geomlib_trimesh_free(&a);
     geomlib_trimesh_free(&b);
+}
+
+static void test_mikktspace_per_vertex()
+{
+    /* MikkTSpace collapsed to per-vertex must give one unit, orthogonal frame
+     * per source vertex, and agree with its own per-corner result on a
+     * single-chart mesh. */
+    geomlib_vec3 O = {0, 0, 0};
+    geomlib_vec3 U = {1, 0, 0};
+    geomlib_vec3 V = {0, 1, 0};
+    geomlib_trimesh mesh = make_quad(O, U, V, false);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.per_vertex = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, true);
+    int rc = geomlib_mikktspace_compute(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS, "mkt-pv: succeeds");
+    check(f.count == mesh.vertex_count && !f.per_corner,
+          "mkt-pv: one frame per vertex");
+    check(f.flags != nullptr, "mkt-pv: flags present in per-vertex mode");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        for (size_t i = 0; i < f.count; ++i) {
+            geomlib_vec4 t = f.tangents[i];
+            geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+            check(near(t3.x, 1.0f) && near(t3.y, 0.0f) && near(t3.z, 0.0f),
+                  "mkt-pv: tangent is +u");
+            check(near(t.w, 1.0f), "mkt-pv: handedness +1");
+            check(valid_frame(t3, mesh.normals[i], t.w), "mkt-pv: unit/orthogonal");
+            check(f.flags[i] == 0, "mkt-pv: no flags on a flat quad");
+        }
+    }
+    geomlib_tangent_field_free(&f);
+    geomlib_trimesh_free(&mesh);
+}
+
+static void test_mikktspace_per_vertex_seam()
+{
+    /* On the mirrored fixture the shared vertex must be flagged SEAM in
+     * per-vertex mode, just like SWTA reports it. */
+    geomlib_trimesh mesh;
+    geomlib_trimesh_init(&mesh, 5, 2);
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv0 = {0, 0}, uv1 = {1, 0}, uv2 = {0, 1};
+    geomlib_vec2 uv3 = {2, 0}, uv4 = {1, -1};
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(2, 0, 0), &n, &uv3);
+    geomlib_trimesh_add_vertex(&mesh, geomlib_vec3_create(1, 1, 0), &n, &uv4);
+    geomlib_trimesh_add_triangle(&mesh, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&mesh, 1, 3, 4);
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.per_vertex = true;
+    geomlib_tangent_field f = geomlib_tangent_field_create(0, true);
+    int rc = geomlib_mikktspace_compute(&mesh, &opts, &f);
+    check(rc == GEOMLIB_MESH_SUCCESS && f.flags != nullptr,
+          "mkt-pv-seam: succeeds with flags");
+    if (rc == GEOMLIB_MESH_SUCCESS && f.flags != nullptr) {
+        check((f.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+              "mkt-pv-seam: shared vertex flagged SEAM");
+        check((f.flags[0] & GEOMLIB_TANGENT_FLAG_SEAM) == 0,
+              "mkt-pv-seam: non-seam vertex not flagged");
+    }
+    geomlib_tangent_field_free(&f);
+    geomlib_trimesh_free(&mesh);
 }
 
 static void test_order_independence()
@@ -571,6 +686,9 @@ int main(void)
     test_mirror_seam();
     test_seam_split();
     test_field_reuse_bitangent();
+    test_per_corner_flags();
+    test_mikktspace_per_vertex();
+    test_mikktspace_per_vertex_seam();
     test_order_independence();
 
     if (failures != 0) {

@@ -58,10 +58,11 @@ scratch. Time: `O(T + V)`.
 handedness). `opts->compute_bitangent` also fills `B = w*cross(N,T)`;
 `opts->per_corner` broadcasts the per-vertex frame to `3*T` corners. Requires
 texture coordinates; normals are computed into a temporary buffer when absent
-and `compute_missing_normals` is set. Flags: `DEGENERATE`, `SEAM`, `ZERO_UV`.
-Degenerate tests use exact zero for the UV determinant and position area.
-`geomlib_tangent_acos` clamps inputs outside `[-1,1]` and is finite throughout.
-C11, wasm32 safe.
+and `compute_missing_normals` is set. Flags: `DEGENERATE`, `SEAM`, `ZERO_UV`,
+emitted in both per-vertex and per-corner mode (each corner carries its source
+vertex's flags). Degenerate tests use exact zero for the UV determinant and
+position area. `geomlib_tangent_acos` clamps inputs outside `[-1,1]` and is
+finite throughout. C11, wasm32 safe.
 
 `geomlib_tangent_split_seams(mesh, out)` resolves the `SEAM` condition the
 caller is told about: it duplicates each vertex whose incident faces disagree
