@@ -64,13 +64,41 @@ static void bench_acos(void) {
            fast_ms, libm_ms / fast_ms);
 }
 
+/* Time one run configuration `repetitions` times and print its median.
+ * `algo` 0 = SWTA streaming, 1 = MikkTSpace; `per_corner` picks the output
+ * mode; `aux` is the documented auxiliary bytes per vertex for that mode. */
+static int bench_one(const geomlib_trimesh *mesh, const char *name, int algo,
+                     int per_corner, int per_vertex, double aux) {
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    geomlib_tangent_field field;
+    double samples[repetitions];
+    int i;
+
+    opts.compute_bitangent = true;
+    opts.per_corner = per_corner != 0;
+    opts.per_vertex = per_vertex != 0;
+
+    field = geomlib_tangent_field_create(0, per_corner != 0);
+    for (i = 0; i < repetitions; ++i) {
+        clock_t start = clock();
+        clock_t end;
+        int rc = algo == 0 ? geomlib_tangent_compute_streaming(mesh, &opts, &field)
+                           : geomlib_mikktspace_compute(mesh, &opts, &field);
+        end = clock();
+        if (rc != GEOMLIB_MESH_SUCCESS || start == (clock_t)-1 || end == (clock_t)-1) {
+            geomlib_tangent_field_free(&field);
+            return 1;
+        }
+        samples[i] = 1000.0 * (double)(end - start) / CLOCKS_PER_SEC;
+    }
+    printf("%s,%zu,%zu,%.3f,%.1f\n", name, mesh->vertex_count,
+           mesh->triangle_count, median_ms(samples), aux);
+    geomlib_tangent_field_free(&field);
+    return 0;
+}
+
 int main(void) {
     geomlib_trimesh sphere = {0};
-    geomlib_tangent_options opts;
-    geomlib_tangent_field field;
-    double streaming[repetitions];
-    double mikkt[repetitions];
-    int i;
     int failed = 0;
 
     if (geomlib_create_sphere(&sphere, 1.0f, 512, 256) != GEOMLIB_MESH_SUCCESS) return 1;
@@ -82,52 +110,26 @@ int main(void) {
            sphere.triangle_count);
     printf("algorithm,vertices,triangles,median_ms,aux_bytes_per_vertex\n");
 
-    opts = geomlib_tangent_options_default();
-    opts.compute_bitangent = true;
-    opts.per_corner = false;
+    {
+        /* SWTA: 2 accumulators (2*vec3) + 1 orientation/seen state byte. Its
+         * per-corner mode adds two vec3 + one float + (optionally) one vec3
+         * scratch per vertex while expanding to corners. */
+        double swta_pv = 2.0 * sizeof(geomlib_vec3) + 1.0;
+        double swta_pc = swta_pv + 2.0 * sizeof(geomlib_vec3) + sizeof(float) +
+                         sizeof(geomlib_vec3);
+        /* MikkTSpace: weld id (uint32) + 4 accumulators (4*vec3) + 2 has-flags
+         * + 2 frames (2*vec3) + 2 handedness floats + 2 orientation weights
+         * (float) = 96 bytes/vertex, plus 1 byte/triangle. */
+        double mikkt = (double)sizeof(uint32_t) + 4.0 * sizeof(geomlib_vec3) + 2.0 +
+                       2.0 * sizeof(geomlib_vec3) + 2.0 * sizeof(float) +
+                       2.0 * sizeof(float) +
+                       (double)sphere.triangle_count / (double)sphere.vertex_count;
 
-    field = geomlib_tangent_field_create(0, false);
-    for (i = 0; i < repetitions; ++i) {
-        clock_t start = clock();
-        clock_t end;
-        int rc = geomlib_tangent_compute_streaming(&sphere, &opts, &field);
-        end = clock();
-        if (rc != GEOMLIB_MESH_SUCCESS || start == (clock_t)-1 || end == (clock_t)-1) {
-            failed = 1;
-            break;
-        }
-        streaming[i] = 1000.0 * (double)(end - start) / CLOCKS_PER_SEC;
+        failed |= bench_one(&sphere, "swta_per_vertex", 0, 0, 0, swta_pv);
+        failed |= bench_one(&sphere, "swta_per_corner", 0, 1, 0, swta_pc);
+        failed |= bench_one(&sphere, "mikktspace_per_corner", 1, 0, 0, mikkt);
+        failed |= bench_one(&sphere, "mikktspace_per_vertex", 1, 0, 1, mikkt);
     }
-    if (!failed) {
-        /* 2 accumulators (2*12) + one orientation/seen state byte. */
-        double aux = 2.0 * sizeof(geomlib_vec3) + 1.0;
-        printf("swta_streaming,%zu,%zu,%.3f,%.1f\n", sphere.vertex_count,
-               sphere.triangle_count, median_ms(streaming), aux);
-    }
-    geomlib_tangent_field_free(&field);
-
-    field = geomlib_tangent_field_create(0, true);
-    for (i = 0; i < repetitions; ++i) {
-        clock_t start = clock();
-        clock_t end;
-        int rc = geomlib_mikktspace_compute(&sphere, &opts, &field);
-        end = clock();
-        if (rc != GEOMLIB_MESH_SUCCESS || start == (clock_t)-1 || end == (clock_t)-1) {
-            failed = 1;
-            break;
-        }
-        mikkt[i] = 1000.0 * (double)(end - start) / CLOCKS_PER_SEC;
-    }
-    if (!failed) {
-        /* weld id (4) + 4 accumulators (48) + has flags (2) + 2 frames (24)
-         * + 2 handedness floats (8) = 86 bytes/vertex, plus 1 byte/triangle. */
-        double aux = 4.0 + 4.0 * sizeof(geomlib_vec3) + 2.0 +
-                     2.0 * sizeof(geomlib_vec3) + 2.0 * sizeof(float) +
-                     (double)sphere.triangle_count / (double)sphere.vertex_count;
-        printf("mikktspace,%zu,%zu,%.3f,%.1f\n", sphere.vertex_count,
-               sphere.triangle_count, median_ms(mikkt), aux);
-    }
-    geomlib_tangent_field_free(&field);
 
     bench_acos();
     geomlib_trimesh_free(&sphere);
