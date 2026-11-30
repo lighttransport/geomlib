@@ -95,3 +95,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 dist/
+
+# Lean / Lake build state (mathlib workspace under formal/mathlib).
+# The manifest (lake-manifest.json) is tracked; the build tree is not.
+.lake/
+*.olean
+*.ilean
