@@ -102,7 +102,9 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
  * `opts->per_corner` is ignored; output is per-corner by default, matching the
  * standard. Set `opts->per_vertex` to collapse the result to one frame per
  * source vertex (vertex_count entries) with SEAM/DEGENERATE/ZERO_UV flags, for
- * callers that want an indexed per-vertex buffer. This algorithm does not emit
+ * callers that want an indexed per-vertex buffer; a seam vertex takes the frame
+ * of its larger (corner-angle weighted) orientation group, so the collapse is
+ * independent of face order. This algorithm does not emit
  * per-corner flags, so in the default mode `out->flags` is NULL on return.
  */
 int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,

@@ -46,8 +46,9 @@ the standard. Set `opts->per_vertex` to collapse the per-corner result to one
 frame per source vertex (`out->count == vertex_count`, `per_corner == false`)
 with `SEAM`/`DEGENERATE`/`ZERO_UV` flags, for callers that want an indexed
 per-vertex buffer; a vertex whose corners fall in more than one
-(weld, orientation) group is flagged `SEAM` and takes its dominant group's
-frame. `opts->compute_bitangent` also fills `B = w*cross(N,T)`. Per-corner mode
+(weld, orientation) group is flagged `SEAM` and takes the frame of its
+larger top-fan (accumulated corner-angle weight), which keeps the collapse
+independent of face order. `opts->compute_bitangent` also fills `B = w*cross(N,T)`. Per-corner mode
 emits no flags. C11, wasm32 safe.
 
 ## Acceptance
@@ -56,7 +57,9 @@ emits no flags. C11, wasm32 safe.
 the per-corner count is `3*T`; a mirror seam yields opposite handedness on the
 two charts; relabelling triangle order and cyclically rotating each triangle
 leaves every corner frame unchanged within `1e-5` on a well-conditioned
-heightfield; sphere and degenerate fixtures stay finite and unit. WASM smoke
+heightfield; sphere and degenerate fixtures stay finite and unit. In
+`per_vertex` mode a seam vertex's collapsed frame is also checked to be
+order-independent (regression for the first-seen-group collapse). WASM smoke
 checks `tangentDemo().success`.
 
 ## Lean target

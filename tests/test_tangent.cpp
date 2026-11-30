@@ -611,6 +611,160 @@ static void test_order_independence()
     geomlib_trimesh_free(&mesh);
 }
 
+static void test_mikktspace_per_vertex_order()
+{
+    /* A seam vertex touched by both UV orientations must collapse to the same
+     * per-vertex frame regardless of face order. Regression for a bug where the
+     * collapse took the first-seen orientation group, so the handedness of the
+     * shared vertex flipped when the two charts were added in the other order. */
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv0 = {0, 0}, uv1 = {1, 0}, uv2 = {0, 1};
+    geomlib_vec2 uv3 = {2, 0}, uv4 = {1, -1};
+    auto build = [&](int order) {
+        geomlib_trimesh m;
+        geomlib_trimesh_init(&m, 5, 2);
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(2, 0, 0), &n, &uv3);
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(1, 1, 0), &n, &uv4);
+        if (order == 0) {
+            geomlib_trimesh_add_triangle(&m, 0, 1, 2);
+            geomlib_trimesh_add_triangle(&m, 1, 3, 4);
+        } else {
+            geomlib_trimesh_add_triangle(&m, 1, 3, 4);
+            geomlib_trimesh_add_triangle(&m, 0, 1, 2);
+        }
+        return m;
+    };
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.per_vertex = true;
+    geomlib_trimesh m0 = build(0);
+    geomlib_trimesh m1 = build(1);
+    geomlib_tangent_field f0 = geomlib_tangent_field_create(0, true);
+    geomlib_tangent_field f1 = geomlib_tangent_field_create(0, true);
+    int rc0 = geomlib_mikktspace_compute(&m0, &opts, &f0);
+    int rc1 = geomlib_mikktspace_compute(&m1, &opts, &f1);
+    check(rc0 == GEOMLIB_MESH_SUCCESS && rc1 == GEOMLIB_MESH_SUCCESS,
+          "mkt-pv-order: both succeed");
+    if (rc0 == GEOMLIB_MESH_SUCCESS && rc1 == GEOMLIB_MESH_SUCCESS) {
+        /* Vertex 1 is the shared seam vertex. */
+        check((f0.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+              "mkt-pv-order: shared vertex flagged SEAM");
+        check(near(f0.tangents[1].x, f1.tangents[1].x, 1e-5f) &&
+              near(f0.tangents[1].y, f1.tangents[1].y, 1e-5f) &&
+              near(f0.tangents[1].z, f1.tangents[1].z, 1e-5f) &&
+              near(f0.tangents[1].w, f1.tangents[1].w, 1e-5f),
+              "mkt-pv-order: per-vertex seam frame is order independent");
+    }
+    geomlib_tangent_field_free(&f0);
+    geomlib_tangent_field_free(&f1);
+    geomlib_trimesh_free(&m0);
+    geomlib_trimesh_free(&m1);
+}
+
+
+static void test_missing_normals()
+{
+    /* When mesh->normals is NULL, both algorithms compute temporary area-
+     * weighted normals iff compute_missing_normals is set; otherwise they must
+     * reject the mesh. The temp-normal result must match the explicit-normal
+     * result for the same geometry. */
+    geomlib_vec3 O = {0, 0, 0};
+    geomlib_vec3 U = {1, 0, 0};
+    geomlib_vec3 V = {0, 1, 0};
+
+    /* Reference mesh: normals supplied. */
+    geomlib_trimesh with_n = make_quad(O, U, V, false);
+
+    /* Same geometry, normals omitted. make_quad writes normals, so copy the
+     * positions and UVs into a normal-free mesh. */
+    geomlib_trimesh no_n;
+    geomlib_trimesh_init(&no_n, with_n.vertex_count, with_n.triangle_count);
+    for (size_t i = 0; i < with_n.vertex_count; ++i) {
+        geomlib_trimesh_add_vertex(&no_n, with_n.vertices[i], nullptr,
+                                   &with_n.texcoords[i]);
+    }
+    for (size_t t = 0; t < with_n.triangle_count; ++t) {
+        geomlib_trimesh_add_triangle(&no_n, with_n.indices[t * 3 + 0],
+                                     with_n.indices[t * 3 + 1],
+                                     with_n.indices[t * 3 + 2]);
+    }
+    check(no_n.normals == nullptr, "missing-n: fixture has no normals");
+
+    /* (1) Both algorithms succeed with compute_missing_normals and match the
+     * explicit-normal result. */
+    {
+        geomlib_tangent_options opts = geomlib_tangent_options_default();
+        opts.compute_missing_normals = true;
+        geomlib_tangent_field ref = geomlib_tangent_field_create(0, false);
+        geomlib_tangent_field got = geomlib_tangent_field_create(0, false);
+        int rr = geomlib_tangent_compute_streaming(&with_n, &opts, &ref);
+        int gr = geomlib_tangent_compute_streaming(&no_n, &opts, &got);
+        check(rr == GEOMLIB_MESH_SUCCESS && gr == GEOMLIB_MESH_SUCCESS,
+              "missing-n: streaming succeeds with temp normals");
+        if (rr == GEOMLIB_MESH_SUCCESS && gr == GEOMLIB_MESH_SUCCESS) {
+            bool same = true;
+            for (size_t i = 0; i < ref.count; ++i) {
+                if (!(near(ref.tangents[i].x, got.tangents[i].x) &&
+                      near(ref.tangents[i].y, got.tangents[i].y) &&
+                      near(ref.tangents[i].z, got.tangents[i].z) &&
+                      near(ref.tangents[i].w, got.tangents[i].w))) {
+                    same = false;
+                }
+            }
+            check(same, "missing-n: streaming temp normals match explicit");
+        }
+        geomlib_tangent_field_free(&ref);
+        geomlib_tangent_field_free(&got);
+    }
+    {
+        geomlib_tangent_options opts = geomlib_tangent_options_default();
+        opts.compute_missing_normals = true;
+        geomlib_tangent_field ref = geomlib_tangent_field_create(0, true);
+        geomlib_tangent_field got = geomlib_tangent_field_create(0, true);
+        int rr = geomlib_mikktspace_compute(&with_n, &opts, &ref);
+        int gr = geomlib_mikktspace_compute(&no_n, &opts, &got);
+        check(rr == GEOMLIB_MESH_SUCCESS && gr == GEOMLIB_MESH_SUCCESS,
+              "missing-n: mikktspace succeeds with temp normals");
+        if (rr == GEOMLIB_MESH_SUCCESS && gr == GEOMLIB_MESH_SUCCESS) {
+            bool same = true;
+            for (size_t i = 0; i < ref.count; ++i) {
+                if (!(near(ref.tangents[i].x, got.tangents[i].x) &&
+                      near(ref.tangents[i].y, got.tangents[i].y) &&
+                      near(ref.tangents[i].z, got.tangents[i].z) &&
+                      near(ref.tangents[i].w, got.tangents[i].w))) {
+                    same = false;
+                }
+            }
+            check(same, "missing-n: mikktspace temp normals match explicit");
+        }
+        geomlib_tangent_field_free(&ref);
+        geomlib_tangent_field_free(&got);
+    }
+
+    /* (2) With compute_missing_normals disabled, a normal-free mesh is
+     * rejected by both algorithms. */
+    {
+        geomlib_tangent_options opts = geomlib_tangent_options_default();
+        opts.compute_missing_normals = false;
+        geomlib_tangent_field f = geomlib_tangent_field_create(0, false);
+        int rc = geomlib_tangent_compute_streaming(&no_n, &opts, &f);
+        check(rc == GEOMLIB_MESH_ERROR_INVALID,
+              "missing-n: streaming rejects normals-less mesh");
+        geomlib_tangent_field_free(&f);
+        geomlib_tangent_field m = geomlib_tangent_field_create(0, true);
+        rc = geomlib_mikktspace_compute(&no_n, &opts, &m);
+        check(rc == GEOMLIB_MESH_ERROR_INVALID,
+              "missing-n: mikktspace rejects normals-less mesh");
+        geomlib_tangent_field_free(&m);
+    }
+
+    geomlib_trimesh_free(&no_n);
+    geomlib_trimesh_free(&with_n);
+}
+
 static void test_fast_acos()
 {
     const int N = 200000;
@@ -689,6 +843,8 @@ int main(void)
     test_per_corner_flags();
     test_mikktspace_per_vertex();
     test_mikktspace_per_vertex_seam();
+    test_mikktspace_per_vertex_order();
+    test_missing_normals();
     test_order_independence();
 
     if (failures != 0) {

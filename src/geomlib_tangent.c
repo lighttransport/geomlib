@@ -570,6 +570,8 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
     geomlib_vec3 *acc_tp = NULL;
     geomlib_vec3 *acc_sn = NULL;
     geomlib_vec3 *acc_tn = NULL;
+    float *wgt_p = NULL;
+    float *wgt_n = NULL;
     uint8_t *has_pos = NULL;
     uint8_t *has_neg = NULL;
     geomlib_vec3 *frame_p = NULL;
@@ -602,6 +604,8 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
     acc_tp = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
     acc_sn = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
     acc_tn = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
+    wgt_p = (float *)calloc(V, sizeof(float));
+    wgt_n = (float *)calloc(V, sizeof(float));
     has_pos = (uint8_t *)calloc(V, sizeof(uint8_t));
     has_neg = (uint8_t *)calloc(V, sizeof(uint8_t));
     frame_p = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
@@ -609,6 +613,7 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
     w_p = (float *)calloc(V, sizeof(float));
     w_n = (float *)calloc(V, sizeof(float));
     if (!weld || !face_sign || !acc_sp || !acc_tp || !acc_sn || !acc_tn ||
+        !wgt_p || !wgt_n ||
         !has_pos || !has_neg || !frame_p || !frame_n || !w_p || !w_n) {
         rc = GEOMLIB_MESH_ERROR_MEMORY;
         goto cleanup;
@@ -645,12 +650,14 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                                                    geomlib_vec3_mul(su, ang));
                     acc_tp[rep] = geomlib_vec3_add(acc_tp[rep],
                                                    geomlib_vec3_mul(tu, ang));
+                    wgt_p[rep] += ang;
                     has_pos[rep] = 1;
                 } else if (sigma < 0) {
                     acc_sn[rep] = geomlib_vec3_add(acc_sn[rep],
                                                    geomlib_vec3_mul(su, ang));
                     acc_tn[rep] = geomlib_vec3_add(acc_tn[rep],
                                                    geomlib_vec3_mul(tu, ang));
+                    wgt_n[rep] += ang;
                     has_neg[rep] = 1;
                 }
             }
@@ -673,8 +680,11 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
     if (opts->per_vertex) {
         /* Collapse the per-corner result to one frame per *source* vertex. A
          * source vertex may belong to several (weld, orientation) groups when
-         * it sits on a mirror seam; in that case we mark it SEAM and pick its
-         * dominant group's frame, matching SWTA's per-vertex contract. */
+         * it sits on a mirror seam; in that case we mark it SEAM and pick the
+         * group with the larger accumulated corner-angle weight. Choosing by
+         * weight (not by first-seen corner) keeps the collapse independent of
+         * face order, matching the documented contract; ties fall back to the
+         * positive-orientation group, also order-independent. */
         uint8_t *vstate = (uint8_t *)calloc(V, sizeof(uint8_t));
         geomlib_vec3 *vt = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
         float *vw = (float *)calloc(V, sizeof(float));
@@ -689,9 +699,9 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
             goto cleanup;
         }
 
-        /* Resolve each source vertex. fs<0 corners take the negative group;
-         * everything else takes the positive one. Track both so a vertex seen
-         * with two orientations is flagged SEAM. */
+        /* Per source vertex, record which orientation groups touch it and
+         * whether any non-degenerate face did (same state SWTA reports). The
+         * frame itself is chosen below from the group weights, not here. */
         for (tri = 0; tri < T; ++tri) {
             const uint32_t *idx = &mesh->indices[tri * 3];
             int8_t fs = face_sign[tri];
@@ -699,23 +709,41 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
             for (k = 0; k < 3; ++k) {
                 uint32_t iv = idx[k];
                 uint32_t rep = weld[iv];
-                int neg = (fs < 0);
-                if (neg) {
-                    if (!(vstate[iv] & TANGENT_ST_NEG) && has_neg[rep]) {
-                        vt[iv] = frame_n[rep];
-                        vw[iv] = w_n[rep];
-                    }
+                if (fs < 0) {
                     vstate[iv] |= TANGENT_ST_NEG;
                     if (has_neg[rep]) vstate[iv] |= TANGENT_ST_VALID;
                 } else {
-                    if (!(vstate[iv] & TANGENT_ST_POS) && has_pos[rep]) {
-                        vt[iv] = frame_p[rep];
-                        vw[iv] = w_p[rep];
-                    }
                     vstate[iv] |= TANGENT_ST_POS;
                     if (has_pos[rep]) vstate[iv] |= TANGENT_ST_VALID;
                 }
                 vstate[iv] |= TANGENT_ST_SEEN;
+            }
+        }
+
+        /* Choose each vertex's frame from its orientation groups. When the
+         * source vertex touches both orientations (a mirror seam) pick the
+         * welded group with the larger accumulated corner-angle weight; ties go
+         * to the positive orientation. Both rules depend only on the geometry,
+         * not on face iteration order, so the result is order-independent. */
+        for (i = 0; i < V; ++i) {
+            uint32_t rep = weld[i];
+            int pos_seen = (vstate[i] & TANGENT_ST_POS) != 0;
+            int neg_seen = (vstate[i] & TANGENT_ST_NEG) != 0;
+            int pick_neg;
+            if (pos_seen && neg_seen) {
+                pick_neg = wgt_n[rep] > wgt_p[rep];
+            } else {
+                pick_neg = neg_seen;
+            }
+            if (pick_neg && has_neg[rep]) {
+                vt[i] = frame_n[rep];
+                vw[i] = w_n[rep];
+            } else if (has_pos[rep]) {
+                vt[i] = frame_p[rep];
+                vw[i] = w_p[rep];
+            } else if (has_neg[rep]) {
+                vt[i] = frame_n[rep];
+                vw[i] = w_n[rep];
             }
         }
 
@@ -797,6 +825,8 @@ cleanup:
     free(acc_tp);
     free(acc_sn);
     free(acc_tn);
+    free(wgt_p);
+    free(wgt_n);
     free(has_pos);
     free(has_neg);
     free(frame_p);
