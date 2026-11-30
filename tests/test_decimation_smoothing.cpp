@@ -86,7 +86,7 @@ int main(void)
             int rc = geomlib_decimate_to_vertex_count(&a, 60);
             check(rc == GEOMLIB_MESH_SUCCESS && a.vertex_count <= v0,
                   "decimate_to_vertex_count reduces vertices");
-            check(a.vertex_count <= 60 + 5, "reaches roughly the target vertex count");
+            check(a.vertex_count == 60, "hits the target vertex count exactly");
             geomlib_trimesh_free(&a);
         }
         geomlib_trimesh b;
@@ -95,7 +95,7 @@ int main(void)
             int rc = geomlib_decimate_to_triangle_count(&b, 120);
             check(rc == GEOMLIB_MESH_SUCCESS && b.triangle_count <= t0,
                   "decimate_to_triangle_count reduces triangles");
-            check(b.triangle_count <= 120 + 5, "reaches roughly the target triangle count");
+            check(b.triangle_count == 120, "hits the target triangle count exactly");
             geomlib_trimesh_free(&b);
         }
         geomlib_trimesh c;

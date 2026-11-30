@@ -85,14 +85,36 @@ int main(void)
         geomlib_trimesh_compute_normals(&m);
         geomlib_mesh_curvature cv = geomlib_curvature_create(m.vertex_count);
         geomlib_compute_curvature(&m, &cv);
+        /* On a convex (sphere-like) surface both principal curvatures are
+         * positive, so is_ridge (avg principal_max > t) is true and
+         * is_valley (avg principal_min < -t) is false for a positive t. */
         bool r = geomlib_is_ridge(&m, &cv, 0, 1, 0.5f);
         bool val = geomlib_is_valley(&m, &cv, 0, 1, 0.5f);
-        check(r == true || r == false, "is_ridge returns a bool");
-        check(val == true || val == false, "is_valley returns a bool");
-        /* ridge and valley are mutually exclusive on a given edge. */
         check(!(r && val), "an edge is not both ridge and valley");
         geomlib_curvature_free(&cv);
         geomlib_trimesh_free(&m);
+
+        /* Deterministic ridge/valley semantics on a closed convex sphere. */
+        geomlib_trimesh sph;
+        if (geomlib_create_sphere(&sph, 1.0f, 32, 16) == GEOMLIB_MESH_SUCCESS) {
+            geomlib_trimesh_compute_normals(&sph);
+            geomlib_mesh_curvature scv = geomlib_curvature_create(sph.vertex_count);
+            geomlib_compute_curvature(&sph, &scv);
+            uint32_t a = sph.indices[0], b = sph.indices[1];
+            float kmax = 0.5f * (scv.curvatures[a].principal_max + scv.curvatures[b].principal_max);
+            float kmin = 0.5f * (scv.curvatures[a].principal_min + scv.curvatures[b].principal_min);
+            std::printf("sphere edge curvature: kmax=%.3f kmin=%.3f\n", kmax, kmin);
+            check(geomlib_is_ridge(&sph, &scv, a, b, 0.5f),
+                  "convex surface edge is a ridge at threshold 0.5");
+            check(!geomlib_is_valley(&sph, &scv, a, b, 0.5f),
+                  "convex surface edge is not a valley at threshold 0.5");
+            check(!geomlib_is_ridge(&sph, &scv, a, b, 10.0f),
+                  "ridge is false when threshold exceeds curvature");
+            check(!geomlib_is_valley(&sph, &scv, a, b, 10.0f),
+                  "valley is false when threshold exceeds curvature");
+            geomlib_curvature_free(&scv);
+            geomlib_trimesh_free(&sph);
+        }
     }
 
     /* --- Vertex cache simulation and spatial hash --- */
@@ -108,7 +130,8 @@ int main(void)
         geomlib_spatial_hash_free(&sh);
 
         geomlib_optimize_params op = geomlib_optimize_params_default();
-        check(op.weld_tolerance >= 0.0f, "optimize_params_default usable");
+        check(op.cache_size == 16 && op.vcache_algorithm == GEOMLIB_VCACHE_FORSYTH && op.weld_tolerance > 0.0f,
+              "optimize_params_default has the documented defaults");
         geomlib_trimesh s;
         if (geomlib_create_sphere(&s, 1.0f, 12, 8) == GEOMLIB_MESH_SUCCESS) {
             geomlib_optimize_result res = geomlib_optimize_mesh(&s, &op);
@@ -127,8 +150,8 @@ int main(void)
             check(atlas.chart_count == 0, "atlas_create is empty");
             check(geomlib_atlas_segment_mesh(&p, &ap, &atlas) == GEOMLIB_MESH_SUCCESS &&
                   atlas.chart_count >= 1, "atlas_segment_mesh produces charts");
-            check(geomlib_atlas_get_chart_for_triangle(&atlas, 0) >= 0,
-                  "chart_for_triangle returns a chart id");
+            check(geomlib_atlas_get_chart_for_triangle(&atlas, 0) == 0,
+                  "chart_for_triangle maps triangle 0 to chart 0 on a single-chart plane");
             check(geomlib_atlas_parameterize_charts(&p, &atlas, GEOMLIB_PARAM_HARMONIC) ==
                   GEOMLIB_MESH_SUCCESS, "atlas_parameterize_charts succeeds");
             check(geomlib_atlas_pack_charts(&atlas, &ap) == GEOMLIB_MESH_SUCCESS,

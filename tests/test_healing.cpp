@@ -137,7 +137,7 @@ int main(void)
         geomlib_orientation_params params = geomlib_orientation_params_default(
             GEOMLIB_ORIENT_PROPAGATION);
         int flipped = geomlib_fix_face_orientation(&m, &params, NULL);
-        check(flipped >= 0, "fix_face_orientation returns a non-negative count");
+        check(flipped == 1, "fix_face_orientation flips exactly the one bad face");
         geomlib_mesh_issues is;
         geomlib_analyze_mesh_topology(&m, &is);
         check(is.is_oriented && is.inconsistent_faces == 0,

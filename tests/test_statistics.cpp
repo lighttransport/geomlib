@@ -82,6 +82,14 @@ int main(void)
         geomlib_vec3 collinear = {0.5f, 0.0f, 0.0f};
         check(geomlib_is_degenerate_triangle(v[0], v[1], collinear, 1e-6f),
               "collinear triangle is degenerate");
+        /* Pin the area formula (0.5 * |cross|): a triangle of area 0.4 must
+         * cross a threshold of 0.5 but not 0.39. Scaling the area (e.g. *2 or
+         * /2) breaks one of these. */
+        geomlib_vec3 da = {0,0,0}, db = {1,0,0}, dc = {0,0.8f,0}; /* area 0.4 */
+        check(geomlib_is_degenerate_triangle(da, db, dc, 0.5f),
+              "area 0.4 triangle is degenerate below threshold 0.5");
+        check(!geomlib_is_degenerate_triangle(da, db, dc, 0.39f),
+              "area 0.4 triangle is not degenerate above threshold 0.39");
         /* compute_angle gives the angle at the middle argument (v1). */
         check(near(geomlib_compute_angle(v[0], v[1], v[2]), 45.0f, 0.1f),
               "compute_angle at v1 = 45");

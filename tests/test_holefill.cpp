@@ -60,7 +60,8 @@ int main(void)
             check(hole.is_planar, "loop is planar");
             check(near(hole.planarity, 1.0f, 0.01f), "planarity is 1 for a flat loop");
             check(geomlib_is_hole_planar(&m, &hole, 1e-3f), "is_hole_planar true");
-            check(geomlib_hole_area_estimate(&m, &hole) >= 0.0f, "area estimate non-negative");
+            check(near(geomlib_hole_area_estimate(&m, &hole), hole.area_estimate, 1e-3f),
+                  "geomlib_hole_area_estimate matches the stored estimate");
             geomlib_vec3 c = geomlib_hole_centroid(&m, &hole);
             check(near(c.z, 0.0f, 1e-4f), "loop centroid lies in the plate plane");
         }
