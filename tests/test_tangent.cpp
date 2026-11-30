@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 static int failures = 0;
@@ -845,6 +846,15 @@ static void test_fast_acos()
           "acos: high clamp");
     check(geomlib_tangent_acos(-2.0f) == geomlib_tangent_acos(-1.0f),
           "acos: low clamp");
+    {
+        const float inf_f = std::numeric_limits<float>::infinity();
+        const float nan_f = std::numeric_limits<float>::quiet_NaN();
+        check(geomlib_tangent_acos(inf_f) == geomlib_tangent_acos(1.0f),
+              "acos: +inf clamps like 1");
+        check(geomlib_tangent_acos(-inf_f) == geomlib_tangent_acos(-1.0f),
+              "acos: -inf clamps like -1");
+        check(std::isnan(geomlib_tangent_acos(nan_f)), "acos: NaN in, NaN out");
+    }
 }
 
 /* Refinement check: the C implementation must reproduce the Lean-generated

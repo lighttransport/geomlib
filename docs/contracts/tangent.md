@@ -61,8 +61,9 @@ texture coordinates; normals are computed into a temporary buffer when absent
 and `compute_missing_normals` is set. Flags: `DEGENERATE`, `SEAM`, `ZERO_UV`,
 emitted in both per-vertex and per-corner mode (each corner carries its source
 vertex's flags). Degenerate tests use exact zero for the UV determinant and
-position area. `geomlib_tangent_acos` clamps inputs outside `[-1,1]` and is
-finite throughout. C11, wasm32 safe.
+position area. `geomlib_tangent_acos` clamps inputs outside `[-1,1]` (including
+`±inf`) and returns a finite value in `[0, pi]` for any non-NaN input; a NaN
+input propagates as NaN (caller error). C11, wasm32 safe.
 
 `geomlib_tangent_split_seams(mesh, out)` resolves the `SEAM` condition the
 caller is told about: it duplicates each vertex whose incident faces disagree
