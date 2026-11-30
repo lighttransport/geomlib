@@ -38,6 +38,25 @@ int main(void)
     box.half_extents = geomlib_vec3_create(1, 0.5f, 1);
     hit = geomlib_aabb_obb_overlap(lo, hi, &box);
     check(hit == 1, "rotated overlapping box is detected");
+
+    /* Half-extent sensitivity: the AABB [0,2]^3 has centre (1,1,1) and half
+     * extent 1. An axis-aligned OBB of half extent 1 whose centre is 2.5 away
+     * on x is separated (1+1 = 2 < 2.5), while at exactly 2 away it touches.
+     * A wrong AABB half extent (e.g. full extent) reports the 2.5 case as
+     * overlapping. */
+    {
+        geomlib_obb bb;
+        bb.axes[0] = geomlib_vec3_create(1, 0, 0);
+        bb.axes[1] = geomlib_vec3_create(0, 1, 0);
+        bb.axes[2] = geomlib_vec3_create(0, 0, 1);
+        bb.half_extents = geomlib_vec3_create(1, 1, 1);
+        bb.center = geomlib_vec3_create(3.5f, 1, 1);
+        check(geomlib_aabb_obb_overlap(lo, hi, &bb) == 0,
+              "OBB 0.5 beyond touching is separated");
+        bb.center = geomlib_vec3_create(3.0f, 1, 1);
+        check(geomlib_aabb_obb_overlap(lo, hi, &bb) == 1,
+              "OBB touching the AABB face overlaps");
+    }
     if (failures != 0) {
         std::printf("%d AABB-OBB test(s) failed\n", failures);
         return 1;

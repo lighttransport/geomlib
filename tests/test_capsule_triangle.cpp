@@ -38,6 +38,16 @@ int main(void)
         0.1f, v0, v1, v2, &r);
     check(hit && std::fabs(r.distance + 0.1f) < 1e-4f,
           "axis crossing the triangle edge overlaps");
+
+    /* Exactly touching: the axis sits 2 above the triangle interior and the
+     * radius is 2, so the signed distance is 0. Touching counts as overlap
+     * (distance <= 0). */
+    hit = geomlib_capsule_triangle_overlap(
+        geomlib_vec3_create(0.5f, 0.5f, 2), geomlib_vec3_create(1.5f, 0.5f, 2),
+        2.0f, v0, v1, v2, &r);
+    std::printf("capsule-tri touching d=%.6f\n", r.distance);
+    check(hit && std::fabs(r.distance) < 1e-5f,
+          "capsule exactly touching the triangle overlaps");
     if (failures != 0) {
         std::printf("%d capsule-triangle test(s) failed\n", failures);
         return 1;

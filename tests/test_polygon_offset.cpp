@@ -50,6 +50,37 @@ int main(void)
     geomlib_offset_result_free(&out);
     geomlib_polygon2d_free(&p);
 
+    /* Miter clamp: a very thin triangle has an acute apex whose offset miter
+     * would be enormous. The clamp limits every offset vertex to
+     * 4*|distance| + 1e-3 from its original position (here 2.001 for a 0.5
+     * offset), so no vertex may stray further. */
+    {
+        geomlib_polygon2d thin;
+        geomlib_polygon2d_init(&thin, 3);
+        geomlib_polygon2d_add_vertex(&thin, geomlib_vec2_create(0, 0));
+        geomlib_polygon2d_add_vertex(&thin, geomlib_vec2_create(10, 0));
+        geomlib_polygon2d_add_vertex(&thin, geomlib_vec2_create(5, 0.01f));
+        geomlib_offset_result o2 = geomlib_offset_result_create();
+        int rc2 = geomlib_offset_polygon(&thin, 0.5f, 0, &o2);
+        check(rc2 == GEOMLIB_MESH_SUCCESS && o2.count >= 1, "thin-triangle offset succeeds");
+        float max_disp = 0.0f;
+        for (size_t i = 0; i < o2.count; ++i)
+            for (size_t k = 0; k < o2.polygons[i].vertex_count; ++k) {
+                geomlib_vec2 v = o2.polygons[i].vertices[k];
+                float best = 1e9f;
+                for (size_t j = 0; j < thin.vertex_count; ++j) {
+                    float dx = v.x - thin.vertices[j].x, dy = v.y - thin.vertices[j].y;
+                    float dd = std::sqrt(dx*dx + dy*dy);
+                    if (dd < best) best = dd;
+                }
+                if (best > max_disp) max_disp = best;
+            }
+        std::printf("thin-triangle offset: max displacement=%.4f (clamp 2.001)\n", max_disp);
+        check(max_disp <= 4.0f * 0.5f + 1e-2f, "miter clamp bounds offset vertices");
+        geomlib_offset_result_free(&o2);
+        geomlib_polygon2d_free(&thin);
+    }
+
     if (failures != 0) {
         std::printf("%d polygon offset test(s) failed\n", failures);
         return 1;
