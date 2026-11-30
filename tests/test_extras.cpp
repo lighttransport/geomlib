@@ -144,6 +144,19 @@ int main(void)
             check(geomlib_vec3_length(bs.center) < 0.05f, "bounding sphere centered near origin");
             geomlib_trimesh_free(&s);
         }
+
+        /* Exact, asymmetric point set: the sphere around two points
+         * (0,0,0) and (10,0,0) has center (5,0,0) and radius 5. This pins the
+         * center midpoint and the radius (symmetric meshes hide both). */
+        geomlib_vec3 two[2] = {{0,0,0},{10,0,0}};
+        geomlib_bounding_sphere tb;
+        if (geomlib_bounding_sphere_points(two, 2, &tb) == GEOMLIB_MESH_SUCCESS) {
+            std::printf("two-point bounding sphere center=(%.3f,%.3f,%.3f) r=%.3f\n",
+                        tb.center.x, tb.center.y, tb.center.z, tb.radius);
+            check(near(tb.center.x, 5.0, 1e-3) && near(tb.center.y, 0.0, 1e-3),
+                  "two-point bounding sphere center is the midpoint");
+            check(near(tb.radius, 5.0, 1e-3), "two-point bounding sphere radius is half the span");
+        }
     }
 
     if (failures != 0) {
