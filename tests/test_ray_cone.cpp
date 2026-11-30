@@ -43,6 +43,17 @@ int main(void)
     std::printf("parallel ray-cone t=%.4f\n", h.t);
     check(hit && std::fabs(h.t - 3.0) < 1e-4,
           "parallel ray hits at z=3");
+
+    /* Diagonal ray with a non-zero y component exercises the y term of the
+     * axis dot products (all other cases here are y = 0). At z=2 the cone
+     * radius is 2; a ray from (-3,-3,2) along (1,1,0) reaches radius 2 where
+     * 2*(-3+t)^2 = 4, i.e. t = 3 - sqrt(2) = 1.5858. */
+    hit = geomlib_ray_cone_intersect(
+        geomlib_vec3_create(-3, -3, 2), geomlib_vec3_create(1, 1, 0),
+        apex, axis, a, &h);
+    std::printf("diagonal ray-cone t=%.4f (expect %.4f)\n", h.t, 3.0 - std::sqrt(2.0));
+    check(hit && std::fabs(h.t - (3.0f - (float)std::sqrt(2.0))) < 1e-4,
+          "diagonal ray with y motion hits at t=3-sqrt2");
     if (failures != 0) {
         std::printf("%d ray-cone test(s) failed\n", failures);
         return 1;

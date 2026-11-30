@@ -45,6 +45,15 @@ int main(void)
         geomlib_vec3 moved = out.vertices[24];
         check(std::fabs(moved.x-1.4f) < 0.05f && std::fabs(moved.y-1.3f) < 0.05f &&
               std::fabs(moved.z-0.2f) < 0.05f, "handle reaches its target");
+        /* An interior vertex pins the per-cell rotation (the handle vertex is a
+         * fixed constraint and does not depend on it). A wrong local rotation,
+         * e.g. reading a different eigenvector from the quaternion solve,
+         * moves the interior but leaves the handle correct. */
+        geomlib_vec3 mid = out.vertices[12];
+        std::printf("interior vertex 12 = (%.4f,%.4f,%.4f)\n", mid.x, mid.y, mid.z);
+        check(std::fabs(mid.x-0.2475f) < 0.008f && std::fabs(mid.y-0.2119f) < 0.008f &&
+              std::fabs(mid.z-0.0370f) < 0.008f,
+              "interior vertex lands at the expected ARAP position");
         bool finite = true;
         for (size_t i = 0; i < out.vertex_count; ++i)
             if (!std::isfinite(out.vertices[i].x) || !std::isfinite(out.vertices[i].y) ||

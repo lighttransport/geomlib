@@ -32,6 +32,18 @@ int main(void)
               "marching tetrahedra produces a mesh");
         check(std::fabs(fabs(vol) - 4.18879) < 0.5, "sphere volume is approximately correct");
         check(a.is_closed, "extracted surface is watertight");
+        /* The surface must lie where the SDF is, not mirrored outside it: its
+         * centroid has to be near the sphere centre (origin). A sign error in
+         * the grid-to-world mapping keeps the volume and closedness but throws
+         * the mesh out of the volume domain. */
+        double cx = 0, cy = 0, cz = 0;
+        for (size_t i = 0; i < out.vertex_count; ++i) {
+            cx += out.vertices[i].x; cy += out.vertices[i].y; cz += out.vertices[i].z;
+        }
+        cx /= (double)out.vertex_count; cy /= (double)out.vertex_count; cz /= (double)out.vertex_count;
+        std::printf("extracted centroid=(%.3f,%.3f,%.3f)\n", cx, cy, cz);
+        check(std::fabs(cx) < 0.3 && std::fabs(cy) < 0.3 && std::fabs(cz) < 0.3,
+              "extracted surface centroid is at the sphere centre");
         geomlib_manifold_analysis_free(&a);
         geomlib_trimesh_free(&out);
     }

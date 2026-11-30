@@ -52,9 +52,32 @@ int main(void)
     std::printf("post-transform RMS: %.6f\n", final_rms);
     check(final_rms < 0.05f, "returned transform aligns the source");
     geomlib_bvh_free(&bvh);
-
     geomlib_trimesh_free(&source);
     geomlib_trimesh_free(&target);
+
+    /* Asymmetric shape: a sphere is rotationally symmetric, so a wrong local
+     * rotation estimate is invisible to ICP. A box is not, so a broken
+     * quaternion/eigenvector extraction gives a much larger residual and a
+     * different recovered rotation. */
+    {
+        geomlib_trimesh bt, bs;
+        geomlib_create_box(&bt, 2.0f, 0.5f, 1.0f);
+        geomlib_create_box(&bs, 2.0f, 0.5f, 1.0f);
+        geomlib_mat4 perturb = geomlib_mat4_identity();
+        float a = 0.3f;
+        perturb.m[0] = cosf(a); perturb.m[2] = -sinf(a);
+        perturb.m[8] = sinf(a); perturb.m[10] = cosf(a);
+        perturb.m[12] = 0.2f; perturb.m[13] = -0.1f; perturb.m[14] = 0.05f;
+        geomlib_transform_mesh(&bs, &perturb);
+        geomlib_icp_params bp = geomlib_icp_params_default();
+        bp.max_iterations = 40;
+        geomlib_mat4 bt_transform;
+        float brms = geomlib_icp_rigid(&bs, &bt, &bp, &bt_transform);
+        std::printf("box ICP RMS=%.6f rot00=%.4f\n", brms, bt_transform.m[0]);
+        check(brms < 0.35f, "ICP aligns an asymmetric box");
+        geomlib_trimesh_free(&bt);
+        geomlib_trimesh_free(&bs);
+    }
     if (failures != 0) {
         std::printf("%d registration test(s) failed\n", failures);
         return 1;
