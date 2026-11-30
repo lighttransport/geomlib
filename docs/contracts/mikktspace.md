@@ -59,7 +59,9 @@ two charts; relabelling triangle order and cyclically rotating each triangle
 leaves every corner frame unchanged within `1e-5` on a well-conditioned
 heightfield; sphere and degenerate fixtures stay finite and unit. In
 `per_vertex` mode a seam vertex's collapsed frame is also checked to be
-order-independent (regression for the first-seen-group collapse). WASM smoke
+order-independent (regression for the first-seen-group collapse), and a vertex
+touched by a degenerate face plus a valid negative-orientation face must not be
+flagged `SEAM` (degenerate faces carry no orientation). WASM smoke
 checks `tangentDemo().success`.
 
 ## Lean target

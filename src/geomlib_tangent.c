@@ -700,8 +700,10 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
         }
 
         /* Per source vertex, record which orientation groups touch it and
-         * whether any non-degenerate face did (same state SWTA reports). The
-         * frame itself is chosen below from the group weights, not here. */
+         * whether any non-degenerate face did (the same state SWTA reports). A
+         * degenerate face (face_sign 0) contributes neither orientation, only
+         * the SEEN bit, so it cannot manufacture a spurious SEAM. The frame
+         * itself is chosen below from the group weights, not here. */
         for (tri = 0; tri < T; ++tri) {
             const uint32_t *idx = &mesh->indices[tri * 3];
             int8_t fs = face_sign[tri];
@@ -712,7 +714,7 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                 if (fs < 0) {
                     vstate[iv] |= TANGENT_ST_NEG;
                     if (has_neg[rep]) vstate[iv] |= TANGENT_ST_VALID;
-                } else {
+                } else if (fs > 0) {
                     vstate[iv] |= TANGENT_ST_POS;
                     if (has_pos[rep]) vstate[iv] |= TANGENT_ST_VALID;
                 }

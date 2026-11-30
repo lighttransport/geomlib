@@ -664,6 +664,54 @@ static void test_mikktspace_per_vertex_order()
     geomlib_trimesh_free(&m1);
 }
 
+static void test_mikktspace_per_vertex_degenerate_neighbour()
+{
+    /* A vertex touched by a degenerate (zero-UV-area) face and a valid
+     * negative-orientation face must NOT be flagged SEAM: the degenerate face
+     * has no orientation and so must not contribute a positive one. This
+     * matches SWTA's per-vertex flag contract. Regression for a bug where
+     * face_sign == 0 fell into the positive-orientation branch. */
+    geomlib_vec3 n = {0, 0, 1};
+    geomlib_vec2 uv_deg = {2, 2};
+    geomlib_vec2 uv1 = {1, 0}, uv0 = {0, 0}, uv2 = {0, 1};
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, 5, 2);
+    /* v1 is shared; v0/v2 form a valid negative-orientation face with v1;
+     * v3/v4 form a degenerate face (identical UVs) with v1. */
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(1, 0, 0), &n, &uv1);
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 0, 0), &n, &uv0);
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 1, 0), &n, &uv2);
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(2, 0, 0), &n, &uv_deg);
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(2, 1, 0), &n, &uv_deg);
+    geomlib_trimesh_add_triangle(&m, 1, 2, 0); /* negative UV orientation */
+    geomlib_trimesh_add_triangle(&m, 1, 3, 4); /* degenerate UV area */
+
+    geomlib_tangent_options opts = geomlib_tangent_options_default();
+    opts.per_vertex = true;
+    geomlib_tangent_field mk = geomlib_tangent_field_create(0, true);
+    int rcm = geomlib_mikktspace_compute(&m, &opts, &mk);
+    check(rcm == GEOMLIB_MESH_SUCCESS, "mkt-pv-deg: succeeds");
+    if (rcm == GEOMLIB_MESH_SUCCESS) {
+        check((mk.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) == 0,
+              "mkt-pv-deg: degenerate neighbour does not create SEAM");
+        /* The frame must still be valid. */
+        geomlib_vec4 t = mk.tangents[1];
+        geomlib_vec3 t3 = geomlib_vec3_create(t.x, t.y, t.z);
+        check(valid_frame(t3, n, t.w), "mkt-pv-deg: frame valid");
+    }
+    geomlib_tangent_field_free(&mk);
+
+    geomlib_tangent_field sw = geomlib_tangent_field_create(0, false);
+    int rcs = geomlib_tangent_compute_streaming(&m, nullptr, &sw);
+    check(rcs == GEOMLIB_MESH_SUCCESS, "mkt-pv-deg: swta succeeds");
+    if (rcs == GEOMLIB_MESH_SUCCESS) {
+        check((sw.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) == 0,
+              "mkt-pv-deg: swta agrees (no SEAM)");
+    }
+    geomlib_tangent_field_free(&sw);
+    geomlib_trimesh_free(&m);
+}
+
 
 static void test_missing_normals()
 {
@@ -844,6 +892,7 @@ int main(void)
     test_mikktspace_per_vertex();
     test_mikktspace_per_vertex_seam();
     test_mikktspace_per_vertex_order();
+    test_mikktspace_per_vertex_degenerate_neighbour();
     test_missing_normals();
     test_order_independence();
 
