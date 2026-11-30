@@ -821,3 +821,7 @@ add_test(NAME test_misc COMMAND test_misc)
 add_executable(test_extras test_extras.cpp)
 target_link_libraries(test_extras PRIVATE geomlib)
 add_test(NAME test_extras COMMAND test_extras)
+
+add_executable(test_coverage_extra test_coverage_extra.cpp)
+target_link_libraries(test_coverage_extra PRIVATE geomlib)
+add_test(NAME test_coverage_extra COMMAND test_coverage_extra)
