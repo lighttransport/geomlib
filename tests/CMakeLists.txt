@@ -773,3 +773,7 @@ add_test(NAME test_metric COMMAND test_metric)
 add_executable(test_tangent test_tangent.cpp)
 target_link_libraries(test_tangent PRIVATE geomlib)
 add_test(NAME test_tangent COMMAND test_tangent)
+
+add_executable(test_remeshing test_remeshing.cpp)
+target_link_libraries(test_remeshing PRIVATE geomlib)
+add_test(NAME test_remeshing COMMAND test_remeshing)

@@ -1,22 +1,30 @@
 /*
  * geomlib - Remeshing Module
  *
- * Implements the Botsch-Kobbelt incremental remeshing algorithm for
- * creating uniform or adaptive triangle meshes with high-quality elements.
+ * DEPRECATED remeshing operations.
+ *
+ * The geomlib_remesh*() entry points below used to run a Botsch-Kobbelt
+ * incremental remesher. That implementation was retired: it could fail to
+ * terminate for small target edge lengths and it did not preserve topology
+ * (a watertight sphere came out with hundreds of boundary edges and leaked
+ * vertices). The operations now delegate to the tested, topology-preserving
+ * primitives in geomlib_remesh_split.h and geomlib_remesh_collapse.h:
+ *
+ *     geomlib_refine_edges(mesh, target*4/3, passes);
+ *     geomlib_coarsen_edges(mesh, target*4/5, passes, preserve_boundary);
+ *
+ * New code should call those two directly. The wrappers here exist only so
+ * existing callers keep working; GEOMLIB_REMESH_ADAPTIVE is approximated by a
+ * uniform target (the primitives have no per-region sizing), and the
+ * feature_angle / project_to_surface parameters are ignored.
+ *
+ * The utility functions (target/mean edge length, statistics) are unaffected.
  *
  * References:
  * - "A Remeshing Approach to Multiresolution Modeling"
  *   Botsch & Kobbelt, SGP 2004
  * - PMP Library: https://www.pmp-library.org/remeshing.html
  * - Geometry Central: https://geometry-central.net/surface/algorithms/remeshing/
- *
- * Algorithm:
- * The algorithm iteratively applies local mesh modifications:
- * 1. Edge Split: Split edges longer than 4/3 * target_length
- * 2. Edge Collapse: Collapse edges shorter than 4/5 * target_length
- * 3. Edge Flip: Flip edges to improve vertex valence (target = 6)
- * 4. Tangential Smoothing: Smooth vertices along tangent plane
- * 5. Project to surface: Optional projection to preserve shape
  */
 
 #ifndef GEOMLIB_REMESHING_H
@@ -70,20 +78,28 @@ geomlib_remeshing_params geomlib_remeshing_params_default(
     float target_edge_length
 );
 
-/* Main remeshing function */
+/* Main remeshing function
+ *
+ * @deprecated Delegates to geomlib_refine_edges()/geomlib_coarsen_edges();
+ *             prefer calling those directly. Kept for existing callers.
+ */
 int geomlib_remesh(
     geomlib_trimesh *mesh,
     const geomlib_remeshing_params *params
 );
 
-/* Uniform remeshing (simplified interface) */
+/* Uniform remeshing (simplified interface)
+ * @deprecated Use geomlib_refine_edges()/geomlib_coarsen_edges().
+ */
 int geomlib_remesh_uniform(
     geomlib_trimesh *mesh,
     float target_edge_length,
     int iterations
 );
 
-/* Adaptive remeshing (simplified interface) */
+/* Adaptive remeshing (simplified interface)
+ * @deprecated Approximated by a uniform target; use the primitives directly.
+ */
 int geomlib_remesh_adaptive(
     geomlib_trimesh *mesh,
     float min_edge_length,

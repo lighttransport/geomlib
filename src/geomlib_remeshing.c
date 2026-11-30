@@ -1,12 +1,25 @@
 /*
- * geomlib - Remeshing Implementation
- * Based on Botsch-Kobbelt incremental remeshing (SGP 2004)
+ * geomlib - Remeshing Module
+ *
+ * The Botsch-Kobbelt incremental remesher that originally lived here was
+ * removed. Its split/collapse loop could fail to terminate (it hung for small
+ * target edge lengths), it did not preserve topology (a watertight sphere came
+ * out with hundreds of boundary edges), and it leaked vertices on every pass
+ * because split_edge() appends and nothing ever compacts.
+ *
+ * The geomlib_remesh*() entry points are now thin adapters over the tested,
+ * topology-preserving primitives geomlib_refine_edges() (edge split) and
+ * geomlib_coarsen_edges() (edge collapse), using the classical 4/3 and 4/5
+ * split/collapse thresholds. New code should call those two directly; the
+ * adapters exist only so existing callers of geomlib_remesh*() keep working.
+ *
+ * The utility functions (target/mean edge length, statistics) are unchanged.
  */
 
 #include "geomlib/geomlib_remeshing.h"
+#include "geomlib/geomlib_remesh_split.h"
+#include "geomlib/geomlib_remesh_collapse.h"
 #include "geomlib/geomlib_healing.h"
-#include "geomlib/geomlib_bvh.h"
-#include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
 #include <math.h>
@@ -22,107 +35,6 @@ static float edge_length(const geomlib_trimesh *mesh, uint32_t v0, uint32_t v1) 
     geomlib_vec3 p1 = mesh->vertices[v1];
     geomlib_vec3 diff = geomlib_vec3_sub(p1, p0);
     return geomlib_vec3_length(diff);
-}
-
-/* Helper: Compute triangle normal */
-static geomlib_vec3 triangle_normal(const geomlib_trimesh *mesh, uint32_t tri_idx) {
-    uint32_t i0 = mesh->indices[tri_idx * 3 + 0];
-    uint32_t i1 = mesh->indices[tri_idx * 3 + 1];
-    uint32_t i2 = mesh->indices[tri_idx * 3 + 2];
-
-    geomlib_vec3 p0 = mesh->vertices[i0];
-    geomlib_vec3 p1 = mesh->vertices[i1];
-    geomlib_vec3 p2 = mesh->vertices[i2];
-
-    geomlib_vec3 e1 = geomlib_vec3_sub(p1, p0);
-    geomlib_vec3 e2 = geomlib_vec3_sub(p2, p0);
-    geomlib_vec3 n = geomlib_vec3_cross(e1, e2);
-    return geomlib_vec3_normalize(n);
-}
-
-/* Helper: Compute vertex normal from face normals */
-static geomlib_vec3 compute_vertex_normal(
-    const geomlib_trimesh *mesh,
-    const geomlib_halfedge_mesh *hemesh,
-    uint32_t vertex_idx
-) {
-    geomlib_vec3 normal = geomlib_vec3_create(0, 0, 0);
-    int face_count = 0;
-
-    /* Find a half-edge starting from this vertex */
-    uint32_t he_start = UINT32_MAX;
-    for (size_t i = 0; i < hemesh->halfedge_count; i++) {
-        if (hemesh->halfedges[i].vertex == vertex_idx) {
-            he_start = i;
-            break;
-        }
-    }
-
-    if (he_start == UINT32_MAX) return geomlib_vec3_create(0, 1, 0);
-
-    /* Traverse one-ring */
-    uint32_t he_current = he_start;
-    do {
-        uint32_t face = hemesh->halfedges[he_current].face;
-        if (face != UINT32_MAX) {
-            geomlib_vec3 fn = triangle_normal(mesh, face);
-            normal = geomlib_vec3_add(normal, fn);
-            face_count++;
-        }
-
-        /* Move to twin->next */
-        uint32_t twin = hemesh->halfedges[he_current].twin;
-        if (twin == UINT32_MAX) break;
-        he_current = hemesh->halfedges[twin].next;
-
-        if (he_current == he_start) break;
-    } while (he_current != UINT32_MAX && face_count < 100);
-
-    if (face_count > 0) {
-        normal = geomlib_vec3_mul(normal, 1.0f / face_count);
-    }
-
-    return geomlib_vec3_normalize(normal);
-}
-
-/* Helper: Check if edge collapse would create degenerate triangles */
-static bool is_collapse_valid(
-    const geomlib_trimesh *mesh,
-    const geomlib_halfedge_mesh *hemesh,
-    uint32_t v0,
-    uint32_t v1,
-    geomlib_vec3 new_pos
-) {
-    /* Check all faces incident to v0 */
-    for (size_t i = 0; i < hemesh->halfedge_count; i++) {
-        if (hemesh->halfedges[i].vertex == v0) {
-            uint32_t face = hemesh->halfedges[i].face;
-            if (face == UINT32_MAX) continue;
-
-            /* Get triangle vertices */
-            uint32_t i0 = mesh->indices[face * 3 + 0];
-            uint32_t i1 = mesh->indices[face * 3 + 1];
-            uint32_t i2 = mesh->indices[face * 3 + 2];
-
-            /* Skip faces shared with v1 (they will be removed) */
-            if (i0 == v1 || i1 == v1 || i2 == v1) continue;
-
-            /* Compute new triangle with v0 replaced by new_pos */
-            geomlib_vec3 p0 = (i0 == v0) ? new_pos : mesh->vertices[i0];
-            geomlib_vec3 p1 = (i1 == v0) ? new_pos : mesh->vertices[i1];
-            geomlib_vec3 p2 = (i2 == v0) ? new_pos : mesh->vertices[i2];
-
-            /* Check for degeneracy */
-            geomlib_vec3 e1 = geomlib_vec3_sub(p1, p0);
-            geomlib_vec3 e2 = geomlib_vec3_sub(p2, p0);
-            geomlib_vec3 n = geomlib_vec3_cross(e1, e2);
-            float area = geomlib_vec3_length(n);
-
-            if (area < 1e-10f) return false;
-        }
-    }
-
-    return true;
 }
 
 /* Helper: Get vertex valence (number of incident edges) */
@@ -159,255 +71,6 @@ static int get_vertex_valence(const geomlib_halfedge_mesh *hemesh, uint32_t vert
     return valence;
 }
 
-
-/* Edge split operation */
-static bool split_edge(
-    geomlib_trimesh *mesh,
-    geomlib_halfedge_mesh *hemesh,
-    uint32_t v0,
-    uint32_t v1
-) {
-    /* Find the half-edge */
-    uint32_t he_idx = UINT32_MAX;
-    for (size_t i = 0; i < hemesh->halfedge_count; i++) {
-        uint32_t next = hemesh->halfedges[i].next;
-        if (next != UINT32_MAX &&
-            hemesh->halfedges[i].vertex == v0 &&
-            hemesh->halfedges[next].vertex == v1) {
-            he_idx = i;
-            break;
-        }
-    }
-
-    if (he_idx == UINT32_MAX) return false;
-
-    /* Compute midpoint */
-    geomlib_vec3 p0 = mesh->vertices[v0];
-    geomlib_vec3 p1 = mesh->vertices[v1];
-    geomlib_vec3 mid = geomlib_vec3_mul(geomlib_vec3_add(p0, p1), 0.5f);
-
-    /* Add new vertex */
-    uint32_t v_new = mesh->vertex_count;
-    geomlib_trimesh_add_vertex(mesh, mid, NULL, NULL);
-
-    /* Get affected faces */
-    uint32_t face0 = hemesh->halfedges[he_idx].face;
-    uint32_t twin_idx = hemesh->halfedges[he_idx].twin;
-    uint32_t face1 = (twin_idx != UINT32_MAX) ? hemesh->halfedges[twin_idx].face : UINT32_MAX;
-
-    /* Split face0 */
-    if (face0 != UINT32_MAX) {
-        uint32_t i0 = mesh->indices[face0 * 3 + 0];
-        uint32_t i1 = mesh->indices[face0 * 3 + 1];
-        uint32_t i2 = mesh->indices[face0 * 3 + 2];
-
-        /* Find the opposite vertex */
-
-        /* Modify face0: v0, v_new, v_opp */
-        /* Add new face: v_new, v1, v_opp */
-        if (i0 == v0 && i1 == v1) {
-            mesh->indices[face0 * 3 + 1] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v1, i2);
-        } else if (i1 == v0 && i2 == v1) {
-            mesh->indices[face0 * 3 + 2] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v1, i0);
-        } else if (i2 == v0 && i0 == v1) {
-            mesh->indices[face0 * 3 + 0] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v1, i1);
-        }
-    }
-
-    /* Split face1 if it exists */
-    if (face1 != UINT32_MAX) {
-        uint32_t i0 = mesh->indices[face1 * 3 + 0];
-        uint32_t i1 = mesh->indices[face1 * 3 + 1];
-        uint32_t i2 = mesh->indices[face1 * 3 + 2];
-
-
-        if (i0 == v1 && i1 == v0) {
-            mesh->indices[face1 * 3 + 1] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v0, i2);
-        } else if (i1 == v1 && i2 == v0) {
-            mesh->indices[face1 * 3 + 2] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v0, i0);
-        } else if (i2 == v1 && i0 == v0) {
-            mesh->indices[face1 * 3 + 0] = v_new;
-            geomlib_trimesh_add_triangle(mesh, v_new, v0, i1);
-        }
-    }
-
-    /* Rebuild half-edge structure */
-    geomlib_halfedge_build(hemesh, mesh);
-
-    return true;
-}
-
-/* Tangential smoothing */
-static void tangential_smoothing(
-    geomlib_trimesh *mesh,
-    const geomlib_halfedge_mesh *hemesh,
-    bool *is_feature,
-    bool preserve_boundaries
-) {
-    geomlib_vec3 *new_positions = malloc(mesh->vertex_count * sizeof(geomlib_vec3));
-    memcpy(new_positions, mesh->vertices, mesh->vertex_count * sizeof(geomlib_vec3));
-
-    for (size_t v = 0; v < mesh->vertex_count; v++) {
-        /* Skip feature vertices */
-        if (is_feature && is_feature[v]) continue;
-
-        /* Find one-ring neighbors */
-        uint32_t he_start = UINT32_MAX;
-        for (size_t i = 0; i < hemesh->halfedge_count; i++) {
-            if (hemesh->halfedges[i].vertex == v) {
-                he_start = i;
-                break;
-            }
-        }
-
-        if (he_start == UINT32_MAX) continue;
-
-        /* Check if boundary vertex */
-        bool is_boundary = false;
-        uint32_t he_current = he_start;
-        do {
-            uint32_t twin = hemesh->halfedges[he_current].twin;
-            if (twin == UINT32_MAX) {
-                is_boundary = true;
-                break;
-            }
-            he_current = hemesh->halfedges[twin].next;
-        } while (he_current != he_start && he_current != UINT32_MAX);
-
-        if (is_boundary && preserve_boundaries) continue;
-
-        /* Compute centroid of neighbors */
-        geomlib_vec3 centroid = geomlib_vec3_create(0, 0, 0);
-        int neighbor_count = 0;
-
-        he_current = he_start;
-        do {
-            uint32_t next = hemesh->halfedges[he_current].next;
-            if (next != UINT32_MAX) {
-                uint32_t neighbor = hemesh->halfedges[next].vertex;
-                centroid = geomlib_vec3_add(centroid, mesh->vertices[neighbor]);
-                neighbor_count++;
-            }
-
-            uint32_t twin = hemesh->halfedges[he_current].twin;
-            if (twin == UINT32_MAX) break;
-            he_current = hemesh->halfedges[twin].next;
-
-            if (he_current == he_start) break;
-        } while (he_current != UINT32_MAX && neighbor_count < 100);
-
-        if (neighbor_count == 0) continue;
-
-        centroid = geomlib_vec3_mul(centroid, 1.0f / neighbor_count);
-
-        /* Compute vertex normal */
-        geomlib_vec3 normal = compute_vertex_normal(mesh, hemesh, v);
-
-        /* Project displacement to tangent plane */
-        geomlib_vec3 displacement = geomlib_vec3_sub(centroid, mesh->vertices[v]);
-        float proj = geomlib_vec3_dot(displacement, normal);
-        geomlib_vec3 tangent_disp = geomlib_vec3_sub(displacement,
-                                                      geomlib_vec3_mul(normal, proj));
-
-        /* Apply smoothing */
-        new_positions[v] = geomlib_vec3_add(mesh->vertices[v], tangent_disp);
-    }
-
-    /* Update positions */
-    memcpy(mesh->vertices, new_positions, mesh->vertex_count * sizeof(geomlib_vec3));
-    free(new_positions);
-}
-
-/* Detect feature edges based on dihedral angle */
-static bool* detect_features(
-    const geomlib_trimesh *mesh,
-    const geomlib_halfedge_mesh *hemesh,
-    float feature_angle_degrees
-) {
-    bool *is_feature = calloc(mesh->vertex_count, sizeof(bool));
-    float cos_threshold = cosf(feature_angle_degrees * M_PI / 180.0f);
-
-    for (size_t he_idx = 0; he_idx < hemesh->halfedge_count; he_idx++) {
-        uint32_t twin = hemesh->halfedges[he_idx].twin;
-        if (twin == UINT32_MAX || twin < he_idx) continue; /* Skip boundaries and duplicates */
-
-        uint32_t face0 = hemesh->halfedges[he_idx].face;
-        uint32_t face1 = hemesh->halfedges[twin].face;
-
-        if (face0 == UINT32_MAX || face1 == UINT32_MAX) continue;
-
-        /* Compute face normals */
-        geomlib_vec3 n0 = triangle_normal(mesh, face0);
-        geomlib_vec3 n1 = triangle_normal(mesh, face1);
-
-        float cos_angle = geomlib_vec3_dot(n0, n1);
-
-        if (cos_angle < cos_threshold) {
-            /* Mark vertices of this edge as feature */
-            uint32_t v0 = hemesh->halfedges[he_idx].vertex;
-            uint32_t next = hemesh->halfedges[he_idx].next;
-            uint32_t v1 = (next != UINT32_MAX) ? hemesh->halfedges[next].vertex : UINT32_MAX;
-
-            if (v0 != UINT32_MAX) is_feature[v0] = true;
-            if (v1 != UINT32_MAX) is_feature[v1] = true;
-        }
-    }
-
-    return is_feature;
-}
-
-/* Compute curvature-based target edge length */
-static float compute_adaptive_edge_length(
-    const geomlib_trimesh *mesh,
-    const geomlib_halfedge_mesh *hemesh,
-    uint32_t vertex_idx,
-    float min_length,
-    float max_length
-) {
-    /* Estimate curvature from vertex normal variation */
-    geomlib_vec3 normal = compute_vertex_normal(mesh, hemesh, vertex_idx);
-
-    /* Find one-ring */
-    uint32_t he_start = UINT32_MAX;
-    for (size_t i = 0; i < hemesh->halfedge_count; i++) {
-        if (hemesh->halfedges[i].vertex == vertex_idx) {
-            he_start = i;
-            break;
-        }
-    }
-
-    if (he_start == UINT32_MAX) return max_length;
-
-    /* Compute max normal variation */
-    float max_variation = 0.0f;
-    uint32_t he_current = he_start;
-    do {
-        uint32_t face = hemesh->halfedges[he_current].face;
-        if (face != UINT32_MAX) {
-            geomlib_vec3 face_normal = triangle_normal(mesh, face);
-            float variation = 1.0f - geomlib_vec3_dot(normal, face_normal);
-            if (variation > max_variation) max_variation = variation;
-        }
-
-        uint32_t twin = hemesh->halfedges[he_current].twin;
-        if (twin == UINT32_MAX) break;
-        he_current = hemesh->halfedges[twin].next;
-
-        if (he_current == he_start) break;
-    } while (he_current != UINT32_MAX);
-
-    /* Map variation to edge length (high curvature = short edges) */
-    float t = max_variation * 2.0f; /* Scale factor */
-    t = (t < 0.0f) ? 0.0f : ((t > 1.0f) ? 1.0f : t);
-
-    return min_length + (1.0f - t) * (max_length - min_length);
-}
-
 /* Default parameters */
 geomlib_remeshing_params geomlib_remeshing_params_default(
     geomlib_remeshing_mode mode,
@@ -428,170 +91,75 @@ geomlib_remeshing_params geomlib_remeshing_params_default(
     return params;
 }
 
-/* Main remeshing function */
+/* Helper: longest edge in the mesh */
+static float max_edge_length(const geomlib_trimesh *mesh) {
+    float mx = 0.0f;
+    size_t i;
+    int k;
+    for (i = 0; i < mesh->triangle_count; i++) {
+        for (k = 0; k < 3; k++) {
+            uint32_t a = mesh->indices[i * 3 + k];
+            uint32_t b = mesh->indices[i * 3 + (k + 1) % 3];
+            float l = edge_length(mesh, a, b);
+            if (l > mx) mx = l;
+        }
+    }
+    return mx;
+}
+
+/* Adapter: uniform-or-adaptive remesh via the split/coarsen primitives.
+ *
+ * Splits edges longer than 4/3 * target and collapses edges shorter than
+ * 4/5 * target, the standard incremental-remeshing band. For
+ * GEOMLIB_REMESH_ADAPTIVE the target is approximated by the midpoint of the
+ * requested [min, max] range; the primitives have no per-region sizing, so the
+ * result is uniform. Both primitives bound their work by a pass budget and
+ * preserve manifoldness and closedness, so this terminates and keeps topology.
+ *
+ * The primitives perform one operation per pass, so the pass budget is derived
+ * from the size of the mesh and the requested target: to reach a target edge
+ * length t from the current longest edge L0, the triangle count grows by about
+ * (L0/t)^2, i.e. roughly tri0 * ((L0/t)^2 - 1) splits are needed. The budget is
+ * that estimate (plus a floor and a hard cap), and refine_edges() stops early
+ * once no edge exceeds its threshold, so overshooting is harmless.
+ *
+ * The former feature_angle / project_to_surface parameters are ignored;
+ * geometry is only modified locally by split/collapse. */
 int geomlib_remesh(
     geomlib_trimesh *mesh,
     const geomlib_remeshing_params *params
 ) {
+    float target, l0, refine_target;
+    double ratio, need;
+    double budget;
+    int passes;
+
     if (!mesh || !params) return GEOMLIB_MESH_ERROR_INVALID;
     if (mesh->vertex_count == 0 || mesh->triangle_count == 0) return GEOMLIB_MESH_ERROR_INVALID;
 
-    /* Build half-edge structure */
-    geomlib_halfedge_mesh hemesh;
-    int result = geomlib_halfedge_build(&hemesh, mesh);
-    if (result != GEOMLIB_MESH_SUCCESS) return result;
-
-    /* Detect features */
-    bool *is_feature = NULL;
-    if (params->feature_angle > 0.0f) {
-        is_feature = detect_features(mesh, &hemesh, params->feature_angle);
+    if (params->mode == GEOMLIB_REMESH_ADAPTIVE) {
+        target = (params->min_edge_length + params->max_edge_length) * 0.5f;
+    } else {
+        target = params->target_edge_length;
     }
+    if (!(target > 0.0f)) return GEOMLIB_MESH_ERROR_INVALID;
 
-    /* Keep a copy of the original surface with a BVH so projection finds the
-     * closest *surface point*, not the closest original vertex. */
-    geomlib_trimesh original_mesh = {0};
-    geomlib_bvh original_bvh = {0};
-    bool have_original_bvh = false;
-    if (params->project_to_surface) {
-        if (geomlib_trimesh_init(&original_mesh, mesh->vertex_count,
-                                 mesh->triangle_count) != GEOMLIB_MESH_SUCCESS) {
-            geomlib_halfedge_free(&hemesh);
-            return GEOMLIB_MESH_ERROR_MEMORY;
-        }
-        memcpy(original_mesh.vertices, mesh->vertices,
-               mesh->vertex_count * sizeof(geomlib_vec3));
-        memcpy(original_mesh.indices, mesh->indices,
-               mesh->triangle_count * 3 * sizeof(uint32_t));
-        original_mesh.vertex_count = mesh->vertex_count;
-        original_mesh.triangle_count = mesh->triangle_count;
-        geomlib_bvh_build(&original_bvh, &original_mesh, GEOMLIB_BVH_QUALITY_MEDIUM);
-        have_original_bvh = true;
-    }
+    refine_target = target * (4.0f / 3.0f);
+    l0 = max_edge_length(mesh);
+    ratio = (l0 > refine_target) ? (double)l0 / (double)refine_target : 1.0;
+    need = (ratio * ratio - 1.0) * (double)mesh->triangle_count;
+    if (need < 0.0) need = 0.0;
 
-    /* Main remeshing loop */
-    for (int iter = 0; iter < params->iterations; iter++) {
-        /* 1. Edge Split */
-        for (size_t face = 0; face < mesh->triangle_count; face++) {
-            /* Check all three edges */
-            for (int e = 0; e < 3; e++) {
-                uint32_t v0 = mesh->indices[face * 3 + e];
-                uint32_t v1 = mesh->indices[face * 3 + ((e + 1) % 3)];
+    /* iterations acts as a work multiplier on top of the geometric estimate. */
+    budget = (need * (params->iterations > 0 ? params->iterations : 1))
+             + 1.5 * (double)mesh->triangle_count + 64.0;
+    if (budget > 4000000.0) budget = 4000000.0;   /* hard cap: keeps this bounded */
+    passes = (int)budget;
+    if (passes < 1) passes = 1;
 
-                /* Skip feature edges */
-                if (is_feature && is_feature[v0] && is_feature[v1]) continue;
-
-                /* Compute target length */
-                float target_len;
-                if (params->mode == GEOMLIB_REMESH_ADAPTIVE) {
-                    float len0 = compute_adaptive_edge_length(mesh, &hemesh, v0,
-                                                               params->min_edge_length,
-                                                               params->max_edge_length);
-                    float len1 = compute_adaptive_edge_length(mesh, &hemesh, v1,
-                                                               params->min_edge_length,
-                                                               params->max_edge_length);
-                    target_len = (len0 + len1) * 0.5f;
-                } else {
-                    target_len = params->target_edge_length;
-                }
-
-                float len = edge_length(mesh, v0, v1);
-                if (len > target_len * params->split_threshold) {
-                    split_edge(mesh, &hemesh, v0, v1);
-                }
-            }
-        }
-
-        /* 2. Edge Collapse */
-        /* Note: We need to mark edges for collapse first to avoid modifying during iteration */
-        bool collapsed_any = false;
-        for (size_t he_idx = 0; he_idx < hemesh.halfedge_count; he_idx++) {
-            uint32_t next = hemesh.halfedges[he_idx].next;
-            if (next == UINT32_MAX) continue;
-
-            uint32_t v0 = hemesh.halfedges[he_idx].vertex;
-            uint32_t v1 = hemesh.halfedges[next].vertex;
-
-            /* Skip feature edges and boundary edges */
-            if (is_feature && is_feature[v0] && is_feature[v1]) continue;
-
-            float target_len;
-            if (params->mode == GEOMLIB_REMESH_ADAPTIVE) {
-                float len0 = compute_adaptive_edge_length(mesh, &hemesh, v0,
-                                                           params->min_edge_length,
-                                                           params->max_edge_length);
-                float len1 = compute_adaptive_edge_length(mesh, &hemesh, v1,
-                                                           params->min_edge_length,
-                                                           params->max_edge_length);
-                target_len = (len0 + len1) * 0.5f;
-            } else {
-                target_len = params->target_edge_length;
-            }
-
-            float len = edge_length(mesh, v0, v1);
-            if (len < target_len * params->collapse_threshold) {
-                /* Compute new position (midpoint) */
-                geomlib_vec3 p0 = mesh->vertices[v0];
-                geomlib_vec3 p1 = mesh->vertices[v1];
-                geomlib_vec3 new_pos = geomlib_vec3_mul(geomlib_vec3_add(p0, p1), 0.5f);
-
-                /* Check validity */
-                if (is_collapse_valid(mesh, &hemesh, v0, v1, new_pos)) {
-                    /* Collapse by moving v0 to midpoint and removing v1 */
-                    mesh->vertices[v0] = new_pos;
-
-                    /* Update all references to v1 to point to v0 */
-                    for (size_t f = 0; f < mesh->triangle_count; f++) {
-                        for (int j = 0; j < 3; j++) {
-                            if (mesh->indices[f * 3 + j] == v1) {
-                                mesh->indices[f * 3 + j] = v0;
-                            }
-                        }
-                    }
-
-                    collapsed_any = true;
-                }
-            }
-        }
-
-        /* Remove degenerate triangles created by collapse */
-        if (collapsed_any) {
-            geomlib_remove_degenerate_triangles(mesh, 1e-10f);
-            geomlib_halfedge_build(&hemesh, mesh);
-        }
-
-        /* 3. Tangential Smoothing */
-        for (int smooth = 0; smooth < params->smoothing_iterations; smooth++) {
-            tangential_smoothing(mesh, &hemesh, is_feature, params->preserve_boundaries);
-        }
-
-        /* 4. Project to surface (if enabled) */
-        if (have_original_bvh) {
-            for (size_t v = 0; v < mesh->vertex_count; v++) {
-                if (is_feature && is_feature[v]) continue;
-                geomlib_vec3 closest;
-                float distance;
-                if (geomlib_bvh_closest_point(&original_bvh, mesh->vertices[v],
-                                              &closest, &distance, NULL)) {
-                    mesh->vertices[v] = closest;
-                }
-            }
-        }
-
-        /* Rebuild half-edge for next iteration */
-        if (iter < params->iterations - 1) {
-            geomlib_halfedge_build(&hemesh, mesh);
-        }
-    }
-
-    /* Cleanup */
-    geomlib_halfedge_free(&hemesh);
-    if (is_feature) free(is_feature);
-    if (have_original_bvh) {
-        geomlib_bvh_free(&original_bvh);
-        geomlib_trimesh_free(&original_mesh);
-    }
-
-    /* Recompute normals */
+    geomlib_refine_edges(mesh, refine_target, passes);
+    geomlib_coarsen_edges(mesh, target * (4.0f / 5.0f), passes,
+                          params->preserve_boundaries ? 1 : 0);
     geomlib_trimesh_compute_normals(mesh);
 
     return GEOMLIB_MESH_SUCCESS;

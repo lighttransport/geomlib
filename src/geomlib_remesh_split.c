@@ -46,7 +46,17 @@ static uint32_t append_vertex(geomlib_trimesh *m, geomlib_vec3 p)
         size_t nc=m->vertex_capacity ? m->vertex_capacity*2 : 64;
         geomlib_vec3 *nv=(geomlib_vec3*)realloc(m->vertices,nc*sizeof(geomlib_vec3));
         if (!nv) return UINT32_MAX;
-        m->vertices=nv; m->vertex_capacity=nc;
+        m->vertices=nv;
+        /* Keep the optional vertex normals array the same length as the vertex
+         * array. Growing only `vertices` leaves `normals` stale, and a later
+         * geomlib_trimesh_compute_normals() then writes past its end. */
+        if (m->normals) {
+            geomlib_vec3 *nn=(geomlib_vec3*)realloc(m->normals,nc*sizeof(geomlib_vec3));
+            if (!nn) return UINT32_MAX;
+            memset(nn+m->vertex_capacity,0,(nc-m->vertex_capacity)*sizeof(geomlib_vec3));
+            m->normals=nn;
+        }
+        m->vertex_capacity=nc;
     }
     m->vertices[m->vertex_count]=p;
     return (uint32_t)m->vertex_count++;

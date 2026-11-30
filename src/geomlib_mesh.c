@@ -539,7 +539,10 @@ int geomlib_trimesh_compute_normals(geomlib_trimesh *mesh) {
         return GEOMLIB_MESH_ERROR_INVALID;
     }
     
-    /* Allocate normals if needed */
+    /* Allocate normals if needed. The buffer must cover the whole vertex
+     * capacity, not just the current count: callers that grow the vertex array
+     * are expected to keep `normals` in sync, but recomputing from an
+     * undersized buffer would write past its end. */
     if (mesh->normals == NULL) {
         mesh->normals = (geomlib_vec3 *)calloc(mesh->vertex_capacity, sizeof(geomlib_vec3));
         if (mesh->normals == NULL) {
