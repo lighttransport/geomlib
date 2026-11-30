@@ -134,6 +134,17 @@ int main(void)
         /* Flip one triangle so the fan is inconsistent. */
         uint32_t t = m.indices[3]; m.indices[3] = m.indices[4]; m.indices[4] = t;
 
+        /* The analyzer must actually detect the inconsistency before repair.
+         * Without this negative check, an analyzer whose orientation test is
+         * broken (always reports "oriented") would still pass every
+         * post-repair assertion below. */
+        {
+            geomlib_mesh_issues broken;
+            geomlib_analyze_mesh_topology(&m, &broken);
+            check(!broken.is_oriented && broken.inconsistent_faces > 0,
+                  "analyzer detects the inconsistently wound fan");
+        }
+
         geomlib_orientation_params params = geomlib_orientation_params_default(
             GEOMLIB_ORIENT_PROPAGATION);
         int flipped = geomlib_fix_face_orientation(&m, &params, NULL);
