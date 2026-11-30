@@ -965,50 +965,75 @@ int geomlib_create_sphere(geomlib_trimesh *mesh, float radius, int segments, int
     if (mesh == NULL || segments < 3 || rings < 2) {
         return GEOMLIB_MESH_ERROR_INVALID;
     }
-    
-    size_t vertex_count = (size_t)((segments + 1) * (rings + 1));
-    size_t triangle_count = (size_t)(segments * rings * 2);
-    
+
+    /* Watertight UV-sphere: one pole vertex per end, and `segments` vertices per
+     * interior ring. The meridian wraps (column `s` connects to `(s+1)%segments`)
+     * and the poles are closed with triangle fans, so every edge is shared by
+     * exactly two triangles (no open seam, no degenerate pole quads). */
+    int ring_count = rings - 1; /* interior rings r = 1 .. rings-1 */
+    size_t vertex_count = (size_t)(2 + segments * ring_count);
+    size_t triangle_count = (size_t)(2 * segments * ring_count); /* fans + band */
+
     int result = geomlib_trimesh_init(mesh, vertex_count, triangle_count);
     if (result != GEOMLIB_MESH_SUCCESS) {
         return result;
     }
-    
-    /* Generate vertices */
-    for (int r = 0; r <= rings; r++) {
+
+    /* North pole (index 0) and south pole (index 1). */
+    {
+        geomlib_vec3 north = geomlib_vec3_create(0.0f, radius, 0.0f);
+        geomlib_vec3 south = geomlib_vec3_create(0.0f, -radius, 0.0f);
+        geomlib_vec3 n_north = geomlib_vec3_create(0.0f, 1.0f, 0.0f);
+        geomlib_vec3 n_south = geomlib_vec3_create(0.0f, -1.0f, 0.0f);
+        geomlib_trimesh_add_vertex(mesh, north, &n_north, NULL);
+        geomlib_trimesh_add_vertex(mesh, south, &n_south, NULL);
+    }
+
+    /* Interior rings, r = 1 .. rings-1 (r=0 and r=rings are the poles). */
+    for (int r = 1; r <= rings - 1; r++) {
         float phi = (float)M_PI * (float)r / (float)rings;
         float sin_phi = sinf(phi);
         float cos_phi = cosf(phi);
-        
-        for (int s = 0; s <= segments; s++) {
+        for (int s = 0; s < segments; s++) {
             float theta = 2.0f * (float)M_PI * (float)s / (float)segments;
-            float sin_theta = sinf(theta);
-            float cos_theta = cosf(theta);
-            
             geomlib_vec3 pos;
-            pos.x = radius * sin_phi * cos_theta;
+            pos.x = radius * sin_phi * cosf(theta);
             pos.y = radius * cos_phi;
-            pos.z = radius * sin_phi * sin_theta;
-            
+            pos.z = radius * sin_phi * sinf(theta);
             geomlib_vec3 normal = geomlib_vec3_normalize(pos);
-            
             geomlib_trimesh_add_vertex(mesh, pos, &normal, NULL);
         }
     }
-    
-    /* Generate triangles */
-    for (int r = 0; r < rings; r++) {
+
+    /* Index of ring r (1-based interior ring) column s. */
+    #define SPHERE_RING(r, s) ((uint32_t)(2 + ((r) - 1) * segments + ((s) % segments)))
+
+    const uint32_t north = 0, south = 1;
+
+    /* Top fan: ring 1 to the north pole. Outward winding (CCW from outside). */
+    for (int s = 0; s < segments; s++) {
+        geomlib_trimesh_add_triangle(mesh, north, SPHERE_RING(1, s + 1), SPHERE_RING(1, s));
+    }
+
+    /* Middle band between interior rings r and r+1. */
+    for (int r = 1; r <= rings - 2; r++) {
         for (int s = 0; s < segments; s++) {
-            uint32_t i0 = (uint32_t)(r * (segments + 1) + s);
-            uint32_t i1 = i0 + 1;
-            uint32_t i2 = i0 + (uint32_t)(segments + 1);
-            uint32_t i3 = i2 + 1;
-            
-            geomlib_trimesh_add_triangle(mesh, i0, i2, i1);
-            geomlib_trimesh_add_triangle(mesh, i1, i2, i3);
+            uint32_t a = SPHERE_RING(r, s);
+            uint32_t b = SPHERE_RING(r, s + 1);
+            uint32_t c = SPHERE_RING(r + 1, s);
+            uint32_t d = SPHERE_RING(r + 1, s + 1);
+            geomlib_trimesh_add_triangle(mesh, a, b, c);
+            geomlib_trimesh_add_triangle(mesh, b, d, c);
         }
     }
-    
+
+    /* Bottom fan: last interior ring to the south pole. */
+    for (int s = 0; s < segments; s++) {
+        geomlib_trimesh_add_triangle(mesh, south, SPHERE_RING(rings - 1, s), SPHERE_RING(rings - 1, s + 1));
+    }
+
+    #undef SPHERE_RING
+
     return GEOMLIB_MESH_SUCCESS;
 }
 

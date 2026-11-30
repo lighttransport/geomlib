@@ -4,6 +4,10 @@
 
 #include <cstdio>
 #include <cmath>
+#include <map>
+#include <utility>
+#include <vector>
+#include <algorithm>
 #include "geomlib/geomlib_mesh.h"
 
 static int test_count = 0;
@@ -216,8 +220,58 @@ static void test_create_sphere() {
     float area = geomlib_trimesh_surface_area(&mesh);
     float expected_area = 4.0f * 3.14159265f;
     test(float_eq(area, expected_area, 0.5f), "create_sphere_surface_area");
-    
+
+    /* Watertightness: a UV-sphere must be a closed manifold with no degenerate
+     * triangles. Previously it was cut open along one meridian and had collapsed
+     * pole quads. Every undirected edge must be shared by exactly two triangles,
+     * the Euler characteristic must be 2, and no triangle may be zero-area. */
+    {
+        std::map<std::pair<uint32_t,uint32_t>, int> edges;
+        int degenerate = 0;
+        for (size_t t = 0; t < mesh.triangle_count; ++t) {
+            uint32_t i0 = mesh.indices[t*3], i1 = mesh.indices[t*3+1], i2 = mesh.indices[t*3+2];
+            uint32_t tri[3] = {i0, i1, i2};
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = tri[k], b = tri[(k+1)%3];
+                edges[std::make_pair(std::min(a,b), std::max(a,b))]++;
+            }
+            geomlib_vec3 e1 = geomlib_vec3_sub(mesh.vertices[i1], mesh.vertices[i0]);
+            geomlib_vec3 e2 = geomlib_vec3_sub(mesh.vertices[i2], mesh.vertices[i0]);
+            geomlib_vec3 fn = geomlib_vec3_cross(e1, e2);
+            if (geomlib_vec3_dot(fn, fn) < 1e-12f) degenerate++;
+        }
+        int boundary = 0, nonmanifold = 0;
+        for (const auto &kv : edges) {
+            if (kv.second == 1) boundary++;
+            else if (kv.second > 2) nonmanifold++;
+        }
+        long euler = (long)mesh.vertex_count - (long)edges.size() + (long)mesh.triangle_count;
+        test(boundary == 0, "create_sphere_is_closed");
+        test(nonmanifold == 0, "create_sphere_is_manifold");
+        test(degenerate == 0, "create_sphere_has_no_degenerate_triangles");
+        test(euler == 2, "create_sphere_euler_characteristic");
+
+        /* Outward winding: face normal agrees with the outward radial direction. */
+        bool outward = true;
+        for (size_t t = 0; t < mesh.triangle_count; ++t) {
+            geomlib_vec3 a = mesh.vertices[mesh.indices[t*3]];
+            geomlib_vec3 b = mesh.vertices[mesh.indices[t*3+1]];
+            geomlib_vec3 c = mesh.vertices[mesh.indices[t*3+2]];
+            geomlib_vec3 fn = geomlib_vec3_cross(geomlib_vec3_sub(b,a), geomlib_vec3_sub(c,a));
+            geomlib_vec3 cen = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(a,b),c), 1.0f/3.0f);
+            if (geomlib_vec3_dot(fn, cen) <= 0.0f) outward = false;
+        }
+        test(outward, "create_sphere_outward_winding");
+    }
     geomlib_trimesh_free(&mesh);
+
+    /* Volume converges to 4/3 pi r^3 with resolution. */
+    geomlib_trimesh hi;
+    if (geomlib_create_sphere(&hi, 1.0f, 64, 32) == GEOMLIB_MESH_SUCCESS) {
+        float vol = geomlib_trimesh_volume(&hi);
+        test(float_eq(vol, 4.0f/3.0f*3.14159265f, 0.05f), "create_sphere_volume");
+        geomlib_trimesh_free(&hi);
+    }
 }
 
 static void test_create_cylinder() {

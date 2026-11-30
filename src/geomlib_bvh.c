@@ -93,24 +93,42 @@ bool geomlib_ray_triangle_intersect(
     return true;
 }
 
+/* One axis of the slab test. Computes the parametric interval [*tlo, *thi] over
+ * which the ray is inside the slab [lo, hi] along this axis, returning false if
+ * the ray is parallel to the slab and outside it. Handles a zero direction
+ * component explicitly so we never form 0*inf = NaN. */
+static bool slab_axis(float origin, float dir, float lo, float hi,
+                      float *tlo, float *thi) {
+    if (fabsf(dir) < 1e-20f) {
+        /* Ray parallel to this slab: inside it for all t iff the origin lies
+         * within [lo, hi]; otherwise it can never intersect. */
+        if (origin < lo || origin > hi) return false;
+        *tlo = -INFINITY;
+        *thi = INFINITY;
+        return true;
+    }
+    float inv = 1.0f / dir;
+    float ta = (lo - origin) * inv;
+    float tb = (hi - origin) * inv;
+    if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+    *tlo = ta;
+    *thi = tb;
+    return true;
+}
+
 bool geomlib_ray_aabb_intersect(
     const geomlib_ray *ray,
     const geomlib_aabb *aabb
 ) {
-    /* Optimized slab method */
-    float inv_dir_x = 1.0f / ray->direction.x;
-    float inv_dir_y = 1.0f / ray->direction.y;
-    float inv_dir_z = 1.0f / ray->direction.z;
+    float txlo, txhi, tylo, tyhi, tzlo, tzhi;
+    if (!slab_axis(ray->origin.x, ray->direction.x, aabb->min.x, aabb->max.x, &txlo, &txhi) ||
+        !slab_axis(ray->origin.y, ray->direction.y, aabb->min.y, aabb->max.y, &tylo, &tyhi) ||
+        !slab_axis(ray->origin.z, ray->direction.z, aabb->min.z, aabb->max.z, &tzlo, &tzhi)) {
+        return false;
+    }
 
-    float t1 = (aabb->min.x - ray->origin.x) * inv_dir_x;
-    float t2 = (aabb->max.x - ray->origin.x) * inv_dir_x;
-    float t3 = (aabb->min.y - ray->origin.y) * inv_dir_y;
-    float t4 = (aabb->max.y - ray->origin.y) * inv_dir_y;
-    float t5 = (aabb->min.z - ray->origin.z) * inv_dir_z;
-    float t6 = (aabb->max.z - ray->origin.z) * inv_dir_z;
-
-    float tmin = fmaxf(fmaxf(fminf(t1, t2), fminf(t3, t4)), fminf(t5, t6));
-    float tmax = fminf(fminf(fmaxf(t1, t2), fmaxf(t3, t4)), fmaxf(t5, t6));
+    float tmin = fmaxf(fmaxf(txlo, tylo), tzlo);
+    float tmax = fminf(fminf(txhi, tyhi), tzhi);
 
     /* Ray intersects AABB if tmax >= max(0, tmin) && tmin < ray.t_max */
     return tmax >= fmaxf(0.0f, tmin) && tmin < ray->t_max;

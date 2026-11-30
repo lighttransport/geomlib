@@ -103,6 +103,30 @@ void test_ray_aabb_intersection() {
     hit = geomlib_ray_aabb_intersect(&ray, &box);
     assert(!hit);
 
+    /* Ray starting inside the box must still hit (the slab test must not form
+     * 0*inf = NaN when the direction is axis-aligned and the origin shares a
+     * coordinate with the slab). */
+    origin = (geomlib_vec3){0.0f, 0.0f, 0.0f};
+    direction = (geomlib_vec3){1.0f, 0.0f, 0.0f};
+    ray = geomlib_ray_create(origin, direction);
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(hit);
+
+    /* Origin exactly on a slab boundary with a zero direction component on that
+     * axis (the classic 0*inf case). */
+    origin = (geomlib_vec3){-1.0f, -1.0f, 0.0f};
+    direction = (geomlib_vec3){1.0f, 0.0f, 0.0f};
+    ray = geomlib_ray_create(origin, direction);
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(hit);
+
+    /* Parallel ray outside the slab must not hit. */
+    origin = (geomlib_vec3){-2.0f, 2.0f, 0.0f};
+    direction = (geomlib_vec3){1.0f, 0.0f, 0.0f};
+    ray = geomlib_ray_create(origin, direction);
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(!hit);
+
     printf("  ✓ Ray-AABB intersection works\n");
 }
 
