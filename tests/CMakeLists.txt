@@ -793,3 +793,7 @@ add_test(NAME test_statistics COMMAND test_statistics)
 add_executable(test_quality test_quality.cpp)
 target_link_libraries(test_quality PRIVATE geomlib)
 add_test(NAME test_quality COMMAND test_quality)
+
+add_executable(test_decimation_smoothing test_decimation_smoothing.cpp)
+target_link_libraries(test_decimation_smoothing PRIVATE geomlib)
+add_test(NAME test_decimation_smoothing COMMAND test_decimation_smoothing)

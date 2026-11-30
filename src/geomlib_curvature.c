@@ -153,9 +153,12 @@ int geomlib_compute_mean_curvature(
             uint32_t neighbor_idx = hemesh.halfedges[next].vertex;
             geomlib_vec3 neighbor = mesh->vertices[neighbor_idx];
 
-            /* Find the two triangles sharing this edge */
+            /* The edge being weighted is v -> neighbor (the outgoing edge of
+             * vertex v). Its opposite angle in the other triangle belongs to
+             * the twin of *that* outgoing half-edge, not the twin of the
+             * incoming half-edge `he_idx` (which is the opposite edge). */
             uint32_t face = hemesh.halfedges[he_idx].face;
-            uint32_t twin = hemesh.halfedges[he_idx].twin;
+            uint32_t twin = hemesh.halfedges[next].twin;
 
             float cotan_sum = 0.0f;
 
@@ -199,10 +202,17 @@ int geomlib_compute_mean_curvature(
             laplacian = geomlib_vec3_add(laplacian, weighted);
         }
 
-        /* Mean curvature H = |Laplacian| / (2 * area) */
+        /* Mean curvature H = |Laplacian| / (4 * area).
+         *
+         * The cotan Laplacian is L = (1/(2A)) sum (cot a + cot b)(vj - vi), and
+         * for the embedding map L(x) = 2H * n. The accumulation above omits the
+         * leading 1/2, so `laplacian` = 2 * A * (2H n) = 4 A H n. Dividing by
+         * 4*A (not 2*A) recovers H. Using 2*A gave 2H: a unit sphere reported
+         * H ~= 2 instead of 1, and compute_principal_curvatures then
+         * misinterpreted it (it expects the additive mean, k1 = H + sqrt(H^2-K)). */
         float voronoi_area = geomlib_compute_voronoi_area(mesh, v);
         float laplacian_mag = geomlib_vec3_length(laplacian);
-        mean_curvatures[v] = laplacian_mag / (2.0f * voronoi_area);
+        mean_curvatures[v] = laplacian_mag / (4.0f * voronoi_area);
     }
 
     geomlib_halfedge_free(&hemesh);
