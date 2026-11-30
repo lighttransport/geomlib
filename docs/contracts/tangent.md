@@ -72,6 +72,12 @@ has no seam flags. Positions, normals, UVs, triangle count and the surface are
 preserved; only indices are renumbered. Returns the number of splits (>= 0, like
 `geomlib_split_nonmanifold_vertices`) or a negative error code.
 
+This helper targets SWTA, which keys seam state per source vertex index.
+MikkTSpace welds by the full position/normal/UV tuple, so the bit-identical
+duplicates are welded back together and it keeps reporting the seam — correctly,
+since it resolves seams internally and does not need the split. A test pins this
+(`split: mikktspace still flags the welded seam`).
+
 ## Acceptance
 
 `tests/test_tangent.cpp`: flat quad gives `T=(1,0,0)`, `w=+1`,

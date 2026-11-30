@@ -434,6 +434,23 @@ static void test_seam_split()
             check(!any_seam, "split: no seam flags remain after splitting");
         }
         geomlib_tangent_field_free(&f);
+
+        /* split_seams duplicates vertices with bit-identical position/normal/UV,
+         * which is exactly how SWTA needs them. MikkTSpace welds by that same
+         * attribute tuple, so it welds the copies back together and still sees
+         * the seam -- its per-corner SEAM flag persists, and that is correct
+         * (the welded geometric vertex really does sit on a UV seam). Pin that
+         * so nobody "fixes" it into an inconsistency. */
+        geomlib_tangent_field mk = geomlib_tangent_field_create(0, true);
+        int rcm = geomlib_mikktspace_compute(&split, nullptr, &mk);
+        check(rcm == GEOMLIB_MESH_SUCCESS, "split: mikktspace runs on split mesh");
+        if (rcm == GEOMLIB_MESH_SUCCESS && mk.flags != nullptr) {
+            /* The corner at triangle 0 corner 1 (old shared vertex) is still a
+             * seam for MikkTSpace, because welding reconstitutes the vertex. */
+            check((mk.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+                  "split: mikktspace still flags the welded seam");
+        }
+        geomlib_tangent_field_free(&mk);
     }
     geomlib_trimesh_free(&split);
     geomlib_trimesh_free(&mesh);

@@ -124,7 +124,14 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
  * a UV wrap) cannot have a well-defined tangent. SWTA reports these as
  * GEOMLIB_TANGENT_FLAG_SEAM; this helper resolves them by duplicating the
  * offending vertices once per UV orientation, so the output mesh is pre-split
- * and either tangent algorithm can run without ambiguity.
+ * and SWTA runs without ambiguity.
+ *
+ * The duplicates carry bit-identical position/normal/UV (that is what makes the
+ * mesh unambiguous for SWTA, which keys seam state per source index). Note that
+ * MikkTSpace welds by that same attribute tuple, so it welds the copies back
+ * together and continues to report the seam -- which is correct for it: it
+ * handles seams internally and does not need the split. Use this helper when
+ * driving SWTA; MikkTSpace does not require it.
  *
  * `mesh` is not modified. `out` must be uninitialized or freshly freed; it is
  * initialized here and the caller frees it with geomlib_trimesh_free(). The
