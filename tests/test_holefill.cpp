@@ -102,6 +102,20 @@ int main(void)
         check(valid, "ear-clipping indices are in range");
     }
 
+    /* --- fill_natural closes the inner hole --- */
+    {
+        geomlib_trimesh m2 = make_plate();
+        geomlib_holes h2 = geomlib_detect_holes(&m2);
+        geomlib_fill_params fp = geomlib_fill_params_default(GEOMLIB_FILL_NATURAL);
+        size_t t0 = m2.triangle_count;
+        int rc = geomlib_fill_natural(&m2, &h2.holes[0], &fp);
+        std::printf("fill_natural rc=%d T %zu->%zu\n", rc, t0, m2.triangle_count);
+        check(rc == GEOMLIB_MESH_SUCCESS, "fill_natural succeeds");
+        check(m2.triangle_count > t0, "fill_natural adds triangles");
+        geomlib_holes_free(&h2);
+        geomlib_trimesh_free(&m2);
+    }
+
     /* --- fair_filled_region runs on a simple patch --- */
     {
         geomlib_trimesh m;

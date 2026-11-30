@@ -29,11 +29,12 @@ static bool near(double a, double b, double e = 1e-6) { return std::fabs(a - b) 
 /* Curved open disc: lower half of a sphere (has one boundary loop). */
 static geomlib_trimesh make_disc(void)
 {
-    geomlib_trimesh s;
-    geomlib_trimesh_init(&s, 0, 0);
+    geomlib_trimesh s = {};
     geomlib_trimesh d;
     geomlib_trimesh_init(&d, 0, 0);
-    if (geomlib_create_sphere(&s, 1.0f, 16, 8) != GEOMLIB_MESH_SUCCESS) return d;
+    if (geomlib_create_sphere(&s, 1.0f, 16, 8) != GEOMLIB_MESH_SUCCESS) {
+        return d;
+    }
     for (size_t i = 0; i < s.vertex_count; ++i)
         geomlib_trimesh_add_vertex(&d, s.vertices[i], NULL, NULL);
     for (size_t t = 0; t < s.triangle_count; ++t) {

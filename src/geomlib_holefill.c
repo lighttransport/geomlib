@@ -48,6 +48,13 @@ void geomlib_holes_free(geomlib_holes *holes) {
     free(holes->holes);
 }
 
+void geomlib_hole_free(geomlib_hole *hole) {
+    if (!hole) return;
+    free(hole->boundary_vertices);
+    hole->boundary_vertices = NULL;
+    hole->vertex_count = 0;
+}
+
 geomlib_vec3 geomlib_hole_centroid(
     const geomlib_trimesh *mesh,
     const geomlib_hole *hole

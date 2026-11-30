@@ -108,6 +108,7 @@ int main(void)
             std::printf("classify_hole: vcount=%zu area=%.3f planar=%d\n",
                         h.vertex_count, h.area_estimate, (int)h.is_planar);
             check(h.vertex_count == 4, "classified loop has 4 vertices");
+            geomlib_hole_free(&h);
             check(near(h.area_estimate, 1.0, 0.05) || near(h.area_estimate, 4.0, 0.05),
                   "classified loop area is 1 or 4 (inner/outer square)");
         }

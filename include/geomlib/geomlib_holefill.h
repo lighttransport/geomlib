@@ -52,6 +52,10 @@ geomlib_hole geomlib_classify_hole(
     const geomlib_boundary_loop *loop
 );
 
+/* Free a hole returned by geomlib_classify_hole (releases its owned
+ * boundary_vertices array). */
+void geomlib_hole_free(geomlib_hole *hole);
+
 /* ============================================================================
  * Hole Filling Methods
  * ============================================================================ */
@@ -137,6 +141,13 @@ int geomlib_fill_minimal_surface(
 
 /* Project hole to plane and triangulate */
 int geomlib_fill_tangent_plane(
+    geomlib_trimesh *mesh,
+    const geomlib_hole *hole,
+    const geomlib_fill_params *params
+);
+
+/* Feature-preserving natural fill (default smoothing if none requested). */
+int geomlib_fill_natural(
     geomlib_trimesh *mesh,
     const geomlib_hole *hole,
     const geomlib_fill_params *params

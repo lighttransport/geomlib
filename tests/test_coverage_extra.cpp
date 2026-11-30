@@ -60,8 +60,7 @@ static geomlib_trimesh copy_mesh(const geomlib_trimesh &s)
 
 int main(void)
 {
-    geomlib_trimesh sphere;
-    geomlib_trimesh_init(&sphere, 0, 0);
+    geomlib_trimesh sphere = {};
     geomlib_create_sphere(&sphere, 1.0f, 16, 8);
 
     /* --- Half-edge build/stats on a closed sphere --- */
@@ -163,7 +162,7 @@ int main(void)
         check(spacing > 0.0f && density > 0.0f, "point-cloud stats are positive");
         geomlib_pointcloud_free(&pc);
 
-        float scales[2] = {0.1f, 0.1f};
+        float scales[6] = {0.1f,0.1f,0.1f, 0.1f,0.1f,0.1f};
         float rots[8] = {1,0,0,0, 1,0,0,0};
         geomlib_pointcloud pcs;
         std::memset(&pcs, 0, sizeof(pcs));
