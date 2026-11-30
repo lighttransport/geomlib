@@ -359,18 +359,24 @@ static int fix_orientation_propagation(
                 if (!visited[neighbor_face]) {
                     visited[neighbor_face] = true;
 
-                    // Check if neighbor has consistent orientation
-                    // If edge vertices are in opposite order, orientation is consistent
-                    uint32_t he_v0_idx = (he % 3 == 2) ? (he - 2) : (he + 1);
-                    uint32_t he_v1 = hemesh->halfedges[he].vertex;
-                    uint32_t he_v0 = hemesh->halfedges[he_v0_idx].vertex;
+                    /* A half-edge spans from halfedges[prev].vertex to
+                     * halfedges[he].vertex, where prev is the preceding
+                     * half-edge of the same face (3f+0/1/2 cycle). Two adjacent
+                     * faces are consistently oriented when they traverse their
+                     * shared edge in opposite directions (from_he == to_twin and
+                     * to_he == from_twin); if they traverse it the same way the
+                     * neighbour must be flipped. Deriving "from" from he[i+1]
+                     * (the *next* half-edge's target) made this always report
+                     * consistent, so nothing was ever flipped. */
+                    uint32_t he_prev = (he % 3 == 0) ? (he + 2) : (he - 1);
+                    uint32_t twin_prev = (twin % 3 == 0) ? (twin + 2) : (twin - 1);
 
-                    uint32_t twin_v0_idx = (twin % 3 == 2) ? (twin - 2) : (twin + 1);
+                    uint32_t he_v0 = hemesh->halfedges[he_prev].vertex;   /* from */
+                    uint32_t he_v1 = hemesh->halfedges[he].vertex;        /* to   */
+                    uint32_t twin_v0 = hemesh->halfedges[twin_prev].vertex;
                     uint32_t twin_v1 = hemesh->halfedges[twin].vertex;
-                    uint32_t twin_v0 = hemesh->halfedges[twin_v0_idx].vertex;
 
-                    // If vertices match (same order), faces have inconsistent orientation
-                    bool inconsistent = (he_v0 == twin_v0 && he_v1 == twin_v1);
+                    bool inconsistent = !(he_v0 == twin_v1 && he_v1 == twin_v0);
 
                     should_flip[neighbor_face] = should_flip[face] ^ inconsistent;
 
@@ -509,6 +515,8 @@ int geomlib_remove_duplicate_vertices(
         distance_threshold = 1e-6f;
     }
 
+    size_t original_vertex_count = mesh->vertex_count;
+
     // Simple O(n²) implementation for now
     // Production would use spatial hashing
     uint32_t *remap = (uint32_t*)malloc(mesh->vertex_count * sizeof(uint32_t));
@@ -551,10 +559,38 @@ int geomlib_remove_duplicate_vertices(
         mesh->indices[i] = remap[mesh->indices[i]];
     }
 
+    /* Compact the vertex array so the merged-away vertices are actually gone.
+     * Without this the array keeps them, vertex_count still counts them, and a
+     * later duplicate-vertex scan (e.g. in geomlib_repair_mesh) reports
+     * duplicates that were supposedly removed. Kept indices are increasing, so
+     * each kept vertex only ever moves to a lower slot and in-place compaction
+     * is safe. */
+    {
+        uint32_t *compact = (uint32_t*)malloc(mesh->vertex_count * sizeof(uint32_t));
+        if (compact) {
+            size_t w = 0;
+            for (size_t i = 0; i < mesh->vertex_count; i++) {
+                if (!keep[i]) { compact[i] = UINT32_MAX; continue; }
+                if (w != i) {
+                    mesh->vertices[w] = mesh->vertices[i];
+                    if (mesh->normals) mesh->normals[w] = mesh->normals[i];
+                    if (mesh->texcoords) mesh->texcoords[w] = mesh->texcoords[i];
+                }
+                compact[i] = (uint32_t)w;
+                w++;
+            }
+            for (size_t i = 0; i < mesh->triangle_count * 3; i++) {
+                mesh->indices[i] = compact[mesh->indices[i]];
+            }
+            mesh->vertex_count = w;
+            free(compact);
+        }
+    }
+
     free(remap);
     free(keep);
 
-    int merged = (int)(mesh->vertex_count - unique_count);
+    int merged = (int)(original_vertex_count - unique_count);
     return merged;
 }
 
