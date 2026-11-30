@@ -664,30 +664,42 @@ int geomlib_analyze_mesh_topology(
         }
     }
 
-    // Check orientation consistency
-    // Two adjacent faces should have opposite edge orientation
+    // Count duplicate vertices (coincident positions within a small epsilon).
+    issues->duplicate_vertices = 0;
+    {
+        const float dup_eps2 = 1e-12f;
+        for (size_t a = 0; a < mesh->vertex_count; ++a) {
+            for (size_t b = 0; b < a; ++b) {
+                geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[a], mesh->vertices[b]);
+                if (geomlib_vec3_dot(d, d) <= dup_eps2) { issues->duplicate_vertices++; break; }
+            }
+        }
+    }
+
+    // Check orientation consistency.
+    // Half-edge i spans from halfedges[prev].vertex to halfedges[i].vertex
+    // (prev = preceding half-edge of the same face, 3f+0/1/2 cycle). Consistently
+    // oriented adjacent faces traverse their shared edge in opposite directions,
+    // so from_i == to_twin and to_i == from_twin. (The previous code derived the
+    // "from" vertex from he[i+1], which is the *next* half-edge's target, not this
+    // one's source, so it reported every well-oriented mesh as inconsistent.)
     issues->is_oriented = true;
     for (size_t i = 0; i < hemesh.halfedge_count; i++) {
-        if (hemesh.halfedges[i].twin != INVALID_INDEX) {
-            uint32_t twin = hemesh.halfedges[i].twin;
+        uint32_t twin, prev_i, prev_twin, he_v0, he_v1, twin_v0, twin_v1;
 
-            // Get vertices for this half-edge
-            uint32_t he_v0_idx = (i % 3 == 2) ? (i - 2) : (i + 1);
-            uint32_t he_v1 = hemesh.halfedges[i].vertex;
-            uint32_t he_v0 = hemesh.halfedges[he_v0_idx].vertex;
+        if (hemesh.halfedges[i].twin == INVALID_INDEX) continue;
+        twin = hemesh.halfedges[i].twin;
+        prev_i = (i % 3 == 0) ? (uint32_t)(i + 2) : (uint32_t)(i - 1);
+        prev_twin = (twin % 3 == 0) ? (uint32_t)(twin + 2) : (uint32_t)(twin - 1);
 
-            // Get vertices for twin
-            uint32_t twin_v0_idx = (twin % 3 == 2) ? (twin - 2) : (twin + 1);
-            uint32_t twin_v1 = hemesh.halfedges[twin].vertex;
-            uint32_t twin_v0 = hemesh.halfedges[twin_v0_idx].vertex;
+        he_v0 = hemesh.halfedges[prev_i].vertex;
+        he_v1 = hemesh.halfedges[i].vertex;
+        twin_v0 = hemesh.halfedges[prev_twin].vertex;
+        twin_v1 = hemesh.halfedges[twin].vertex;
 
-            // Check if they're opposite
-            if (he_v0 == twin_v1 && he_v1 == twin_v0) {
-                // Consistent
-            } else {
-                issues->inconsistent_faces++;
-                issues->is_oriented = false;
-            }
+        if (!(he_v0 == twin_v1 && he_v1 == twin_v0)) {
+            issues->inconsistent_faces++;
+            issues->is_oriented = false;
         }
     }
 

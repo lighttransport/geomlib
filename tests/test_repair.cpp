@@ -4,6 +4,8 @@
  */
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_topology.h>
+#include <geomlib/geomlib_healing.h>
+#include <geomlib/geomlib_mesh.h>
 
 #include <cstdio>
 
@@ -68,6 +70,25 @@ int main(void)
         check(a.nonmanifold_count == 0, "no non-manifold elements remain");
         geomlib_manifold_analysis_free(&a);
         geomlib_trimesh_free(&mesh);
+    }
+
+    /* Healing analyzer: a correctly built closed sphere must be reported as
+     * watertight, manifold and consistently oriented. Regression for a bug where
+     * the orientation check read each half-edge's "from" vertex from the next
+     * half-edge, so every well-oriented mesh was flagged inconsistent. */
+    {
+        geomlib_trimesh sphere;
+        if (geomlib_create_sphere(&sphere, 1.0f, 16, 8) == GEOMLIB_MESH_SUCCESS) {
+            geomlib_mesh_issues issues;
+            check(geomlib_analyze_mesh_topology(&sphere, &issues) == GEOMLIB_MESH_SUCCESS,
+                  "healing analyze rc");
+            check(issues.is_watertight && issues.boundary_edges == 0,
+                  "closed sphere is watertight");
+            check(issues.is_oriented && issues.inconsistent_faces == 0,
+                  "closed sphere is consistently oriented");
+            check(issues.duplicate_vertices == 0, "closed sphere has no duplicates");
+            geomlib_trimesh_free(&sphere);
+        }
     }
 
     if (failures != 0) {
