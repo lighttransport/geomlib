@@ -56,6 +56,22 @@ int main(void)
         geomlib_quadric q2 = geomlib_quadric_add(q, q);
         check(near(geomlib_quadric_error(q2, geomlib_vec3{0, 0, 3}), 18.0, 1e-3),
               "QEF add doubles the error");
+        /* An oblique plane exercises the b (y) and d coefficients, which the
+         * z=0 plane above leaves zero: plane y=2 is (0,1,0,-2), and the error
+         * at y=5 is (5-2)^2 = 9. */
+        geomlib_quadric qy = geomlib_quadric_from_plane(0, 1, 0, -2);
+        check(near(geomlib_quadric_error(qy, geomlib_vec3{0, 5, 0}), 9.0, 1e-3),
+              "QEF for plane y=2 at y=5 is 9 (exercises b/d terms)");
+        check(near(geomlib_quadric_error(qy, geomlib_vec3{7, 2, 9}), 0.0, 1e-5),
+              "QEF is zero anywhere on the plane y=2");
+        /* Plane (a,b,c,d)=(1,1,0,-2), i.e. x + y - 2 = 0 (unnormalised). The
+         * error at (1,0,0) is (1+0-2)^2 = 1; a point with x != 0 exercises the
+         * linear ad*x term. */
+        geomlib_quadric qxy = geomlib_quadric_from_plane(1, 1, 0, -2);
+        check(near(geomlib_quadric_error(qxy, geomlib_vec3{1, 0, 0}), 1.0, 1e-4),
+              "QEF for x+y=2 at (1,0,0) is 1 (exercises ad term)");
+        check(near(geomlib_quadric_error(qxy, geomlib_vec3{0, 0, 0}), 4.0, 1e-4),
+              "QEF for x+y=2 at origin is 4");
     }
 
     /* --- QEM decimation: reduces count, keeps closed manifold closed --- */

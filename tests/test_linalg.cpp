@@ -66,7 +66,22 @@ static void test_vec3() {
     geomlib_vec3 j = geomlib_vec3_create(0.0f, 1.0f, 0.0f);
     geomlib_vec3 k = geomlib_vec3_cross(i, j);
     test(float_eq(k.x, 0.0f) && float_eq(k.y, 0.0f) && float_eq(k.z, 1.0f), "vec3_cross");
-    
+    /* A non-basis cross product exercises every component and both terms of
+     * each difference, unlike i x j. a=(1,2,3), b=(4,5,6):
+     * cross = (2*6-3*5, 3*4-1*6, 1*5-2*4) = (-3, 6, -3). */
+    geomlib_vec3 cr = geomlib_vec3_cross(a, b);
+    test(float_eq(cr.x, -3.0f) && float_eq(cr.y, 6.0f) && float_eq(cr.z, -3.0f),
+         "vec3_cross general");
+
+    /* vec3_length must include the z component: |(2,3,6)| = 7. */
+    test(float_eq(geomlib_vec3_length(geomlib_vec3_create(2.0f, 3.0f, 6.0f)), 7.0f),
+         "vec3_length includes z");
+    test(float_eq(geomlib_vec3_length_squared(geomlib_vec3_create(2.0f, 3.0f, 6.0f)), 49.0f),
+         "vec3_length_squared includes z");
+    geomlib_vec3 nrm = geomlib_vec3_normalize(geomlib_vec3_create(0.0f, 0.0f, 4.0f));
+    test(float_eq(nrm.z, 1.0f) && float_eq(nrm.x, 0.0f) && float_eq(nrm.y, 0.0f),
+         "vec3_normalize of z-axis");
+
     geomlib_vec3 lerp = geomlib_vec3_lerp(a, b, 0.5f);
     test(float_eq(lerp.x, 2.5f) && float_eq(lerp.y, 3.5f) && float_eq(lerp.z, 4.5f), "vec3_lerp");
 }

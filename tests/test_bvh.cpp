@@ -127,6 +127,28 @@ void test_ray_aabb_intersection() {
     hit = geomlib_ray_aabb_intersect(&ray, &box);
     assert(!hit);
 
+    /* Ray touching only a single corner: origin (2,0,0), direction
+     * (-1,-1,-1) meets the box exactly at the corner (1,-1,-1). The slab
+     * intervals give tmin == tmax, so this exercises the
+     * `tmax >= max(0, tmin)` (>=, not >) boundary. */
+    origin = (geomlib_vec3){2.0f, 0.0f, 0.0f};
+    direction = (geomlib_vec3){-1.0f, -1.0f, -1.0f};
+    ray = geomlib_ray_create(origin, direction);
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(hit);
+
+    /* Ray that reaches the near face only at t == t_max: the strict
+     * tmin < t_max test excludes touching exactly at the ray limit. */
+    origin = (geomlib_vec3){2.0f, 0.0f, 0.0f};
+    direction = (geomlib_vec3){-1.0f, 0.0f, 0.0f};
+    ray = geomlib_ray_create(origin, direction);
+    ray.t_max = 1.0f;   /* reaches x = 1 exactly */
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(!hit);
+    ray.t_max = 1.0001f; /* just past the face */
+    hit = geomlib_ray_aabb_intersect(&ray, &box);
+    assert(hit);
+
     printf("  ✓ Ray-AABB intersection works\n");
 }
 
