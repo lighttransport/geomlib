@@ -145,7 +145,10 @@ residual with `int_ring` (a mathlib-free `simp`+`omega` normalization).
 pattern and establishes, with `decide +native`, dense 20 001-, 100 001- and
 1 000 001-point error certificates `|fastAcos(x) - acos(x)| <= 1e-6`, exact
 `acos(1) = 0`, clamping, range `[0, pi]` and the reflection identity
-`f(x) + f(-x) ~ pi`. A *global* real-analytic bound is not expressible in the
-mathlib-free core (no `Real.acos`); the exact status, environment constraint and
-verified interval-certificate design are recorded in
+`f(x) + f(-x) ~ pi`. The *global* real-analytic statement -- that the same
+`sqrt(1-x)·P(x)` approximation is within `1e-6` of `Real.arccos` for every
+`x ∈ [0,1]` -- cannot be stated in the mathlib-free core (no `Real.acos`), but
+it is now **proved** in the Mathlib workspace by
+`formal/mathlib/GlobalAcosBound.lean` (`g_arccos_global_le`), which upgrades the
+dense certificate to a whole-interval theorem. See
 [`formal/GLOBAL_ACOS.md`](../../formal/GLOBAL_ACOS.md).
