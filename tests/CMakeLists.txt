@@ -801,3 +801,7 @@ add_test(NAME test_decimation_smoothing COMMAND test_decimation_smoothing)
 add_executable(test_feature test_feature.cpp)
 target_link_libraries(test_feature PRIVATE geomlib)
 add_test(NAME test_feature COMMAND test_feature)
+
+add_executable(test_linalg_completeness test_linalg_completeness.cpp)
+target_link_libraries(test_linalg_completeness PRIVATE geomlib)
+add_test(NAME test_linalg_completeness COMMAND test_linalg_completeness)
