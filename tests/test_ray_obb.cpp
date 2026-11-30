@@ -52,6 +52,22 @@ int main(void)
     hit = geomlib_ray_obb_intersect(
         geomlib_vec3_create(5, 0, 0), geomlib_vec3_create(1, 0, 0), &box, &h);
     check(!hit, "ray pointing away misses");
+
+    /* Diagonal ray that passes beside the box: it enters the x slab but leaves
+     * the y slab first, so tmin > tmax. This requires the slab separation test;
+     * without it the ray is wrongly reported as a hit. (Uses the axis-aligned
+     * box from the first case.) */
+    {
+        geomlib_obb ab;
+        ab.center = geomlib_vec3_create(0, 0, 0);
+        ab.axes[0] = geomlib_vec3_create(1, 0, 0);
+        ab.axes[1] = geomlib_vec3_create(0, 1, 0);
+        ab.axes[2] = geomlib_vec3_create(0, 0, 1);
+        ab.half_extents = geomlib_vec3_create(1, 1, 1);
+        hit = geomlib_ray_obb_intersect(
+            geomlib_vec3_create(-2, 0.5f, 0), geomlib_vec3_create(1, 1, 0), &ab, &h);
+        check(!hit, "diagonal ray passing beside the box misses (tmin > tmax)");
+    }
     if (failures != 0) {
         std::printf("%d ray-OBB test(s) failed\n", failures);
         return 1;

@@ -35,6 +35,24 @@ int main(void)
     check(hit && std::fabs(r.distance + 0.5f) < 1e-5f,
           "sphere reaching the box penetrates");
 
+    /* Sphere on the negative side exercises the lower clamp (-h): the closest
+     * point must project to the -x face, not run past it. */
+    hit = geomlib_sphere_obb_overlap(
+        geomlib_vec3_create(-3, 0, 0), 0.5f, &box, &r);
+    std::printf("sphere-obb negative side d=%.4f closest.x=%.2f\n",
+                r.distance, r.closest.x);
+    check(!hit && std::fabs(r.distance - 1.5f) < 1e-5f &&
+          std::fabs(r.closest.x + 1.0f) < 1e-5f,
+          "sphere on the negative side projects onto the -x face");
+
+    /* Exactly touching: sphere radius equals the gap to the +x face, so the
+     * signed distance is 0 and touching counts as overlap (<= 0). */
+    hit = geomlib_sphere_obb_overlap(
+        geomlib_vec3_create(2, 0, 0), 1.0f, &box, &r);
+    std::printf("sphere-obb touching d=%.6f\n", r.distance);
+    check(hit && std::fabs(r.distance) < 1e-5f,
+          "sphere exactly touching the box overlaps");
+
     float s = (float)(std::sqrt(2.0) / 2.0);
     box.axes[0] = geomlib_vec3_create(s, s, 0);
     box.axes[1] = geomlib_vec3_create(-s, s, 0);
