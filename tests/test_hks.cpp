@@ -42,7 +42,15 @@ int main(void)
         std::printf("hks mean t0=%.5f t1=%.5f range0=[%.5f,%.5f]\n",
                     mean[0],mean[1],minv[0],maxv[0]);
         check(finite && positive,"HKS values are finite and positive");
-        check(mean[1]<mean[0],"HKS decays with time");
+        /* geomlib_compute_hks returns each time slice normalised by its maximum
+         * (standard for HKS), so every slice has max 1. The raw heat-kernel
+         * diagonal decays with t, but after per-slice max normalisation the mean
+         * does not: instead the spatial spread collapses as t grows and the
+         * values flatten toward 1. Assert that invariant, not a decaying mean. */
+        double spread0=maxv[0]-minv[0], spread1=maxv[1]-minv[1];
+        check(spread1<spread0,"HKS spatial spread shrinks with time");
+        check(maxv[1]<=1.000001 && minv[1]>=0.0,
+              "normalized HKS lies in [0,1] at both times");
         check(maxv[0]<=1.000001 && minv[0]>=0.0,
               "normalized HKS lies in [0,1]");
     }

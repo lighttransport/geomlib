@@ -226,101 +226,140 @@ int geomlib_vsa_simplify(const geomlib_trimesh *input,
         *result = res;
     }
 
-    /* Build the coarse mesh from each region's boundary edges. */
+    /* Rebuild a coarse proxy mesh: for each region, fan its boundary edges to
+     * the region's proxy centroid, one triangle per boundary edge.
+     *
+     * An edge interior to a region appears twice (even) and is dropped; an edge
+     * on the region boundary appears once (odd) and is kept. Boundary vertices
+     * are shared across regions through a global input-index -> soup-index map,
+     * so an inter-region edge — a boundary edge of both its adjacent regions —
+     * becomes exactly two triangles meeting along that edge. (The previous
+     * implementation walked vertex-adjacency cycles and failed to mark the
+     * traversed edges as used, so each cycle was re-emitted once per edge,
+     * exploding the triangle count and producing edges shared by >2 triangles.) */
     memset(&s, 0, sizeof(s));
-    for (r = 0; r < region_count; ++r) {
-        uint32_t centroid_idx = 0;
-        ekey *edges = (ekey *)malloc(T*3*sizeof(ekey));
-        size_t ne = 0;
-        if (!edges) continue;
-        for (t = 0; t < T; ++t) {
-            if (assign[t] != r) continue;
-            for (k = 0; k < 3; ++k) {
-                uint32_t a = input->indices[t*3+k], b = input->indices[t*3+(k+1)%3];
-                edges[ne].a = a < b ? a : b;
-                edges[ne].b = a < b ? b : a;
-                ne++;
-            }
+    {
+        uint32_t *vmap = (uint32_t *)malloc(V * sizeof(uint32_t));
+        ekey *edges = (ekey *)malloc((T * 3) * sizeof(ekey));
+        if (!vmap || !edges) {
+            free(vmap); free(edges);
+            free(centers); free(assign); free(seeds); free(points); free(normals);
+            return GEOMLIB_MESH_ERROR_MEMORY;
         }
-        qsort(edges, ne, sizeof(ekey), cmp_ekey);
-        {
-            size_t n = 0, j;
+        for (i = 0; i < V; ++i) vmap[i] = UINT32_MAX;
+
+        for (r = 0; r < region_count; ++r) {
+            size_t ne = 0, nb, j;
+            uint32_t centroid_idx = 0;
+            for (t = 0; t < T; ++t) {
+                if (assign[t] != (uint32_t)r) continue;
+                for (k = 0; k < 3; ++k) {
+                    uint32_t a = input->indices[t*3+k], b = input->indices[t*3+(k+1)%3];
+                    edges[ne].a = a < b ? a : b;
+                    edges[ne].b = a < b ? b : a;
+                    ne++;
+                }
+            }
+            qsort(edges, ne, sizeof(ekey), cmp_ekey);
+            nb = 0;
             for (i = 0; i < ne;) {
                 j = i+1;
                 while (j < ne && cmp_ekey(&edges[i], &edges[j]) == 0) ++j;
-                if ((j-i) & 1u) edges[n++] = edges[i];
+                if ((j-i) & 1u) edges[nb++] = edges[i];
                 i = j;
             }
-            ne = n;
-        }
-        if (!ne) { free(edges); continue; }
+            if (!nb) continue; /* closed region with no boundary edges (e.g. region_count==1 on a closed mesh): no proxy faces */
 
-        add_vertex(&s, points[r], &centroid_idx);
-        /* Adjacency of boundary vertices. */
-        {
-            size_t *count = (size_t *)calloc(V, sizeof(size_t));
-            size_t *off = (size_t *)malloc((V+1)*sizeof(size_t));
-            uint32_t *adj = (uint32_t *)malloc(ne*2*sizeof(uint32_t));
-            size_t *cursor;
-            if (!count || !off || !adj) {
-                free(count); free(off); free(adj); free(edges); continue;
-            }
-            for (i = 0; i < ne; ++i) { count[edges[i].a]++; count[edges[i].b]++; }
-            off[0] = 0;
-            for (i = 0; i < V; ++i) off[i+1] = off[i] + count[i];
-            cursor = (size_t *)malloc(V*sizeof(size_t));
-            if (!cursor) { free(count); free(off); free(adj); free(edges); continue; }
-            memcpy(cursor, off, V*sizeof(size_t));
-            for (i = 0; i < ne; ++i) {
-                adj[cursor[edges[i].a]++] = edges[i].b;
-                adj[cursor[edges[i].b]++] = edges[i].a;
-            }
-            free(cursor);
-            /* Walk cycles; emit a fan from the proxy centroid. */
+            add_vertex(&s, points[r], &centroid_idx);
+            /* Fan each *simple boundary loop* of the region to its proxy
+             * centroid, rather than fanning every boundary edge blindly. At a
+             * pinch vertex (boundary degree > 2) blind fanning emits the shared
+             * radial edge more than twice, giving a non-manifold proxy. Walking
+             * vertex-adjacency cycles, marking each boundary edge as consumed,
+             * splits a pinched boundary into simple loops, so each radial edge
+             * is used exactly twice. */
             {
-                bool *used = (bool *)calloc(ne, sizeof(bool));
-                if (used) {
-                    for (i = 0; i < ne; ++i) {
-                        uint32_t start, cur, prev;
-                        size_t guard = 0;
-                        if (used[i]) continue;
-                        used[i] = true;
-                        start = edges[i].a;
-                        cur = edges[i].b;
-                        prev = edges[i].a;
-                        {
-                            uint32_t va = 0, vb = 0;
-                            add_vertex(&s, input->vertices[start], &va);
-                            add_vertex(&s, input->vertices[cur], &vb);
-                            add_tri(&s, centroid_idx, va, vb);
-                        }
-                        while (cur != start && guard++ < ne+2) {
-                            uint32_t next = UINT32_MAX;
-                            size_t j;
-                            for (j = off[cur]; j < off[cur+1]; ++j) {
-                                if (adj[j] != prev) { next = adj[j]; break; }
-                            }
-                            if (next == UINT32_MAX) break;
-                            {
-                                uint32_t vb = 0;
-                                add_vertex(&s, input->vertices[next], &vb);
-                                add_tri(&s, centroid_idx, cur, vb);
-                            }
-                            prev = cur;
-                            cur = next;
-                        }
-                    }
-                    free(used);
+                /* Vertex adjacency over the nb boundary edges. */
+                size_t *count = (size_t *)calloc(V, sizeof(size_t));
+                size_t *off = (size_t *)malloc((V+1) * sizeof(size_t));
+                size_t *cursor = (size_t *)malloc(V * sizeof(size_t));
+                uint32_t *adjv = (uint32_t *)malloc(nb * 2 * sizeof(uint32_t)); /* neighbour */
+                size_t *adje = (size_t *)malloc(nb * 2 * sizeof(size_t));       /* edge slot */
+                bool *used = (bool *)calloc(nb, sizeof(bool));
+                if (!count || !off || !cursor || !adjv || !adje || !used) {
+                    free(count); free(off); free(cursor); free(adjv); free(adje); free(used);
+                    continue;
                 }
+                for (i = 0; i < nb; ++i) { count[edges[i].a]++; count[edges[i].b]++; }
+                off[0] = 0;
+                for (i = 0; i < V; ++i) off[i+1] = off[i] + count[i];
+                for (i = 0; i < V; ++i) cursor[i] = off[i];
+                for (i = 0; i < nb; ++i) {
+                    adjv[cursor[edges[i].a]] = edges[i].b; adje[cursor[edges[i].a]] = i; cursor[edges[i].a]++;
+                    adjv[cursor[edges[i].b]] = edges[i].a; adje[cursor[edges[i].b]] = i; cursor[edges[i].b]++;
+                }
+                for (i = 0; i < nb; ++i) {
+                    uint32_t start, cur, prev;
+                    size_t slot = i, guard = 0;
+                    if (used[i]) continue;
+                    used[i] = true;
+                    start = edges[i].a;
+                    cur = edges[i].b;
+                    prev = start;
+                    /* First triangle of this loop. */
+                    {
+                        uint32_t va, vb;
+                        if (vmap[start] == UINT32_MAX) add_vertex(&s, input->vertices[start], &vmap[start]);
+                        if (vmap[cur] == UINT32_MAX) add_vertex(&s, input->vertices[cur], &vmap[cur]);
+                        va = vmap[start]; vb = vmap[cur];
+                        add_tri(&s, centroid_idx, va, vb);
+                    }
+                    while (cur != start && guard++ <= nb) {
+                        uint32_t next = UINT32_MAX;
+                        size_t j, nslot = slot;
+                        for (j = off[cur]; j < off[cur+1]; ++j) {
+                            if (adjv[j] != prev && !used[adje[j]]) { next = adjv[j]; nslot = adje[j]; break; }
+                        }
+                        if (next == UINT32_MAX) break;
+                        used[nslot] = true;
+                        {
+                            uint32_t vb;
+                            if (vmap[next] == UINT32_MAX) add_vertex(&s, input->vertices[next], &vmap[next]);
+                            vb = vmap[next];
+                            add_tri(&s, centroid_idx, vmap[cur], vb);
+                        }
+                        prev = cur;
+                        cur = next;
+                        slot = nslot;
+                    }
+                }
+                free(count); free(off); free(cursor); free(adjv); free(adje); free(used);
             }
-            free(count); free(off); free(adj);
         }
         free(edges);
+        free(vmap);
     }
 
+    /* The soup already carries deduplicated vertex indices (boundary vertices
+     * via vmap, one centroid per region), so build the mesh directly. Do NOT
+     * weld by position: distinct boundary vertices can lie within a float
+     * epsilon of each other, and positional welding would merge them and turn a
+     * clean inter-region edge into one shared by four triangles. */
     if (s.icount) {
-        float eps = 1e-5f;
-        rc = geomlib_soup_to_mesh(s.v, s.count, s.idx, s.icount, eps, output);
+        size_t f;
+        rc = geomlib_trimesh_init(output, s.count, s.icount / 3);
+        if (rc != GEOMLIB_MESH_SUCCESS) {
+            free(s.v); free(s.idx);
+            free(centers); free(assign); free(seeds); free(points); free(normals);
+            return rc;
+        }
+        for (f = 0; f < s.count; ++f)
+            geomlib_trimesh_add_vertex(output, s.v[f], NULL, NULL);
+        for (f = 0; f + 2 < s.icount; f += 3) {
+            uint32_t a = s.idx[f], b = s.idx[f+1], c = s.idx[f+2];
+            if (a == b || b == c || a == c) continue; /* degenerate fan sliver */
+            geomlib_trimesh_add_triangle(output, a, b, c);
+        }
     } else {
         geomlib_trimesh_init(output, 0, 0);
         rc = GEOMLIB_MESH_SUCCESS;

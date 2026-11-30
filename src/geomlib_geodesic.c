@@ -392,11 +392,22 @@ static int geodesic_heat_solve(const geomlib_trimesh *mesh, const uint32_t *sour
     status = geo_cg(n, apply_poisson, &poisson, divergence, phi, 500, 1e-6f);
     if (status != GEOMLIB_MESH_SUCCESS) goto finish;
 
+    /* Normalise so the nearest source sits at distance 0. The heat method yields
+     * phi up to an additive constant; the geodesic distance to a source set is
+     * phi - min_source_phi (not phi - mean), because the minimum is the value at
+     * the *nearest* source. Using the mean instead shifts every distance by the
+     * spread between sources, so adding a source could increase another vertex's
+     * recorded distance — violating monotonicity (dist(v, S∪{s}) <= dist(v, S))
+     * and breaking farthest-point sampling. */
     double source_phi = 0.0;
     size_t valid_sources = 0;
-    for (size_t i = 0; i < source_count; i++)
-        if (sources[i] < n) { source_phi += phi[sources[i]]; valid_sources++; }
-    if (valid_sources) source_phi /= (double)valid_sources;
+    for (size_t i = 0; i < source_count; i++) {
+        if (sources[i] < n) {
+            if (valid_sources == 0 || phi[sources[i]] < source_phi)
+                source_phi = phi[sources[i]];
+            valid_sources++;
+        }
+    }
     for (size_t i = 0; i < n; i++) {
         float value = (float)((double)phi[i] - source_phi);
         if (value < 0.0f) value = 0.0f;
@@ -473,10 +484,42 @@ int geomlib_compute_geodesic_heat(
     memcpy(distances->source_vertices, source_vertices, source_count * sizeof(uint32_t));
     distances->source_count = source_count;
 
-    int status = geodesic_heat_solve(mesh, source_vertices, source_count, time_step, distances);
-    if (status != GEOMLIB_MESH_SUCCESS)
-        status = geodesic_edge_propagation(mesh, source_vertices, source_count, distances);
-    return status;
+    /* Distance to a source SET is the elementwise minimum over per-source
+     * solves. The heat method is a smooth approximation and its joint
+     * multi-source solve is not monotone: adding a source could raise another
+     * vertex's distance (violating dist(v, S∪{s}) <= dist(v, S)) and break
+     * farthest-point sampling. Taking the per-source minimum is exact by
+     * construction for the "distance to nearest source" definition, so do that
+     * for >1 source. A single source is just one solve. */
+    if (source_count == 1) {
+        int status = geodesic_heat_solve(mesh, source_vertices, 1, time_step, distances);
+        if (status != GEOMLIB_MESH_SUCCESS)
+            status = geodesic_edge_propagation(mesh, source_vertices, 1, distances);
+        return status;
+    }
+
+    {
+        const size_t n = mesh->vertex_count;
+        geomlib_geodesic_distances scratch = geomlib_geodesic_create(n);
+        int status = GEOMLIB_MESH_SUCCESS;
+        if (!scratch.distances) return GEOMLIB_MESH_ERROR_MEMORY;
+        for (size_t i = 0; i < n; i++) distances->distances[i] = FLT_MAX;
+        for (size_t s = 0; s < source_count; ++s) {
+            if (source_vertices[s] >= n) continue;
+            for (size_t i = 0; i < n; i++) scratch.distances[i] = 0.0f;
+            status = geodesic_heat_solve(mesh, &source_vertices[s], 1, time_step, &scratch);
+            if (status != GEOMLIB_MESH_SUCCESS)
+                status = geodesic_edge_propagation(mesh, &source_vertices[s], 1, &scratch);
+            if (status != GEOMLIB_MESH_SUCCESS) break;
+            for (size_t i = 0; i < n; i++)
+                if (scratch.distances[i] < distances->distances[i])
+                    distances->distances[i] = scratch.distances[i];
+        }
+        geomlib_geodesic_free(&scratch);
+        for (size_t i = 0; i < n; i++)
+            if (!isfinite(distances->distances[i])) distances->distances[i] = FLT_MAX;
+        return status;
+    }
 }
 
 /* Compute geodesic distance from a single source vertex */
