@@ -1288,7 +1288,10 @@ int geomlib_sdf_extract_surface_features(
     defaults.sharp_angle_threshold = sharp_angle_deg;
     defaults.detect_ridges_valleys = false;
     defaults.detect_corners = false;
-    defaults.mark_boundaries = false;
+    /* The extractor snaps voxel points onto feature edges; boundary edges of
+     * the reference surface (e.g. an unwelded box, whose 12 physical edges are
+     * all boundary edges) must be included as snapping targets. */
+    defaults.mark_boundaries = true;
     geomlib_features features = geomlib_detect_features(reference, &defaults);
 
     geomlib_bvh ref_bvh;

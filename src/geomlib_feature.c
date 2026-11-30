@@ -151,13 +151,26 @@ geomlib_feature_edge* geomlib_detect_sharp_edges(
         uint32_t face0 = edges.edges[i].face0;
         uint32_t face1 = edges.edges[i].face1;
 
+        /* A boundary edge has no dihedral angle. Emit it as a BOUNDARY feature
+         * (never as SHARP), so callers that use this list for feature-aware
+         * placement (e.g. the SDF extractor) still see boundary edges. */
+        if (face1 == UINT32_MAX) {
+            feature_edges[feature_count].v0 = v0;
+            feature_edges[feature_count].v1 = v1;
+            feature_edges[feature_count].type = GEOMLIB_FEATURE_BOUNDARY;
+            feature_edges[feature_count].sharpness = 180.0f;
+            feature_edges[feature_count].face0 = face0;
+            feature_edges[feature_count].face1 = face1;
+            feature_count++;
+            continue;
+        }
+
         float dihedral = geomlib_compute_dihedral_angle(mesh, v0, v1, face0, face1);
 
         if (fabsf(dihedral) >= angle_threshold_deg) {
             feature_edges[feature_count].v0 = v0;
             feature_edges[feature_count].v1 = v1;
-            feature_edges[feature_count].type = (face1 == UINT32_MAX) ?
-                GEOMLIB_FEATURE_BOUNDARY : GEOMLIB_FEATURE_SHARP_EDGE;
+            feature_edges[feature_count].type = GEOMLIB_FEATURE_SHARP_EDGE;
             feature_edges[feature_count].sharpness = fabsf(dihedral);
             feature_edges[feature_count].face0 = face0;
             feature_edges[feature_count].face1 = face1;
@@ -587,27 +600,20 @@ geomlib_features geomlib_detect_features(
     geomlib_feature_edge *sharp_edges = geomlib_detect_sharp_edges(
         mesh, params->sharp_angle_threshold, &sharp_count);
 
-    /* Detect boundaries if requested */
-    size_t boundary_count = 0;
-    geomlib_feature_edge *boundary_edges = NULL;
-    if (params->mark_boundaries) {
-        boundary_edges = geomlib_mark_boundary_features(mesh, &boundary_count);
+    /* geomlib_detect_sharp_edges() returns sharp interior edges plus boundary
+     * edges typed BOUNDARY. When the caller did not ask to mark boundaries,
+     * drop the BOUNDARY entries. This avoids the previous double-counting: the
+     * old code merged in a second copy of every boundary edge from
+     * geomlib_mark_boundary_features(). */
+    size_t kept = 0;
+    for (size_t i = 0; i < sharp_count; ++i) {
+        if (!params->mark_boundaries &&
+            sharp_edges[i].type == GEOMLIB_FEATURE_BOUNDARY) continue;
+        sharp_edges[kept++] = sharp_edges[i];
     }
 
-    /* Combine all edges */
-    size_t total_edges = sharp_count + boundary_count;
-    features.edges = (geomlib_feature_edge*)malloc(
-        total_edges * sizeof(geomlib_feature_edge));
-    features.edge_count = total_edges;
-
-    memcpy(features.edges, sharp_edges, sharp_count * sizeof(geomlib_feature_edge));
-    if (boundary_count > 0) {
-        memcpy(features.edges + sharp_count, boundary_edges,
-               boundary_count * sizeof(geomlib_feature_edge));
-    }
-
-    free(sharp_edges);
-    free(boundary_edges);
+    features.edges = sharp_edges;
+    features.edge_count = kept;
 
     /* Detect corners if requested */
     if (params->detect_corners) {
@@ -791,7 +797,9 @@ geomlib_feature_stats geomlib_compute_feature_stats(
     geomlib_feature_stats stats;
     memset(&stats, 0, sizeof(geomlib_feature_stats));
 
-    stats.corner_count = features->vertex_count;
+    for (size_t i = 0; i < features->vertex_count; i++) {
+        if (features->vertices[i].type == GEOMLIB_FEATURE_CORNER) stats.corner_count++;
+    }
 
     float sum_sharpness = 0.0f;
     stats.max_sharpness = -FLT_MAX;
