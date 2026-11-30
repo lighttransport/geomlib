@@ -789,3 +789,7 @@ add_test(NAME test_holefill COMMAND test_holefill)
 add_executable(test_statistics test_statistics.cpp)
 target_link_libraries(test_statistics PRIVATE geomlib)
 add_test(NAME test_statistics COMMAND test_statistics)
+
+add_executable(test_quality test_quality.cpp)
+target_link_libraries(test_quality PRIVATE geomlib)
+add_test(NAME test_quality COMMAND test_quality)
