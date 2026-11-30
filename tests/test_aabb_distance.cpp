@@ -32,6 +32,13 @@ int main(void)
         a0, a1, geomlib_vec3_create(0.5f, 0.5f, 0.5f),
         geomlib_vec3_create(2, 2, 2), &r);
     check(ok && r.distance == 0.0f, "overlapping boxes have distance zero");
+    /* On the overlapping axes the closest points are the midpoint of the
+     * overlap interval (here [0,1] and [0.5,2] overlap on [0.5,1], midpoint
+     * 0.75) — a wrong midpoint formula changes this. */
+    check(std::fabs(r.point_a.x - 0.75f) < 1e-4f &&
+          std::fabs(r.point_a.y - 0.75f) < 1e-4f &&
+          std::fabs(r.point_a.z - 0.75f) < 1e-4f,
+          "overlapping closest point is the overlap-interval midpoint");
 
     ok = geomlib_aabb_distance(
         a0, a1, geomlib_vec3_create(2, 2, 0), geomlib_vec3_create(3, 3, 1), &r);
