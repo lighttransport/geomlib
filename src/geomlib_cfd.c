@@ -573,15 +573,34 @@ int geomlib_trace_streamline(
     }
 
     streamline->point_count = 0;
+    /* A zero-initialized streamline (points=NULL, capacity=0) is the natural
+     * way for a caller to allocate one. Without a starting capacity the growth
+     * `capacity *= 2` stays 0, realloc(NULL, 0) allocates nothing, and the
+     * first point write runs off the end. Seed a capacity and allocate the
+     * buffer up front. */
+    if (streamline->point_capacity == 0) {
+        streamline->point_capacity = 16;
+    }
+    if (streamline->points == NULL) {
+        streamline->points = (geomlib_vec3 *)malloc(
+            streamline->point_capacity * sizeof(geomlib_vec3));
+        if (!streamline->points) {
+            streamline->point_capacity = 0;
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+    }
     geomlib_vec3 current = seed;
     float total_length = 0.0f;
 
     for (int step = 0; step < params->max_steps; step++) {
         /* Add current point */
         if (streamline->point_count >= streamline->point_capacity) {
-            streamline->point_capacity *= 2;
-            streamline->points = realloc(streamline->points,
-                streamline->point_capacity * sizeof(geomlib_vec3));
+            size_t nc = streamline->point_capacity ? streamline->point_capacity * 2 : 16;
+            geomlib_vec3 *np = (geomlib_vec3 *)realloc(streamline->points,
+                                                       nc * sizeof(geomlib_vec3));
+            if (!np) break;
+            streamline->points = np;
+            streamline->point_capacity = nc;
         }
         streamline->points[streamline->point_count++] = current;
 
