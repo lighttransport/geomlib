@@ -38,6 +38,15 @@ int main(void)
     hit = geomlib_sphere_triangle_overlap(
         geomlib_vec3_create(5, 5, 5), 0.5f, v0, v1, v2, &r);
     check(!hit, "distant sphere misses the triangle");
+
+    /* Sphere that exactly touches the triangle plane: centre at z=2 above the
+     * interior, radius 2, so the closest distance equals the radius and the
+     * signed distance is exactly 0. Touching counts as intersection (<= 0). */
+    hit = geomlib_sphere_triangle_overlap(
+        geomlib_vec3_create(0.5f, 0.5f, 2.0f), 2.0f, v0, v1, v2, &r);
+    std::printf("sphere-tri touching: hit=%d d=%.6f\n", hit, r.distance);
+    check(hit && std::fabs(r.distance) < 1e-5f,
+          "sphere exactly touching the triangle intersects");
     if (failures != 0) {
         std::printf("%d sphere-triangle test(s) failed\n", failures);
         return 1;
