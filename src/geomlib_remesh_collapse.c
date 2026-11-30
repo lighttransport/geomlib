@@ -93,8 +93,6 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
     if (!edges) return 0;
 
     for (pass=0;pass<max_passes;++pass) {
-        uint32_t ca=UINT32_MAX,cb=UINT32_MAX;
-        float best=FLT_MAX;
         edge_rec *ne_edges=(edge_rec*)realloc(edges,
             3*mesh->triangle_count*sizeof(edge_rec));
         if (!ne_edges) break;
@@ -104,16 +102,10 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
             uint32_t v[3]={mesh->indices[i*3],mesh->indices[i*3+1],mesh->indices[i*3+2]};
             for (j=0;j<3;++j) {
                 uint32_t a=v[j],b=v[(j+1)%3];
-                float len=geomlib_vec3_length(geomlib_vec3_sub(
-                    mesh->vertices[a],mesh->vertices[b]));
                 edges[ne].a=a<b?a:b; edges[ne].b=a<b?b:a;
                 edges[ne].count=1; edges[ne].t0=i; edges[ne++].t1=(size_t)-1;
-                if (len>1e-6f && len<min_edge_length && len<best && a!=b) {
-                    best=len; ca=edges[ne-1].a; cb=edges[ne-1].b;
-                }
             }
         }
-        if (ca==UINT32_MAX || best<=0.0f) break;
         qsort(edges,ne,sizeof(edge_rec),cmp_edge);
         unique=0;
         for (i=0;i<ne;) {
@@ -126,20 +118,60 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
             i=j;
         }
         ne=unique;
-        for (i=0;i<ne;++i)
-            if (edges[i].a==ca && edges[i].b==cb) break;
-        if (i==ne || edges[i].count!=2) break;
-        if (preserve_boundary && edges[i].t1==(size_t)-1) break;
+
+        /* Choose the shortest *collapsible* edge. Only interior edges (two
+         * incident triangles) can be collapsed, and a boundary edge must never
+         * collapse when preserve_boundary is set. A candidate whose collapse
+         * would violate the link condition is skipped and the next-shortest is
+         * tried. The old code collapsed the single globally shortest edge and
+         * aborted the whole run if it could not be collapsed, so an open mesh
+         * (whose shortest edge is typically on the boundary) coarsened nothing
+         * at all. */
         {
-            size_t ta=edges[i].t0,tb=edges[i].t1;
-            uint32_t c=0,d=0,k;
-            for (k=0;k<3;++k) {
-                uint32_t x=mesh->indices[ta*3+k];
-                if (x!=ca && x!=cb) c=x;
-                x=mesh->indices[tb*3+k];
-                if (x!=ca && x!=cb) d=x;
+            size_t chosen=ne;
+            float best_len=FLT_MAX;
+            /* When preserving the boundary, a collapse may not touch any
+             * boundary vertex either: collapsing an interior edge that has a
+             * boundary endpoint still drags that vertex inward and fuses
+             * boundary edges. Compute the boundary vertex set once per pass. */
+            char *is_boundary=NULL;
+            size_t bi;
+            if (preserve_boundary) {
+                is_boundary=(char*)calloc(mesh->vertex_count,sizeof(char));
+                if (is_boundary) {
+                    for (bi=0;bi<ne;++bi)
+                        if (edges[bi].count==1) {
+                            is_boundary[edges[bi].a]=1;
+                            is_boundary[edges[bi].b]=1;
+                        }
+                }
             }
-            if (!link_ok(mesh,ca,cb,c,d)) break;
+            for (i=0;i<ne;++i) {
+                uint32_t c=0,d=0;
+                float len;
+                int k;
+                if (edges[i].count!=2) continue;
+                if (is_boundary &&
+                    (is_boundary[edges[i].a] || is_boundary[edges[i].b])) continue;
+                len=geomlib_vec3_length(geomlib_vec3_sub(
+                    mesh->vertices[edges[i].a],mesh->vertices[edges[i].b]));
+                if (!(len>1e-6f && len<min_edge_length && len<best_len)) continue;
+                for (k=0;k<3;++k) {
+                    uint32_t x=mesh->indices[edges[i].t0*3+k];
+                    if (x!=edges[i].a && x!=edges[i].b) c=x;
+                    x=mesh->indices[edges[i].t1*3+k];
+                    if (x!=edges[i].a && x!=edges[i].b) d=x;
+                }
+                if (c==d || !link_ok(mesh,edges[i].a,edges[i].b,c,d)) continue;
+                best_len=len; chosen=i;
+            }
+            free(is_boundary);
+            if (chosen==ne) break;
+            i=chosen;
+        }
+        {
+            uint32_t ca=edges[i].a, cb=edges[i].b;
+
             mesh->vertices[ca]=geomlib_vec3_mul(
                 geomlib_vec3_add(mesh->vertices[ca],mesh->vertices[cb]),0.5f);
             for (j=0;j<mesh->triangle_count*3;++j)
