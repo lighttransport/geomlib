@@ -205,8 +205,14 @@ static int solve_dirichlet(const geomlib_spmat *l, const bool *fixed,
         }
     }
 
-    params.max_iterations = (int)(20 * n + 100);
-    params.tolerance = 1e-11;
+    /* The Dirichlet system is a cotan Laplacian, which is SPD but can have a
+     * large condition number (it grows like the square of the mesh diameter in
+     * grid cells). Jacobi-preconditioned CG stalls at a relative residual near
+     * 1e-8 on realistic meshes, so demanding 1e-11 made CG report NO_CONVERGE
+     * and parameterization fail even though the result was already accurate to
+     * well below a pixel. Ask only for what CG can actually deliver. */
+    params.max_iterations = (int)(50 * n + 100);
+    params.tolerance = 1e-8;
     rc = geomlib_spmat_from_triplets(rows, cols, vals, count, n, n, &a);
     if (rc == GEOMLIB_SPARSE_SUCCESS) {
         rc = geomlib_solve_cg_sparse(&a, b, x, &params);

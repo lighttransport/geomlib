@@ -805,3 +805,11 @@ add_test(NAME test_feature COMMAND test_feature)
 add_executable(test_linalg_completeness test_linalg_completeness.cpp)
 target_link_libraries(test_linalg_completeness PRIVATE geomlib)
 add_test(NAME test_linalg_completeness COMMAND test_linalg_completeness)
+
+add_executable(test_topology test_topology.cpp)
+target_link_libraries(test_topology PRIVATE geomlib)
+add_test(NAME test_topology COMMAND test_topology)
+
+add_executable(test_solver_parameterization test_solver_parameterization.cpp)
+target_link_libraries(test_solver_parameterization PRIVATE geomlib)
+add_test(NAME test_solver_parameterization COMMAND test_solver_parameterization)
