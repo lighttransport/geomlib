@@ -813,3 +813,7 @@ add_test(NAME test_topology COMMAND test_topology)
 add_executable(test_solver_parameterization test_solver_parameterization.cpp)
 target_link_libraries(test_solver_parameterization PRIVATE geomlib)
 add_test(NAME test_solver_parameterization COMMAND test_solver_parameterization)
+
+add_executable(test_misc test_misc.cpp)
+target_link_libraries(test_misc PRIVATE geomlib)
+add_test(NAME test_misc COMMAND test_misc)
