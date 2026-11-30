@@ -107,8 +107,10 @@ int geomlib_tangent_compute_streaming(const geomlib_trimesh *mesh,
  * source vertex (vertex_count entries) with SEAM/DEGENERATE/ZERO_UV flags, for
  * callers that want an indexed per-vertex buffer; a seam vertex takes the frame
  * of its larger (corner-angle weighted) orientation group, so the collapse is
- * independent of face order. This algorithm does not emit
- * per-corner flags, so in the default mode `out->flags` is NULL on return.
+ * independent of face order. In the default per-corner mode `out->flags` is
+ * also filled, one byte per face corner, with the same flag bits SWTA reports
+ * (SEAM when the corner's welded vertex is touched by both UV orientations;
+ * DEGENERATE/ZERO_UV when the corner's face has zero UV or position area).
  */
 int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                                const geomlib_tangent_options *opts,

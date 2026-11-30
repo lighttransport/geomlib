@@ -48,8 +48,11 @@ with `SEAM`/`DEGENERATE`/`ZERO_UV` flags, for callers that want an indexed
 per-vertex buffer; a vertex whose corners fall in more than one
 (weld, orientation) group is flagged `SEAM` and takes the frame of its
 larger top-fan (accumulated corner-angle weight), which keeps the collapse
-independent of face order. `opts->compute_bitangent` also fills `B = w*cross(N,T)`. Per-corner mode
-emits no flags. C11, wasm32 safe.
+independent of face order. In the default per-corner mode `out->flags` is also
+filled (one byte per corner) with the same flag bits SWTA reports: `SEAM` when
+the corner's welded vertex is touched by both UV orientations, and
+`DEGENERATE`/`ZERO_UV` when the corner's face has zero UV or position area.
+`opts->compute_bitangent` also fills `B = w*cross(N,T)`. C11, wasm32 safe.
 
 ## Acceptance
 

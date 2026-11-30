@@ -91,14 +91,15 @@ endpoints, clamping and monotonicity. A refinement check regenerates
 
 **WASM comparison surface.** `web/binding.cc` adds
 `createMeshFromArrays(positions, normals, uvs, indices)` (bulk-copied indexed
-buffers) and `computeTangentFrames(mesh, algorithm)` returning per-corner
-`Float32Array(4·3T)` tangents plus, for SWTA, a `Uint8Array(3T)` flag array.
-SWTA output is produced in per-vertex mode (the only mode that fills `flags`)
-and expanded to corners through the index buffer; the expansion order matches
-`BufferGeometry.toNonIndexed()`, which is what lets `web/demo/tangent.html`
-diff all four algorithms corner-for-corner. `web/smoke.mjs` checks the corner
-counts, the flag array, flat-quad agreement between the two geomlib algorithms,
-rejection of UV-less meshes, and rejection of out-of-range indices.
+buffers; normals and UVs may each be omitted) and
+`computeTangentFrames(mesh, algorithm)` returning per-corner `Float32Array(4·3T)`
+tangents plus a `Uint8Array(3T)` flag array. Both geomlib algorithms emit true
+per-corner output with flags, so the corner order matches
+`BufferGeometry.toNonIndexed()`; that is what lets `web/demo/tangent.html` diff
+all four algorithms corner-for-corner. `web/smoke.mjs` checks the corner counts,
+the flag arrays, flat-quad agreement between the two geomlib algorithms,
+creation from a mesh with omitted normals, rejection of UV-less meshes, and
+rejection of out-of-range indices.
 
 ## Lean target
 

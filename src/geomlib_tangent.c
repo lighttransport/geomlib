@@ -778,7 +778,7 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
         goto cleanup;
     }
 
-    rc = tangent_ensure_field(out, T * 3, true, opts->compute_bitangent, false);
+    rc = tangent_ensure_field(out, T * 3, true, opts->compute_bitangent, true);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     for (tri = 0; tri < T; ++tri) {
         const uint32_t *idx = &mesh->indices[tri * 3];
@@ -789,6 +789,7 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
             uint32_t rep = weld[iv];
             geomlib_vec3 t3;
             float w;
+            uint8_t flags = 0;
             size_t c = tri * 3 + (size_t)k;
 
             if (fs > 0) {
@@ -809,6 +810,14 @@ int geomlib_mikktspace_compute(const geomlib_trimesh *mesh,
                 t3 = tangent_fallback(nv);
                 w = 1.0f;
             }
+            /* Per-corner diagnostics (same bits SWTA reports). A degenerate face
+             * (fs 0) has zero UV/position area; a corner whose welded vertex is
+             * touched by both UV orientations sits on a mirror seam. */
+            if (fs == 0)
+                flags |= GEOMLIB_TANGENT_FLAG_DEGENERATE | GEOMLIB_TANGENT_FLAG_ZERO_UV;
+            if (has_pos[rep] && has_neg[rep])
+                flags |= GEOMLIB_TANGENT_FLAG_SEAM;
+            out->flags[c] = flags;
             out->tangents[c] = geomlib_vec4_create(t3.x, t3.y, t3.z, w);
             if (out->bitangents) {
                 geomlib_vec3 nv = tangent_normalize_or(

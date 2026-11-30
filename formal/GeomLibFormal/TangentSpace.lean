@@ -428,4 +428,53 @@ theorem cross_anticommutative :
          = - cross3 (bvec b0 b1 b2) (bvec a0 a1 a2) 2) := by
   decide +native
 
+/-! ### Per-vertex collapse selection (MikkTSpace `per_vertex`)
+
+  When MikkTSpace collapses its per-corner result to one frame per source vertex,
+  a vertex touched by both UV orientations (a mirror seam) takes the frame of the
+  orientation group with the larger accumulated corner-angle weight, ties going
+  to the positive orientation. That selection rule, expressed over integer
+  weights here, is independent of the order in which faces were accumulated.
+  This models the *choice* only; the geometric frame of each group is out of
+  scope, as elsewhere in this file. -/
+
+/-- Pick the negative-orientation group iff its weight strictly exceeds the
+    positive one (ties select positive). -/
+def collapsePickNeg (wpos wneg : Int) : Bool := decide (wneg > wpos)
+
+/-- The pick depends only on the two weights. -/
+theorem collapsePickNeg_deterministic (a b c d : Int) (h1 : a = b) (h2 : c = d) :
+    collapsePickNeg a c = collapsePickNeg b d := by
+  rw [h1, h2]
+
+/-- Because each group's total is permutation-invariant (`groupSum_perm`), the
+    chosen orientation does not depend on face order. `xs`/`ys` are the same
+    faces listed in two orders, each entry keyed by orientation sign (`1` / `-1`)
+    with the corner-angle weight as the value. -/
+theorem collapsePickNeg_perm {xs ys : List (Int × Int)} (h : xs.Perm ys) :
+    collapsePickNeg (groupSum 1 xs) (groupSum (-1) xs)
+      = collapsePickNeg (groupSum 1 ys) (groupSum (-1) ys) := by
+  rw [groupSum_perm h 1, groupSum_perm h (-1)]
+
+/-- Degenerate faces (`fs = 0`) carry no orientation, so a conforming entry (key
+    neither `1` nor `-1`) contributes to neither group total; appending such an
+    entry leaves both group sums, and hence the pick, unchanged. -/
+theorem collapsePickNeg_degenerate_invariant (extra : List (Int × Int)) (k w : Int)
+    (hk1 : k ≠ 1) (hk2 : k ≠ -1) :
+    collapsePickNeg (groupSum 1 (extra ++ [(k, w)]))
+        (groupSum (-1) (extra ++ [(k, w)]))
+      = collapsePickNeg (groupSum 1 extra) (groupSum (-1) extra) := by
+  have hs : ∀ s : Int, s = 1 ∨ s = -1 →
+      groupSum s (extra ++ [(k, w)]) = groupSum s extra := by
+    intro s hs'
+    unfold groupSum
+    rw [List.filter_append]
+    have : ([(k, w)].filter (fun p => p.1 == s)) = [] := by
+      simp only [List.filter_cons, List.filter_nil]
+      rcases hs' with rfl | rfl
+      · simp [hk1]
+      · simp [hk2]
+    rw [this, List.append_nil]
+  rw [hs 1 (Or.inl rfl), hs (-1) (Or.inr rfl)]
+
 end GeomLibFormal.TangentSpace

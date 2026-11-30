@@ -117,8 +117,8 @@ const tangentSwta = m.computeTangentFrames(tangentQuad, 0);
 const tangentMikk = m.computeTangentFrames(tangentQuad, 1);
 check(tangentSwta.success && tangentSwta.count === 6 && tangentSwta.flags.length === 6,
       'SWTA returns per-corner tangents with flags');
-check(tangentMikk.success && tangentMikk.count === 6 && tangentMikk.flags === null,
-      'MikkTSpace returns per-corner tangents without flags');
+check(tangentMikk.success && tangentMikk.count === 6 && tangentMikk.flags.length === 6,
+      'MikkTSpace returns per-corner tangents with flags');
 let tangentAgree = tangentSwta.success && tangentMikk.success;
 for (let c = 0; tangentAgree && c < 6; c++) {
   for (let k = 0; k < 4; k++) {
@@ -132,10 +132,19 @@ const tangentNoUv = m.createMeshFromArrays(
     tangentQuadPos, tangentQuadNrm, [], tangentQuadIdx);
 check(tangentNoUv !== null && m.computeTangentFrames(tangentNoUv, 0).success === false,
       'tangent frames reject a mesh without UVs');
+// Normals may be omitted entirely: the tangent path computes them. (Regression:
+// createMeshFromArrays used to read past the end of the empty normals array.)
+const tangentNoNrm = m.createMeshFromArrays(
+    tangentQuadPos, [], tangentQuadUv, tangentQuadIdx);
+check(tangentNoNrm !== null,
+      'createMeshFromArrays accepts an empty normals array');
+check(tangentNoNrm !== null && m.computeTangentFrames(tangentNoNrm, 0).success === true,
+      'tangent frames compute missing normals');
 check(m.createMeshFromArrays(tangentQuadPos, tangentQuadNrm, tangentQuadUv, [0, 1, 99]) === null,
       'createMeshFromArrays rejects out-of-range indices');
 tangentQuad.delete();
 tangentNoUv.delete();
+if (tangentNoNrm) tangentNoNrm.delete();
 
 // Seam splitting: a quad whose right half is UV-mirrored has a seam at the
 // shared vertices, and splitting must remove every seam flag.

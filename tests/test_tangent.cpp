@@ -367,6 +367,17 @@ static void test_mirror_seam()
               near(m.tangents[2].w, 1.0f), "seam: first triangle handedness +1");
         check(near(m.tangents[3].w, -1.0f) && near(m.tangents[4].w, -1.0f) &&
               near(m.tangents[5].w, -1.0f), "seam: mirrored triangle handedness -1");
+        /* Per-corner mode now reports flags; the corners of the shared vertex 1
+         * (corner 1 of triangle 0, corner 0 of triangle 1) carry SEAM. */
+        check(m.flags != nullptr, "seam: mikktspace per-corner flags present");
+        if (m.flags != nullptr) {
+            check((m.flags[1] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+                  "seam: mikktspace corner (t0,k1) flagged SEAM");
+            check((m.flags[3] & GEOMLIB_TANGENT_FLAG_SEAM) != 0,
+                  "seam: mikktspace corner (t1,k0) flagged SEAM");
+            check((m.flags[0] & GEOMLIB_TANGENT_FLAG_SEAM) == 0,
+                  "seam: mikktspace non-seam corner not flagged");
+        }
     }
     geomlib_tangent_field_free(&m);
     geomlib_trimesh_free(&mesh);
@@ -467,10 +478,11 @@ static void test_field_reuse_bitangent()
     check(f.count == b.vertex_count, "reuse: count follows the new mesh");
     check(f.flags != nullptr, "reuse: SWTA reports per-vertex flags");
 
-    /* Reuse the same field for MikkTSpace, which emits no flags. Any flags from
-     * the SWTA run above must be cleared, not left dangling on the field. */
+    /* Reuse the same field for MikkTSpace. It now reports per-corner flags too,
+     * so the field must be resized to a fresh per-corner flag array (not left
+     * holding the previous SWTA per-vertex array). */
     if (geomlib_mikktspace_compute(&b, nullptr, &f) == GEOMLIB_MESH_SUCCESS) {
-        check(f.flags == nullptr, "reuse: MikkTSpace clears stale flags");
+        check(f.flags != nullptr, "reuse: MikkTSpace reports per-corner flags");
         check(f.count == b.triangle_count * 3 && f.per_corner,
               "reuse: field resized to per-corner");
     } else {

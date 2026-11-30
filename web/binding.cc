@@ -1942,6 +1942,13 @@ Mesh *createMeshFromArrays(val positions, val normals, val uvs, val indices) {
     bool has_normals = nrm.size() == pos.size();
     bool has_uvs = tex.size() == vertex_count * 2;
 
+    /* Reject partially-populated attribute buffers rather than silently
+     * ignoring them: each optional attribute must be either absent (empty) or
+     * exactly the right length. This also keeps the indexed reads below in
+     * bounds. */
+    if (!nrm.empty() && !has_normals) return nullptr;
+    if (!tex.empty() && !has_uvs) return nullptr;
+
     for (size_t i = 0; i < idx.size(); ++i) {
         if (static_cast<size_t>(idx[i]) >= vertex_count) return nullptr;
     }
@@ -1954,8 +1961,12 @@ Mesh *createMeshFromArrays(val positions, val normals, val uvs, val indices) {
     }
     for (size_t i = 0; i < vertex_count; ++i) {
         geomlib_vec3 p = geomlib_vec3_create(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
-        geomlib_vec3 n = geomlib_vec3_create(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]);
-        geomlib_vec2 t = geomlib_vec2_create(tex[i * 2], tex[i * 2 + 1]);
+        geomlib_vec3 n = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+        geomlib_vec2 t = geomlib_vec2_create(0.0f, 0.0f);
+        /* Only read the optional arrays when they are present; reading them
+         * unconditionally would index past the end of an empty vector. */
+        if (has_normals) n = geomlib_vec3_create(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]);
+        if (has_uvs)     t = geomlib_vec2_create(tex[i * 2], tex[i * 2 + 1]);
         if (geomlib_trimesh_add_vertex(&m->mesh, p, has_normals ? &n : nullptr,
                                        has_uvs ? &t : nullptr) != GEOMLIB_MESH_SUCCESS) {
             delete m;
@@ -2003,11 +2014,17 @@ val computeTangentFrames(const Mesh &mesh, int algorithm) {
         geomlib_tangent_field field = geomlib_tangent_field_create(count, true);
         rc = geomlib_mikktspace_compute(&mesh_c, &opts, &field);
         if (rc == GEOMLIB_MESH_SUCCESS) {
+            flags.assign(count, 0);
             for (size_t i = 0; i < count; ++i) {
                 out[i * 4 + 0] = field.tangents[i].x;
                 out[i * 4 + 1] = field.tangents[i].y;
                 out[i * 4 + 2] = field.tangents[i].z;
                 out[i * 4 + 3] = field.tangents[i].w;
+                uint8_t f = field.flags ? field.flags[i] : 0;
+                flags[i] = f;
+                if (f & GEOMLIB_TANGENT_FLAG_DEGENERATE) degenerate++;
+                if (f & GEOMLIB_TANGENT_FLAG_SEAM) seam++;
+                if (f & GEOMLIB_TANGENT_FLAG_ZERO_UV) zero_uv++;
             }
         }
         geomlib_tangent_field_free(&field);
