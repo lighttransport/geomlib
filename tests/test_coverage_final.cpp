@@ -141,6 +141,8 @@ int main(void)
                     if (p.texcoords[i].x != 0.0f || p.texcoords[i].y != 0.0f) nonzero++;
             std::printf("atlas texcoords nonzero=%zu/%zu\n", nonzero, p.vertex_count);
             check(nonzero > 0, "atlas pipeline writes non-zero UVs to the mesh");
+            check(atlas.uv_count == p.vertex_count && atlas.uvs != NULL,
+                  "atlas_apply_to_mesh publishes the whole-mesh UV array");
 
             geomlib_atlas atlas2 = geomlib_atlas_create(16);
             check(geomlib_generate_atlas(&p, &ap, &atlas2) == GEOMLIB_MESH_SUCCESS,

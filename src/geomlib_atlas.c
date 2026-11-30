@@ -692,18 +692,22 @@ int geomlib_atlas_pack_charts(
 /* Apply atlas UVs to mesh */
 int geomlib_atlas_apply_to_mesh(
     geomlib_trimesh *mesh,
-    const geomlib_atlas *atlas
+    geomlib_atlas *atlas
 ) {
     if (!mesh || !atlas) return GEOMLIB_MESH_ERROR_INVALID;
 
     /* Allocate UV array */
     if (!mesh->texcoords) {
-        mesh->texcoords = malloc(mesh->vertex_count * sizeof(geomlib_vec2));
+        mesh->texcoords = calloc(mesh->vertex_count, sizeof(geomlib_vec2));
+        if (!mesh->texcoords) return GEOMLIB_MESH_ERROR_MEMORY;
     }
 
     /* Apply each chart's UVs */
     for (size_t c = 0; c < atlas->chart_count; c++) {
         const geomlib_atlas_chart *chart = &atlas->charts[c];
+        /* A chart whose parameterization failed has no UVs; reading them would
+         * touch uninitialized/NULL memory. */
+        if (!chart->uvs) continue;
 
         for (size_t i = 0; i < chart->vertex_count; i++) {
             uint32_t mesh_v = chart->vertex_map[i];
@@ -716,6 +720,19 @@ int geomlib_atlas_apply_to_mesh(
             mesh->texcoords[mesh_v] = uv;
         }
     }
+
+    /* Publish the whole-mesh UV array on the atlas, as the struct documents
+     * ("Final UVs for entire mesh"). This field was previously never written,
+     * so callers reading atlas->uvs always got NULL. */
+    if (atlas->uvs) {
+        free(atlas->uvs);
+        atlas->uvs = NULL;
+        atlas->uv_count = 0;
+    }
+    atlas->uvs = malloc(mesh->vertex_count * sizeof(geomlib_vec2));
+    if (!atlas->uvs) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t v = 0; v < mesh->vertex_count; ++v) atlas->uvs[v] = mesh->texcoords[v];
+    atlas->uv_count = mesh->vertex_count;
 
     return GEOMLIB_MESH_SUCCESS;
 }

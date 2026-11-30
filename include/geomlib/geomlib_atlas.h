@@ -71,7 +71,7 @@ typedef struct geomlib_atlas {
     geomlib_atlas_chart *charts;
     size_t chart_count;
 
-    /* Final UVs for entire mesh (stored in mesh->uvs) */
+    /* Final UVs for the whole mesh, filled by geomlib_atlas_apply_to_mesh. */
     geomlib_vec2 *uvs;
     size_t uv_count;
 
@@ -117,10 +117,11 @@ int geomlib_atlas_pack_charts(
     const geomlib_atlas_params *params
 );
 
-/* Apply atlas UVs to mesh */
+/* Apply atlas UVs to mesh and publish the whole-mesh UV array on `atlas`
+ * (atlas->uvs / atlas->uv_count). */
 int geomlib_atlas_apply_to_mesh(
     geomlib_trimesh *mesh,
-    const geomlib_atlas *atlas
+    geomlib_atlas *atlas
 );
 
 /* Compute atlas statistics */
