@@ -34,6 +34,15 @@ int main(void)
     check(!geomlib_point_in_ellipse(
               geomlib_vec2_create(1.5f * s, -1.5f * s), o, 2, 1, a),
           "point on the rotated minor axis is outside");
+
+    /* Exact implicit value of a rotated ellipse: the rotation x = c*dx + s*dy
+     * must be a proper rotation. At 45 degrees the point (2,0) on a (a=2,b=1)
+     * ellipse has implicit value 2.5; a broken rotation (c/dx) gives 2.03125. */
+    {
+        double vi = geomlib_ellipse_implicit(geomlib_vec2_create(2, 0), o, 2, 1, a);
+        std::printf("rotated implicit at (2,0)=%.6f expect 2.5\n", vi);
+        check(std::fabs(vi - 2.5) < 1e-5, "rotated ellipse implicit value is exact");
+    }
     if (failures != 0) {
         std::printf("%d ellipse test(s) failed\n", failures);
         return 1;
