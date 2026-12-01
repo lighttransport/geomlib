@@ -57,6 +57,34 @@ int main(void)
         geomlib_trimesh_free(&out);
     }
     geomlib_trimesh_free(&tri);
+    /* Rigid rotation + translation exercises the a.x*b.w term of the
+     * quaternion product in the dual part; pure rotation (translation zero)
+     * and the blend above leave that term untested. 90 deg about z then
+     * translate by (5,7,9). */
+    {
+        geomlib_trimesh t2;
+        geomlib_trimesh_init(&t2, 3, 1);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(0,0,0), 0, 0);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(1,0,0), 0, 0);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(0,1,0), 0, 0);
+        geomlib_trimesh_add_triangle(&t2, 0, 1, 2);
+        geomlib_skin_weight w2[3];
+        for (auto &w : w2) { w.bone_indices[0] = 0; w.weights[0] = 1.0f; }
+        geomlib_mat4 m = geomlib_mat4_identity();
+        m.m[0] = 0; m.m[1] = 1; m.m[4] = -1; m.m[5] = 0;
+        m.m[12] = 5; m.m[13] = 7; m.m[14] = 9;
+        geomlib_trimesh o2 = {};
+        int r2 = geomlib_skin_mesh_dualquat(&t2, w2, &m, 1, &o2);
+        std::printf("DQ rot+trans v0=(%.4f,%.4f,%.4f)\n",
+                    o2.vertices[0].x, o2.vertices[0].y, o2.vertices[0].z);
+        check(r2 == GEOMLIB_MESH_SUCCESS &&
+              std::fabs(o2.vertices[0].x - 5.0f) < 1e-3f &&
+              std::fabs(o2.vertices[0].y - 7.0f) < 1e-3f &&
+              std::fabs(o2.vertices[0].z - 9.0f) < 1e-3f,
+              "DQ rotation+translation maps origin to (5,7,9)");
+        geomlib_trimesh_free(&o2);
+        geomlib_trimesh_free(&t2);
+    }
     if (failures != 0) {
         std::printf("%d dual-quaternion skinning test(s) failed\n", failures);
         return 1;

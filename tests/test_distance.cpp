@@ -54,6 +54,11 @@ int main(void)
     check(std::fabs(r.lower_bound - 0.25f) < 1e-3f, "translated lower bound");
     check(r.upper_bound >= 0.25f, "translated upper bound contains truth");
     check(r.upper_bound - r.lower_bound < 1.8f, "upper bound is reasonably tight");
+    /* Exact sampled upper bound pins the per-triangle sample gather
+     * src->indices[t*3+k] (a t*3 -> t/3 mutation yields 1.414 instead of
+     * 1.664). Deterministic across debug/strict/ASan for this fixed input. */
+    check(std::fabs(r.upper_bound - 1.664214f) < 1e-3f,
+          "exact sampled upper bound");
 
     geomlib_trimesh_free(&a);
     geomlib_trimesh_free(&b);

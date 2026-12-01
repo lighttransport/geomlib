@@ -98,6 +98,40 @@ int main() {
         geomlib_trimesh_free(&bent);
     }
 
+    /* NORMAL_CLUSTER and AUTO segmentation route through segment_by_normals,
+     * which the loop above (PLANARITY/DISTORTION only) never reaches. This
+     * exercises that path; with an undersized normal buffer (malloc of
+     * triangle_count rather than triangle_count*sizeof(vec3)) ASan reports a
+     * heap-buffer-overflow here. */
+    {
+        geomlib_trimesh bent;
+        geomlib_trimesh_init(&bent, 6, 4);
+        const geomlib_vec3 p[6] = {
+            {0,0,0},{1,0,0},{1,1,0},{0,1,0},{1,0,-1},{1,1,-1}
+        };
+        for (int i = 0; i < 6; ++i)
+            geomlib_trimesh_add_vertex(&bent, p[i], nullptr, nullptr);
+        geomlib_trimesh_add_triangle(&bent, 0, 1, 2);
+        geomlib_trimesh_add_triangle(&bent, 0, 2, 3);
+        geomlib_trimesh_add_triangle(&bent, 1, 4, 5);
+        geomlib_trimesh_add_triangle(&bent, 1, 5, 2);
+        const geomlib_atlas_segmentation segs[] = {
+            GEOMLIB_ATLAS_SEG_NORMAL_CLUSTER, GEOMLIB_ATLAS_SEG_AUTO
+        };
+        for (int s = 0; s < 2; ++s) {
+            geomlib_atlas_params params = geomlib_atlas_params_default();
+            params.segmentation = segs[s];
+            params.parameterization = GEOMLIB_PARAM_HARMONIC;
+            geomlib_atlas a = {};
+            a.charts = (geomlib_atlas_chart*)calloc(256, sizeof(geomlib_atlas_chart));
+            CHECK(geomlib_generate_atlas(&bent, &params, &a) == GEOMLIB_MESH_SUCCESS,
+                  "normal-cluster segmentation succeeds");
+            CHECK(a.chart_count >= 1, "normal-cluster yields at least one chart");
+            geomlib_atlas_free(&a);
+        }
+        geomlib_trimesh_free(&bent);
+    }
+
     std::printf("\n=== ALL TESTS PASSED ===\n");
     return 0;
 }

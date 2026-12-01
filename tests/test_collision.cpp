@@ -54,7 +54,24 @@ static void test_obb_computation() {
     geomlib_trimesh_free(&mesh);
 }
 
-// Test OBB for sphere
+// Sheared box: covariance diagonal terms are exercised (dx*dx, not dx/dx),
+// which an axis-aligned box (all dx on each axis equal) cannot distinguish.
+static void test_obb_sheared() {
+    geomlib_trimesh mesh;
+    geomlib_create_box(&mesh, 2.0f, 0.5f, 0.3f);
+    for (size_t i = 0; i < mesh.vertex_count; i++)
+        mesh.vertices[i].x += 1.5f * mesh.vertices[i].y;
+
+    geomlib_obb obb;
+    test(geomlib_compute_obb(&mesh, &obb) == GEOMLIB_MESH_SUCCESS,
+         "sheared obb_computation_succeeds");
+    float vol = geomlib_obb_volume(&obb);
+    std::printf("sheared OBB vol=%.5f he=(%.4f,%.4f,%.4f)\n", vol,
+                obb.half_extents.x, obb.half_extents.y, obb.half_extents.z);
+    test(std::fabs(vol - 0.50561f) < 1e-3f, "sheared obb_volume exact");
+    test(std::fabs(obb.half_extents.x - 1.3914f) < 1e-2f, "sheared obb_extent_x");
+    geomlib_trimesh_free(&mesh);
+}
 static void test_obb_sphere() {
     geomlib_trimesh mesh;
     geomlib_create_sphere(&mesh, 1.0f, 16, 8);
@@ -310,6 +327,7 @@ int main() {
     std::printf("=== Collision Detection and Mesh Reduction Tests ===\n\n");
 
     test_obb_computation();
+    test_obb_sheared();
     test_obb_sphere();
     test_convex_hull();
     test_convexity_check();
