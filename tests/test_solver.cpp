@@ -56,6 +56,22 @@ static void test_gauss_3x3() {
     
     test(result == GEOMLIB_SOLVER_SUCCESS, "gauss_3x3_success");
     test(float_eq(b[0], 1.0f) && float_eq(b[1], 2.0f) && float_eq(b[2], 3.0f), "gauss_3x3_solution");
+
+    // Requires a pivot swap at the first column (A[0][0] = 0), exercising the
+    // partial-pivoting search over rows.
+    //   [0 1 2] [x]   [3]
+    //   [1 0 1] [y] = [2]
+    //   [2 1 3] [z]   [7]   solution (2,3,0)
+    {
+        float P[] = {0.0f, 1.0f, 2.0f,
+                     1.0f, 0.0f, 1.0f,
+                     2.0f, 1.0f, 3.0f};
+        float c[] = {3.0f, 2.0f, 7.0f};
+        int r = geomlib_solve_gauss(3, P, c);
+        test(r == GEOMLIB_SOLVER_SUCCESS, "gauss_pivot_success");
+        test(float_eq(c[0], 2.0f) && float_eq(c[1], 3.0f) && float_eq(c[2], 0.0f),
+             "gauss_pivot_solution");
+    }
 }
 
 static void test_gauss_singular() {
