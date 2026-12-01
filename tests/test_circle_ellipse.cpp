@@ -33,6 +33,11 @@ int main(void)
     hit = geomlib_circle_ellipse_overlap(o, 0.1f, o, 2.0f, 1.0f, 0.0f, &r);
     check(hit && r.center_inside && r.distance > 0.0f,
           "centre containment overlaps despite a positive boundary gap");
+
+    /* Zero-radius circle at the centre is a point inside the ellipse: valid
+     * (r >= 0). A `radius >= 0` -> `>` guard wrongly reports no overlap. */
+    hit = geomlib_circle_ellipse_overlap(o, 0.0f, o, 2.0f, 1.0f, 0.0f, &r);
+    check(hit == 1 && r.center_inside, "zero-radius circle (point) inside ellipse overlaps");
     if (failures != 0) {
         std::printf("%d circle-ellipse test(s) failed\n", failures);
         return 1;

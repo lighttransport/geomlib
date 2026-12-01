@@ -40,6 +40,12 @@ int main(void)
     r = geomlib_plane_sphere_intersect(
         p, n, geomlib_vec3_create(0, 0, 3), 2.0f);
     check(r.kind == GEOMLIB_PLANE_SPHERE_NONE, "disjoint sphere");
+
+    /* Zero-radius sphere centred on the plane is a point on the plane: valid
+     * (r >= 0) and tangent. A `radius >= 0` -> `>` guard reports NONE. */
+    r = geomlib_plane_sphere_intersect(
+        p, n, geomlib_vec3_create(0, 0, 0), 0.0f);
+    check(r.kind == GEOMLIB_PLANE_SPHERE_TANGENT, "zero-radius sphere on the plane is tangent");
     if (failures != 0) {
         std::printf("%d plane-sphere test(s) failed\n", failures);
         return 1;
