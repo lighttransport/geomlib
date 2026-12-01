@@ -44,6 +44,15 @@ int main(void)
     check(ok && std::fabs(r.distance - 1.0f) < 1e-3f &&
           std::fabs(r.point.x - 2 * s) < 1e-3f,
           "rotated major-axis projection is exact");
+
+    /* Off-axis query: the closest point has sin(t) != 0, exercising the
+     * derivative dv/dt = -a*sin(t) in the Newton/root solve. On the major or
+     * minor axis sin(t) or cos(t) is zero and a * / sin(t) mutation hides. */
+    ok = geomlib_ellipse_closest_point(geomlib_vec2_create(1, 1), o, 2.0f, 1.0f, 0.0f, &r);
+    std::printf("off-axis closest=(%.5f,%.5f) d=%.5f\n", r.point.x, r.point.y, r.distance);
+    check(ok && std::fabs(r.point.x - 0.96573f) < 5e-3f &&
+          std::fabs(r.point.y - 0.87570f) < 5e-3f,
+          "off-axis closest point is exact (exercises -a*sin(t))");
     if (failures != 0) {
         std::printf("%d ellipse closest test(s) failed\n", failures);
         return 1;

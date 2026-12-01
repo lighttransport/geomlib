@@ -43,6 +43,15 @@ int main(void)
         std::printf("rotated implicit at (2,0)=%.6f expect 2.5\n", vi);
         check(std::fabs(vi - 2.5) < 1e-5, "rotated ellipse implicit value is exact");
     }
+    /* Point with both dx and dy non-zero: the cross term s*dy in the rotation
+     * x = c*dx + s*dy is only exercised here (the (2,0) point above has dy=0).
+     * At 45 deg the point (1,1) on an (a=2,b=1) ellipse has implicit 0.5;
+     * a c*dx - s*dy sign mutation gives 0.0. */
+    {
+        double vi = geomlib_ellipse_implicit(geomlib_vec2_create(1, 1), o, 2, 1, a);
+        std::printf("rotated implicit at (1,1)=%.6f expect 0.5\n", vi);
+        check(std::fabs(vi - 0.5) < 1e-5, "rotation cross term s*dy is exercised");
+    }
     if (failures != 0) {
         std::printf("%d ellipse test(s) failed\n", failures);
         return 1;
