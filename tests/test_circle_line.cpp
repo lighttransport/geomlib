@@ -33,6 +33,19 @@ int main(void)
         geomlib_vec2_create(-2, 2), geomlib_vec2_create(2, 2), o, 1.0f);
     check(r.kind == GEOMLIB_CIRCLE_LINE_NONE, "distant line misses");
 
+    /* Diagonal line y = x through the unit circle: ux^2+uy^2 (edge direction
+     * squared) is exercised with both components non-zero. Intersections are at
+     * +-(1/sqrt2, 1/sqrt2); a ux^2-uy^2 mutation collides the two directions. */
+    r = geomlib_circle_line_intersect(
+        geomlib_vec2_create(-2, -2), geomlib_vec2_create(2, 2), o, 1.0f);
+    std::printf("circle-line diagonal kind=%d p0=(%.4f,%.4f) p1=(%.4f,%.4f)\n",
+                (int)r.kind, r.p0.x, r.p0.y, r.p1.x, r.p1.y);
+    check(r.kind == GEOMLIB_CIRCLE_LINE_TWO_POINTS &&
+          std::fabs(std::fabs(r.p0.x) - 0.70710678f) < 1e-4f &&
+          std::fabs(r.p0.y - r.p0.x) < 1e-4f &&
+          std::fabs(r.p1.x + r.p0.x) < 1e-4f,
+          "diagonal secant through the unit circle");
+
     /* Segment [0.5,2] along x contains only x=1. */
     r = geomlib_circle_segment_intersect(
         geomlib_vec2_create(0.5f, 0), geomlib_vec2_create(2, 0), o, 1.0f);
