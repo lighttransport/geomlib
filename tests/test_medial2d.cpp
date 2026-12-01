@@ -49,6 +49,10 @@ int main(void)
     check(rc == GEOMLIB_MESH_SUCCESS, "square medial axis builds");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         check(m.segment_count > 0, "medial axis has segments");
+        /* Exact count pins point_in_polygon's ray-crossing term (q.x <
+         * (p[j].x-p[i].x)*... + p[i].x). A + -> - on p[i].x inverts the
+         * inside test, rejecting every medial point and yielding 0 segments. */
+        check(m.segment_count == 68, "square medial axis has exactly 68 segments");
         int outside = 0, not_two = 0;
         double maxr = 0.0;
         for (size_t i = 0; i < m.segment_count*2; ++i) {
@@ -79,6 +83,23 @@ int main(void)
     check(rc == GEOMLIB_MESH_SUCCESS && m.segment_count > 0,
           "rectangle medial axis builds");
     geomlib_medial2d_free(&m);
+
+    /* Asymmetric (origin-offset) square: point_in_polygon's ray-crossing uses
+     * p[i].x; an origin-centred polygon is invariant to a + -> - sign change by
+     * symmetry, but the [0,1]^2 square is not (it yields 0 segments under the
+     * flip instead of the correct count). */
+    {
+        geomlib_vec2 asq[4] = {
+            geomlib_vec2_create(0,0), geomlib_vec2_create(1,0),
+            geomlib_vec2_create(1,1), geomlib_vec2_create(0,1)
+        };
+        m = geomlib_medial2d_create();
+        rc = geomlib_medial_axis2d(asq, 4, 0.1f, &m);
+        std::printf("medial offset square rc=%d segments=%zu\n", rc, m.segment_count);
+        check(rc == GEOMLIB_MESH_SUCCESS && m.segment_count > 0,
+              "offset square medial axis has segments (pins point_in_polygon x-term)");
+        geomlib_medial2d_free(&m);
+    }
 
     if (failures != 0) {
         std::printf("%d medial axis test(s) failed\n", failures);
