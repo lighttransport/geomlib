@@ -63,6 +63,14 @@ int main(void)
         check(connected,"each Voronoi region is connected");
         geomlib_surface_voronoi_free(&v);
     }
+    /* A site index equal to vertex_count is out of range and must be rejected. */
+    {
+        uint32_t bad[2] = { 0, (uint32_t)m.vertex_count };
+        geomlib_surface_voronoi v = geomlib_surface_voronoi_create();
+        check(geomlib_surface_voronoi_compute(&m, bad, 2, &v) != GEOMLIB_MESH_SUCCESS,
+              "site == vertex_count is rejected");
+        geomlib_surface_voronoi_free(&v);
+    }
     geomlib_trimesh_free(&m);
     if(failures!=0){std::printf("%d surface Voronoi test(s) failed\n",failures);return 1;}
     std::printf("All surface Voronoi tests passed\n");

@@ -69,6 +69,14 @@ int main(void)
     }
     geomlib_fps_result_free(&a);
     geomlib_fps_result_free(&b);
+
+    /* seed == vertex_count is out of range and must be rejected (the guard is
+     * seed >= vertex_count, not >). */
+    geomlib_fps_result bad = geomlib_fps_result_create();
+    check(geomlib_farthest_point_sampling(&sphere, 5,
+              (uint32_t)sphere.vertex_count, &bad) != GEOMLIB_MESH_SUCCESS,
+          "seed == vertex_count is rejected");
+    geomlib_fps_result_free(&bad);
     geomlib_trimesh_free(&sphere);
 
     if (failures != 0) {

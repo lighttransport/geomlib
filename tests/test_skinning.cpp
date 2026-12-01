@@ -59,6 +59,31 @@ int main(void)
         geomlib_trimesh_free(&out);
     }
     geomlib_trimesh_free(&tri);
+
+    /* A bone index equal to bone_count is out of range: the vertex must be left
+     * untransformed (weight skipped), not read from bone_transforms[bone_count].
+     * The >= guard is required; > would read out of bounds and produce garbage. */
+    {
+        geomlib_trimesh t2; geomlib_trimesh_init(&t2, 3, 1);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(1,0,0), 0, 0);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(2,0,0), 0, 0);
+        geomlib_trimesh_add_vertex(&t2, geomlib_vec3_create(0,1,0), 0, 0);
+        geomlib_trimesh_add_triangle(&t2, 0, 1, 2);
+        geomlib_skin_weight w2[3];
+        for (auto &w : w2) { w.bone_indices[0] = 1; w.weights[0] = 1.0f; }
+        geomlib_mat4 ident = geomlib_mat4_identity();
+        geomlib_trimesh o2 = {};
+        int r2 = geomlib_skin_mesh(&t2, w2, &ident, 1, &o2);
+        std::printf("skinning oob bone v0=(%.3f,%.3f,%.3f)\n",
+                    o2.vertices[0].x, o2.vertices[0].y, o2.vertices[0].z);
+        check(r2 == GEOMLIB_MESH_SUCCESS &&
+              std::fabs(o2.vertices[0].x - 1.0f) < 1e-4f &&
+              std::fabs(o2.vertices[0].y) < 1e-4f &&
+              std::fabs(o2.vertices[0].z) < 1e-4f,
+              "bone index == bone_count is skipped (no OOB read)");
+        geomlib_trimesh_free(&o2);
+        geomlib_trimesh_free(&t2);
+    }
     if (failures != 0) {
         std::printf("%d skinning test(s) failed\n", failures);
         return 1;

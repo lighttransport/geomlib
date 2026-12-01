@@ -36,6 +36,19 @@ int main(void)
     }
     geomlib_trimesh_free(&box);
 
+    /* An out-of-range index must be rejected (>= vertex_count), not read from
+     * mesh->vertices. The bound is >=, not >: index == vertex_count is already
+     * out of bounds. */
+    {
+        geomlib_trimesh bad = {};
+        geomlib_create_box(&bad, 1, 1, 1);
+        bad.indices[0] = (uint32_t)bad.vertex_count;
+        rc = geomlib_compute_mass_properties(&bad, &mp);
+        check(rc == GEOMLIB_MESH_ERROR_INVALID,
+              "index == vertex_count is rejected");
+        geomlib_trimesh_free(&bad);
+    }
+
     geomlib_trimesh sphere={};
     rc=geomlib_create_sphere(&sphere,1.0f,24,16);
     if(rc==GEOMLIB_MESH_SUCCESS){

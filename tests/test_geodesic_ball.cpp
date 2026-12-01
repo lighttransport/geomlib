@@ -59,6 +59,12 @@ int main(void)
           "large radius includes all vertices");
     geomlib_geodesic_ball_free(&b);
 
+    /* source == vertex_count is out of range and must be rejected. */
+    b=geomlib_geodesic_ball_create();
+    rc=geomlib_extract_geodesic_ball(&m,(uint32_t)m.vertex_count,1.0f,&b);
+    check(rc!=GEOMLIB_MESH_SUCCESS, "source == vertex_count is rejected");
+    geomlib_geodesic_ball_free(&b);
+
     geomlib_trimesh_free(&m);
     if(failures!=0){std::printf("%d geodesic ball test(s) failed\n",failures);return 1;}
     std::printf("All geodesic ball tests passed\n");

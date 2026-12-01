@@ -34,6 +34,15 @@ int main(void)
         check(mx > 2.5f && mx < 4.0f, "sphere diameter is near pi");
     }
     geomlib_geodesic_fmm_result_free(&r);
+
+    /* source == vertex_count is out of range and must be rejected (a > guard
+     * would let it through and corrupt the heap). */
+    {
+        geomlib_geodesic_fmm_result bad = geomlib_geodesic_fmm_result_create(sphere.vertex_count);
+        int rc = geomlib_geodesic_fast_marching(&sphere, (uint32_t)sphere.vertex_count, 1, &bad);
+        check(rc != GEOMLIB_MESH_SUCCESS, "source == vertex_count is rejected");
+        geomlib_geodesic_fmm_result_free(&bad);
+    }
     geomlib_trimesh_free(&sphere);
     if (failures != 0) {
         std::printf("%d geodesic FMM test(s) failed\n", failures);
