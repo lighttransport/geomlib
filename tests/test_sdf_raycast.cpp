@@ -49,6 +49,9 @@ int main(void)
     std::printf("ray inside  rc=%d hit=%d t=%.4f\n", rc, hit.hit, hit.t);
     check(rc == GEOMLIB_MESH_SUCCESS && hit.hit && hit.t > 0.9f && hit.t < 1.1f,
           "inside ray exits at radius 1");
+    /* Exact exit distance pins the march epsilon (voxel_size*0.25, not
+     * voxel_size/0.25): the loose 0.9..1.1 band spans both values. */
+    check(std::fabs(hit.t - 0.9946f) < 1e-3f, "exact inside-ray exit distance");
 
     ray = geomlib_ray_create(geomlib_vec3_create(2,2,2),
                              geomlib_vec3_create(1,0,0));

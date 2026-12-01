@@ -33,6 +33,9 @@ int main(void)
     int rc = geomlib_aabb_overlap_pairs(&a, &a, &p);
     std::printf("same-box rc=%d pairs=%zu (12 tris each)\n", rc, p.count);
     check(rc == GEOMLIB_MESH_SUCCESS && p.count > 0, "identical boxes overlap");
+    /* Exact count: the leaf-range loop must include the last triangle of each
+     * node (i <= hi, not i < hi); a strict bound drops pairs. */
+    check(p.count == 120, "identical boxes give exactly 120 overlapping pairs");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         bool valid = true;
         for (size_t i = 0; i < p.count; ++i) {
@@ -59,6 +62,7 @@ int main(void)
     std::printf("near-box rc=%d pairs=%zu\n", rc, p.count);
     check(rc == GEOMLIB_MESH_SUCCESS && p.count > 0,
           "overlapping boxes report pairs");
+    check(p.count == 80, "shifted boxes give exactly 80 overlapping pairs");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         bool valid = true;
         for (size_t i = 0; i < p.count; ++i) {

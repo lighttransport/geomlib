@@ -32,6 +32,10 @@ int main(void)
               "dual contouring produces a mesh");
         check(std::fabs(fabs(vol) - 4.18879) < 0.8, "sphere volume is approximately correct");
         check(a.is_closed, "dual contouring output is watertight");
+        /* Exact volume pins the QEF cross-term q->b += weight*d*v (not /d);
+         * the approximate check above is too loose to catch that. */
+        check(out.triangle_count == 5376, "exact dual-contouring triangle count");
+        check(std::fabs(vol - 4.0884) < 1e-3, "exact dual-contouring volume");
         geomlib_manifold_analysis_free(&a);
         geomlib_trimesh_free(&out);
     }

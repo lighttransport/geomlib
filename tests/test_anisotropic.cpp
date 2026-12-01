@@ -37,6 +37,11 @@ int main(void)
         check(finite, "all vertices are finite");
         check(on_surface, "vertices remain near the unit sphere");
         check(sphere.vertex_count >= v0, "refinement does not lose vertices");
+        /* Exact counts pin the anisotropic metric length
+         * sqrt(m00 x^2 + 2 m01 xy + m11 y^2): the sign of the cross term
+         * changes the result by a couple of refinement passes. */
+        check(sphere.vertex_count == 912, "exact refined vertex count");
+        check(sphere.triangle_count == 1022, "exact refined triangle count");
     }
     geomlib_trimesh_free(&sphere);
     if (failures != 0) {

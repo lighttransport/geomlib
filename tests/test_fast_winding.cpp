@@ -36,6 +36,22 @@ int main(void)
         geomlib_winding_tree_free(tree);
     }
     geomlib_trimesh_free(&sphere);
+
+    /* Small mesh: the node budget must never underflow. A `... - 64` on a
+     * 12-triangle box wraps size_t and calloc fails, so the tree would be
+     * NULL. Building a tree for a tiny mesh must still succeed. */
+    {
+        geomlib_trimesh box;
+        geomlib_create_box(&box, 1.0f, 1.0f, 1.0f);
+        geomlib_winding_tree *bt = geomlib_winding_tree_build(&box, 16);
+        check(bt != NULL, "winding tree builds for a 12-triangle box");
+        if (bt) {
+            float w = geomlib_fast_winding_number(bt, geomlib_vec3_create(3, 0, 0));
+            check(std::fabs(w) < 0.05f, "far point has ~zero winding on the box");
+            geomlib_winding_tree_free(bt);
+        }
+        geomlib_trimesh_free(&box);
+    }
     if (failures != 0) {
         std::printf("%d fast winding test(s) failed\n", failures);
         return 1;

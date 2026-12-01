@@ -35,6 +35,11 @@ int main(void)
         double area = geomlib_trimesh_surface_area(&out);
         check(area > input_area*0.5 && area < input_area*1.5,
               "surface area is approximately preserved");
+        /* Exact topology and area: pins the per-triangle area accumulation
+         * (0.5*|e1 x e2|, not 0.5/|...|), which a loose range check missed.
+         * Deterministic across debug/strict/ASan for this fixed input. */
+        check(out.triangle_count == 1544, "exact triangle count for 500-target sphere");
+        check(std::fabs(area - 12.5444) < 1e-3, "exact output surface area");
         geomlib_trimesh_free(&out);
     }
     geomlib_trimesh_free(&sphere);
