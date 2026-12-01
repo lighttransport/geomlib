@@ -37,6 +37,11 @@ int main(void)
     r = geomlib_circle2d_intersect(o, 3.0f, geomlib_vec2_create(0.5f, 0), 1.0f);
     check(r.kind == GEOMLIB_CIRCLE2D_CONTAINED, "one circle inside another");
 
+    /* Zero-radius circle is a point: inside a larger circle it is CONTAINED
+     * (valid, r >= 0). A `r0 >= 0` -> `>` guard reports NONE instead. */
+    r = geomlib_circle2d_intersect(o, 0.0f, o, 1.0f);
+    check(r.kind == GEOMLIB_CIRCLE2D_CONTAINED, "zero-radius circle (point) is contained");
+
     r = geomlib_circle2d_intersect(o, 2.0f, o, 2.0f);
     check(r.kind == GEOMLIB_CIRCLE2D_COINCIDENT, "coincident circles");
     if (failures != 0) {
