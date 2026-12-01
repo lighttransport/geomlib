@@ -140,6 +140,17 @@ static int test_interpolation() {
 }
 
 static int test_tetra_cfd() {
+    /* Tetrahedron centroid is the plain average of its four vertices. Checked
+     * directly because elsewhere it is only used to filter cells, which does
+     * not pin the 0.25 scale factor. */
+    {
+        geomlib_vec3 c = geomlib_tetrahedron_centroid(
+            geomlib_vec3{0, 0, 0}, geomlib_vec3{4, 0, 0},
+            geomlib_vec3{0, 4, 0}, geomlib_vec3{0, 0, 4});
+        CHECK(std::fabs(c.x - 1.0f) < 1e-6f && std::fabs(c.y - 1.0f) < 1e-6f &&
+              std::fabs(c.z - 1.0f) < 1e-6f,
+              "tetrahedron centroid is the vertex average");
+    }
     geomlib_tetramesh mesh;
     geomlib_tetramesh_init(&mesh, 6, 3);
     for (auto p : {geomlib_vec3{0, 0, 0}, geomlib_vec3{2, 0, 0}, geomlib_vec3{0, 3, 0},
