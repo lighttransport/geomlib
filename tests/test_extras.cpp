@@ -72,6 +72,11 @@ int main(void)
         check(geomlib_loop_beta(6) > 0.0f && geomlib_loop_beta(6) < 1.0f,
               "loop_beta(6) in (0,1)");
         check(geomlib_loop_beta(3) > 0.0f, "loop_beta(3) positive");
+        /* Pin the exact Loop weights: beta(3)=3/16 and beta(6)=1/16 are the
+         * canonical values; a wrong subdivision angle (2*pi/n vs 2/pi/n) keeps
+         * them in (0,1) but changes the numbers. */
+        check(near(geomlib_loop_beta(3), 0.1875, 1e-6), "loop_beta(3) = 3/16");
+        check(near(geomlib_loop_beta(6), 0.0625, 1e-6), "loop_beta(6) = 1/16");
     }
 
     /* --- Midpoint subdivision quadruples triangles --- */
