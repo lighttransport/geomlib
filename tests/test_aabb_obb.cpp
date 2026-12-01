@@ -57,6 +57,28 @@ int main(void)
         check(geomlib_aabb_obb_overlap(lo, hi, &bb) == 1,
               "OBB touching the AABB face overlaps");
     }
+
+    /* Rotated box separated only along an edge-edge (cross) axis: the AABB is
+     * [-1,1]^3 and the OBB is rotated 45 deg about x and shifted diagonally to
+     * (1.4,1.4,1.4). Separation is decided by fabs(dot3(delta, cross_axis)),
+     * whose y term a dot3 sign mutation changes; the axis-aligned tests above
+     * never reach a cross axis. */
+    {
+        geomlib_vec3 lo2 = geomlib_vec3_create(-1, -1, -1), hi2 = geomlib_vec3_create(1, 1, 1);
+        float s = (float)(std::sqrt(2.0) / 2.0);
+        geomlib_obb ob;
+        ob.axes[0] = geomlib_vec3_create(1, 0, 0);
+        ob.axes[1] = geomlib_vec3_create(0, s, s);
+        ob.axes[2] = geomlib_vec3_create(0, -s, s);
+        ob.half_extents = geomlib_vec3_create(0.5f, 0.5f, 0.5f);
+        ob.center = geomlib_vec3_create(1.4f, 1.4f, 1.4f);
+        std::printf("aabb-obb diagonal=%d\n", geomlib_aabb_obb_overlap(lo2, hi2, &ob));
+        check(geomlib_aabb_obb_overlap(lo2, hi2, &ob) == 0,
+              "diagonally separated rotated OBB (cross axis) does not overlap");
+        ob.center = geomlib_vec3_create(1.0f, 1.0f, 1.0f);
+        check(geomlib_aabb_obb_overlap(lo2, hi2, &ob) == 1,
+              "the same rotated OBB near the corner overlaps");
+    }
     if (failures != 0) {
         std::printf("%d AABB-OBB test(s) failed\n", failures);
         return 1;

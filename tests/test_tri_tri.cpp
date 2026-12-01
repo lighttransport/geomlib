@@ -48,6 +48,22 @@ int main(void)
     std::printf("tri tri perp hit=%d\n", r.intersects);
     check(r.intersects == 1, "perpendicular triangles intersect");
 
+    /* Tilted planes not through the origin: the plane constant dot3(nA,A[0])
+     * uses the y term, which the coplanar z=0 triangles above leave zero. The
+     * exact intersection segment pins the correct dot product. */
+    r = geomlib_triangle_intersection(
+        geomlib_vec3_create(0, 1, 0), geomlib_vec3_create(2, 1, 1),
+        geomlib_vec3_create(0, 3, 1),
+        geomlib_vec3_create(1, 0.5f, -0.5f), geomlib_vec3_create(1, 2.5f, 0.5f),
+        geomlib_vec3_create(1.5f, 1.5f, 2));
+    std::printf("tri tri tilted hit=%d p1=(%.3f,%.3f,%.3f)\n",
+                r.intersects, r.p1.x, r.p1.y, r.p1.z);
+    check(r.intersects == 1 &&
+          std::fabs(r.p1.x - 1.214f) < 2e-3f &&
+          std::fabs(r.p1.y - 1.786f) < 2e-3f &&
+          std::fabs(r.p1.z - 1.000f) < 2e-3f,
+          "tilted-plane intersection segment endpoint is correct");
+
     if (failures != 0) {
         std::printf("%d tri-tri test(s) failed\n", failures);
         return 1;

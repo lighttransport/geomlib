@@ -51,6 +51,11 @@ directly and found identical (or the two branches provably coincide):
   `capsule_triangle`, `tri_tri_distance`: these use `fabs(cross)` or an
   endpoint-symmetric segment distance, so traversal direction does not change
   the result (outputs compared, identical).
+- `tri_aabb` `dot3` sign (`a1*b1` → `-a1*b1`): provably equivalent. The SAT
+  `separated()` projects vertices onto basis axes; on the only axis where the y
+  term is nonzero (the y basis vector) the projection set `[mn,mx]` becomes
+  `[-mx,-mn]` under the sign flip, and the test `mn > r || mx < -r` is invariant
+  under negation. Confirmed by a 2M-sample search (no verdict differs).
 - `tau >= 0 ? 1 : -1` → `tau > 0 ? ...` in `pca`/`plane_fit`/`point_curvature`/
   `rigid_fit`/`symmetry`/`mls`: at tau==0 both branches give t=±1, which
   diagonalise the same 2×2 block to the same eigenvalues/eigenvectors (verified
@@ -62,13 +67,16 @@ directly and found identical (or the two branches provably coincide):
 The 194-module sweep left ~100 MISSED. Most are structural comparisons
 (`>= n` index guards, `<= 0` loop-exit thresholds, `<= eps` boundary tests,
 capacity-size expressions, `memset` sizes) that a well-formed test input cannot
-distinguish, plus a set of arithmetic mutants on `static` helpers reachable only
-through a large pipeline. These were **not** each independently proven
-equivalent this session. In particular, `dot3`-sign mutants in
-`tri_aabb`/`tri_tri`/`aabb_obb` and the `f*3` index in `geodesic_mmp`'s
-`third_vertex` are NOT proven equivalent — they are un-exercised by the
-existing tests and are candidates for further test cases (they need
-off-axis / asymmetric meshes that the current tests do not use).
+distinguish, plus arithmetic mutants on `static` helpers reachable only through
+a large pipeline. These were **not** each independently proven equivalent this
+session and remain candidates for further cases.
+
+Resolved after this note was first written (now fixed and verified): the
+`f*3` → `f/3` index in `geodesic_mmp`'s `third_vertex` (fixed with an
+asymmetric perturbed-cube case, 0.5757 vs 2.83) and the `dot3` sign in
+`tri_tri` (fixed with tilted off-origin planes whose intersection segment
+changes) and `aabb_obb` (fixed with a diagonally separated rotated box decided
+by a cross axis).
 
 ## Status
 

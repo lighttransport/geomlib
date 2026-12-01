@@ -72,6 +72,37 @@ int main(void)
           len == 0.0, "zero distance for identical vertices");
     geomlib_trimesh_free(&cube);
 
+    /* Asymmetric variant: perturb one cube vertex so a wrong "third vertex" in
+     * the MMP face walk (indices[f*3] vs indices[f/3]) changes the distance.
+     * The symmetric cube hides it; this shape gives 0.5757 (correct) vs 2.83
+     * (mutated). */
+    {
+        geomlib_trimesh pc;
+        geomlib_trimesh_init(&pc, 8, 12);
+        vertex(&pc, 0, 0, 0); vertex(&pc, 1, 0, 0);
+        vertex(&pc, 1, 1, 0); vertex(&pc, 0, 1, 0);
+        vertex(&pc, 0, 0, 1); vertex(&pc, 1, 0, 1);
+        vertex(&pc, 1.6f, 0.7f, 1.3f); vertex(&pc, 0, 1, 1);
+        geomlib_trimesh_add_triangle(&pc, 0, 1, 2);
+        geomlib_trimesh_add_triangle(&pc, 0, 2, 3);
+        geomlib_trimesh_add_triangle(&pc, 4, 6, 5);
+        geomlib_trimesh_add_triangle(&pc, 4, 7, 6);
+        geomlib_trimesh_add_triangle(&pc, 0, 4, 5);
+        geomlib_trimesh_add_triangle(&pc, 0, 5, 1);
+        geomlib_trimesh_add_triangle(&pc, 3, 2, 6);
+        geomlib_trimesh_add_triangle(&pc, 3, 6, 7);
+        geomlib_trimesh_add_triangle(&pc, 0, 3, 7);
+        geomlib_trimesh_add_triangle(&pc, 0, 7, 4);
+        geomlib_trimesh_add_triangle(&pc, 1, 5, 6);
+        geomlib_trimesh_add_triangle(&pc, 1, 6, 2);
+        double l2 = 0;
+        int r2 = geomlib_geodesic_mmp(&pc, 0, 6, &l2);
+        std::printf("mmp asymmetric rc=%d len=%.6f\n", r2, l2);
+        check(r2 == GEOMLIB_MESH_SUCCESS && std::fabs(l2 - 0.575705) < 1e-3,
+              "asymmetric mesh pins the third-vertex selection");
+        geomlib_trimesh_free(&pc);
+    }
+
     if (failures != 0) {
         std::printf("%d MMP geodesic test(s) failed\n", failures);
         return 1;
