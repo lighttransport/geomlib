@@ -44,6 +44,13 @@ int main(void)
         1.5f, lo, hi, &r);
     check(hit && std::fabs(r.distance + 0.5f) < 1e-4f,
           "radius larger than the gap penetrates");
+
+    /* Zero-radius capsule is a segment inside the box: valid (r >= 0). A
+     * `r >= 0` -> `r > 0` guard wrongly rejects it. */
+    hit = geomlib_capsule_aabb_overlap(
+        geomlib_vec3_create(0.5f, 0.5f, 0.5f), geomlib_vec3_create(0.5f, 0.5f, 0.5f),
+        0.0f, lo, hi, &r);
+    check(hit == 1 && r.distance <= 0.0f, "zero-radius capsule inside the box overlaps");
     if (failures != 0) {
         std::printf("%d capsule-AABB test(s) failed\n", failures);
         return 1;

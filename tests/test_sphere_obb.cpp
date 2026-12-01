@@ -62,6 +62,19 @@ int main(void)
     std::printf("rotated sphere-obb d=%.4f\n", r.distance);
     check(!hit && std::fabs(r.distance - 0.5f) < 1e-4f,
           "rotated box uses local coordinates");
+
+    /* Zero-radius sphere at the box centre is a point inside: valid (r >= 0).
+     * A `radius >= 0` -> `radius > 0` guard wrongly rejects it. */
+    {
+        geomlib_obb c;
+        c.center = geomlib_vec3_create(0, 0, 0);
+        c.axes[0] = geomlib_vec3_create(1, 0, 0);
+        c.axes[1] = geomlib_vec3_create(0, 1, 0);
+        c.axes[2] = geomlib_vec3_create(0, 0, 1);
+        c.half_extents = geomlib_vec3_create(1, 1, 1);
+        hit = geomlib_sphere_obb_overlap(geomlib_vec3_create(0, 0, 0), 0.0f, &c, &r);
+        check(hit == 1 && r.distance <= 0.0f, "zero-radius sphere inside the OBB overlaps");
+    }
     if (failures != 0) {
         std::printf("%d sphere-OBB test(s) failed\n", failures);
         return 1;

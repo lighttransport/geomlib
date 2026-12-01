@@ -47,6 +47,12 @@ int main(void)
     std::printf("sphere-tri touching: hit=%d d=%.6f\n", hit, r.distance);
     check(hit && std::fabs(r.distance) < 1e-5f,
           "sphere exactly touching the triangle intersects");
+
+    /* Zero-radius sphere on the triangle interior is a point inside: valid
+     * (r >= 0). A `radius >= 0` -> `radius > 0` guard wrongly rejects it. */
+    hit = geomlib_sphere_triangle_overlap(
+        geomlib_vec3_create(0.5f, 0.5f, 0.0f), 0.0f, v0, v1, v2, &r);
+    check(hit == 1 && r.distance <= 0.0f, "zero-radius sphere (point) inside triangle intersects");
     if (failures != 0) {
         std::printf("%d sphere-triangle test(s) failed\n", failures);
         return 1;

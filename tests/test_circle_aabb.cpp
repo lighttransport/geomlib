@@ -35,6 +35,12 @@ int main(void)
         geomlib_vec2_create(0.5f, 0.5f), 0.2f, lo, hi, &r);
     check(hit && std::fabs(r.distance + 0.2f) < 1e-5f,
           "interior centre penetrates by the radius");
+
+    /* Zero-radius circle is a point inside the rectangle: valid (r >= 0). A
+     * `radius >= 0` -> `radius > 0` guard wrongly rejects it. */
+    hit = geomlib_circle_aabb_overlap(
+        geomlib_vec2_create(0.5f, 0.5f), 0.0f, lo, hi, &r);
+    check(hit == 1 && r.distance <= 0.0f, "zero-radius circle (point) inside overlaps");
     if (failures != 0) {
         std::printf("%d circle-AABB test(s) failed\n", failures);
         return 1;

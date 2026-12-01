@@ -39,6 +39,14 @@ int main(void)
     check(hit && std::fabs(r.distance + 1.0f) < 1e-4f,
           "crossing capsules penetrate by the sum of radii");
 
+    /* Zero-radius capsules are segments (valid: r >= 0). Two collinear segments
+     * sharing an endpoint touch; a guard r0 >= 0 -> r0 > 0 wrongly rejects. */
+    hit = geomlib_capsule_capsule_overlap(
+        geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(1, 0, 0), 0.0f,
+        geomlib_vec3_create(1, 0, 0), geomlib_vec3_create(2, 0, 0), 0.0f, &r);
+    check(hit == 1 && std::fabs(r.distance) < 1e-6f,
+          "zero-radius capsules (segments) meeting at an endpoint touch");
+
     /* Point distance to a z-axis capsule of radius 0.5. */
     float d = geomlib_capsule_point_distance(
         geomlib_vec3_create(2, 0, 0), geomlib_vec3_create(0, 0, 0),

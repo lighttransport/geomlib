@@ -37,6 +37,13 @@ int main(void)
     hit = geomlib_sphere_aabb_overlap(
         geomlib_vec3_create(0.5f, 0.5f, 0.5f), 0.2f, lo, hi, &r);
     check(hit && r.distance < 0.0f, "interior centre overlaps");
+
+    /* A zero-radius sphere is a point: valid input (contract allows radius 0)
+     * and inside the box. A guard `radius >= 0` -> `radius > 0` wrongly rejects
+     * it, leaving the result unset. */
+    hit = geomlib_sphere_aabb_overlap(
+        geomlib_vec3_create(0.5f, 0.5f, 0.5f), 0.0f, lo, hi, &r);
+    check(hit == 1 && r.distance <= 0.0f, "zero-radius sphere (point) inside box overlaps");
     if (failures != 0) {
         std::printf("%d sphere-AABB test(s) failed\n", failures);
         return 1;
