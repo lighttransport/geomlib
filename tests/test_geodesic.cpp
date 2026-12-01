@@ -122,6 +122,12 @@ static int test_sources_and_time_step() {
           "Both sources sit at zero distance");
 
     float mean = geomlib_compute_mean_edge_length_for_geodesic(&mesh);
+    /* Exact mean edge length of the unit grid: each right triangle has edges
+     * 1, 1, sqrt(2), so the per-triangle average is (2 + sqrt(2))/3. Asserting
+     * this pins the vertex indexing (t*3, not t/3); the time-step test below
+     * uses mean*mean on both sides and would not catch a wrong mean. */
+    CHECK(std::fabs(mean - (2.0f + std::sqrt(2.0f)) / 3.0f) < 1e-5f,
+          "mean edge length of the unit grid is (2+sqrt2)/3");
     geomlib_geodesic_distances explicit_geo = geomlib_geodesic_create(mesh.vertex_count);
     CHECK(geomlib_compute_geodesic_heat(&mesh, sources, 2, mean * mean, &explicit_geo) ==
           GEOMLIB_MESH_SUCCESS, "Explicit time step should succeed");
