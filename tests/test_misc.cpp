@@ -75,6 +75,10 @@ int main(void)
         geomlib_vec3 h1 = {1,2,3}, h3 = {1,2,4};
         check(geomlib_hash_position(h1, 1.0f) == geomlib_hash_position(h1, 1.0f),
               "hash_position is deterministic");
+        /* Pin the exact FNV-1a value: determinism alone lets a wrong hash
+         * (e.g. the multiplier replaced by a divisor) through. */
+        check(geomlib_hash_position(geomlib_vec3{1.0f, 2.0f, 3.0f}, 1.0f) == 1456420779u,
+              "hash_position matches the reference FNV-1a value");
         check(geomlib_vertices_equal(h1, h1, 1e-5f), "vertices_equal identical");
         check(!geomlib_vertices_equal(h1, h3, 1e-5f), "vertices_equal differs by 1");
 
