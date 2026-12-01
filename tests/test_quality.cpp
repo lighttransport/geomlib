@@ -57,6 +57,18 @@ int main(void)
               "right shape measure strictly inside (0,1)");
     }
 
+    /* --- Scalene triangle: unequal adjacent edges at every vertex ---
+     * The isoceles/equilateral cases above have len0 == len2 at the measured
+     * vertex, so a broken law-of-cosines denominator (len0*len2 vs len0/len2)
+     * is invisible. (0,0),(5,0),(1,2) has angles 90, 63.43 and 26.57 degrees. */
+    {
+        geomlib_vec3 a = {0, 0, 0}, b = {5, 0, 0}, c = {1, 2, 0};
+        geomlib_triangle_quality q = geomlib_compute_triangle_quality(a, b, c, &th);
+        std::printf("scalene: ang=[%.3f,%.3f]\n", q.min_angle, q.max_angle);
+        check(near(q.min_angle, 26.56505f, 0.01f), "scalene min angle = 26.565");
+        check(near(q.max_angle, 90.0f, 0.01f), "scalene max angle = 90");
+    }
+
     /* --- Degenerate and sliver classification --- */
     {
         geomlib_vec3 o = {0, 0, 0}, x = {1, 0, 0}, far = {2, 0, 0};

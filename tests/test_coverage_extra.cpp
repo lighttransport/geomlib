@@ -101,6 +101,10 @@ int main(void)
             const geomlib_hole *hole = &holes.holes[0];
             geomlib_vec3 n = geomlib_hole_normal(&m, hole);
             check(near(geomlib_vec3_length(n), 1.0, 1e-3), "hole normal is unit length");
+            /* The plate lies in the z=0 plane; its hole normal must point +z
+             * (consistent with the outward surface winding), not -z. Reversing
+             * the boundary-loop traversal flips the sign. */
+            check(n.z > 0.9f, "hole normal points in +z for the flat plate");
 
             int rc;
             size_t t0 = m.triangle_count;
