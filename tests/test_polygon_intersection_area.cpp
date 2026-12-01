@@ -36,6 +36,18 @@ int main(void)
     square(b, 3, 3, 1);
     area = geomlib_polygon_intersection_area(a, 4, b, 4);
     check(area == 0.0, "disjoint squares give zero");
+
+    /* A non-rectangular clip result: square [0,2]^2 intersected with the
+     * triangle (0.5,0.5),(3,0.5),(0.5,3) has area 2.125. The shoelace traversal
+     * direction is only observable on a non-symmetric result polygon (squares
+     * hide it): reversing (i+1)%n gives 2.5. */
+    {
+        geomlib_vec2 sq[4] = {{0,0},{2,0},{2,2},{0,2}};
+        geomlib_vec2 tri[3] = {{0.5f,0.5f},{3,0.5f},{0.5f,3}};
+        double at = geomlib_polygon_intersection_area(sq, 4, tri, 3);
+        std::printf("triangle-square intersection=%.6f expect=2.125\n", at);
+        check(std::fabs(at - 2.125) < 1e-5, "triangle-square intersection area is 2.125");
+    }
     if (failures != 0) {
         std::printf("%d polygon intersection area test(s) failed\n", failures);
         return 1;
