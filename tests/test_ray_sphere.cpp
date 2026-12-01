@@ -42,6 +42,16 @@ int main(void)
           std::fabs(h.t0 + 1.0) < 1e-6 && std::fabs(h.t1 - 1.0) < 1e-6,
           "interior origin gives one negative and one positive root");
 
+    /* Non-unit direction: a = |d|^2 must actually be computed. Ray from the
+     * origin along (2,0,0) toward the sphere at (5,0,0) r=1 reaches the near
+     * surface x=4 at t = 2 (the direction has length 2). If a is treated as a
+     * constant (dx*dx -> dx/dx), t comes out wrong. */
+    hit = geomlib_ray_sphere_intersect(
+        geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(2, 0, 0),
+        geomlib_vec3_create(5, 0, 0), 1.0f, &h);
+    std::printf("non-unit dir t0=%.4f (expect 2)\n", h.t0);
+    check(hit && std::fabs(h.t0 - 2.0) < 1e-5 && std::fabs(h.t1 - 3.0) < 1e-5,
+          "non-unit direction gives correctly scaled parameters");
     if (failures != 0) {
         std::printf("%d ray-sphere test(s) failed\n", failures);
         return 1;
