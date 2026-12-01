@@ -52,6 +52,17 @@ int main(void)
     std::printf("non-unit dir t0=%.4f (expect 2)\n", h.t0);
     check(hit && std::fabs(h.t0 - 2.0) < 1e-5 && std::fabs(h.t1 - 3.0) < 1e-5,
           "non-unit direction gives correctly scaled parameters");
+
+    /* Direction with both x and y non-zero, so a = dx^2 + dy^2 + dz^2 uses every
+     * squared term. From the origin along (2,2,0) toward (5,5,0) r=1: a=8,
+     * the hits are at t = (sqrt(2)+-...)/; a dx^2-dy^2 mutation gives no hit. */
+    hit = geomlib_ray_sphere_intersect(
+        geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(2, 2, 0),
+        geomlib_vec3_create(5, 5, 0), 1.0f, &h);
+    std::printf("diagonal dir t0=%.5f t1=%.5f\n", h.t0, h.t1);
+    check(hit && std::fabs(h.t0 - 2.1464466f) < 1e-4f &&
+          std::fabs(h.t1 - 2.8535534f) < 1e-4f,
+          "diagonal direction uses every squared component of |d|^2");
     if (failures != 0) {
         std::printf("%d ray-sphere test(s) failed\n", failures);
         return 1;
