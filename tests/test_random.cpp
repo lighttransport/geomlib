@@ -228,7 +228,7 @@ void test_pcg32_known_sequence() {
     uint32_t v4 = geomlib_pcg32_next(&rng);
     uint32_t v5 = geomlib_pcg32_next(&rng);
 
-    /* Just verify they're non-zero and different */
+    /* Verify they're non-zero and different */
     assert(v1 != 0);
     assert(v2 != 0);
     assert(v3 != 0);
@@ -238,6 +238,16 @@ void test_pcg32_known_sequence() {
     assert(v2 != v3);
     assert(v3 != v4);
     assert(v4 != v5);
+
+    /* Canonical PCG32 reference output for seed=42, stream=54. These pin the
+     * exact state-update and output permutation; a mutation such as
+     * `state*MULT + inc` -> `state*MULT - inc` still produces a deterministic
+     * but wrong sequence, which the checks above miss. */
+    assert(v1 == 0xA15C02B7u);
+    assert(v2 == 0x7B47F409u);
+    assert(v3 == 0xBA1D3330u);
+    assert(v4 == 0x83D2F293u);
+    assert(v5 == 0xBFA4784Bu);
 
     printf("  ✓ Generated sequence: %u, %u, %u, %u, %u\n", v1, v2, v3, v4, v5);
 }
