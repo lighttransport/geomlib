@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include <array>
+#include <algorithm>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -85,6 +87,39 @@ int main(void)
         check(all, "all boundary edges present");
         check(std::fabs(total_area(c)-1.0) < 1e-4, "square area preserved");
         geomlib_cdt2d_free(&c);
+    }
+
+    /* A 9-point set with an ambiguous quad: the in-circle test (whose third
+     * Cayley-Menger term has a + sign) decides which diagonal is flipped.
+     * Assert the exact canonical triangle set so the in-circle sign is pinned
+     * (a + -> - mutation yields the other diagonal: {1,4,7},{4,6,7}). */
+    {
+        std::vector<geomlib_vec2> p9 = {
+            geomlib_vec2_create(0,0), geomlib_vec2_create(2,0),
+            geomlib_vec2_create(0,2), geomlib_vec2_create(2,2),
+            geomlib_vec2_create(1,0.5f), geomlib_vec2_create(0.5f,1.7f),
+            geomlib_vec2_create(1.7f,1.5f), geomlib_vec2_create(3,1),
+            geomlib_vec2_create(1,3)
+        };
+        c = geomlib_cdt2d_create();
+        rc = geomlib_cdt2d_build(p9.data(), p9.size(), nullptr, 0, &c);
+        check(rc == GEOMLIB_MESH_SUCCESS, "9-point CDT builds");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            std::vector<std::array<uint32_t,3>> tv;
+            for (size_t i = 0; i < c.triangle_count; ++i) {
+                std::array<uint32_t,3> x = { c.triangles[i*3],
+                    c.triangles[i*3+1], c.triangles[i*3+2] };
+                std::sort(x.begin(), x.end());
+                tv.push_back(x);
+            }
+            std::sort(tv.begin(), tv.end());
+            std::vector<std::array<uint32_t,3>> want = {
+                {0,1,4},{0,2,5},{0,4,5},{1,4,6},{1,6,7},
+                {2,5,8},{3,5,6},{3,5,8},{3,6,7},{4,5,6}
+            };
+            check(tv == want, "9-point CDT has the exact (in-circle-correct) triangle set");
+            geomlib_cdt2d_free(&c);
+        }
     }
 
     if (failures != 0) {
