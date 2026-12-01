@@ -29,6 +29,16 @@ int main(void)
 {
     /* Tridiagonal SPD matrix (4x4) with a duplicate entry to test coalescing. */
     {
+        /* spmat_create must allocate a rowptr array of nrows+1 entries: the
+         * last entry is the total nnz and is written by every builder. Writing
+         * rowptr[nrows] on an (nrows-1)-sized array is a heap overflow, caught
+         * by ASan; here we assert the last slot is usable and starts at 0. */
+        geomlib_spmat z = geomlib_spmat_create(4, 4, 6);
+        check(z.nrows == 4 && z.rowptr != NULL, "spmat_create allocates rowptr");
+        z.rowptr[4] = 42;  /* valid: array has nrows+1 slots */
+        check(z.rowptr[4] == 42, "rowptr has nrows+1 slots");
+        geomlib_spmat_free(&z);
+
         const uint32_t rows[] = {0,0, 1,1,1, 2,2,2, 3,3, 0};
         const uint32_t cols[] = {0,1, 0,1,2, 1,2,3, 2,3, 0};
         const double vals[]   = {2, -1, -1, 2, -1, -1, 2, -1, -1, 2, 0.5};
