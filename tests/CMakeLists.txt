@@ -846,6 +846,9 @@ add_executable(test_tsdf test_tsdf.cpp)
 target_link_libraries(test_tsdf PRIVATE geomlib)
 add_test(NAME test_tsdf COMMAND test_tsdf)
 
+add_executable(test_sensor_sim test_sensor_sim.cpp)
+target_link_libraries(test_sensor_sim PRIVATE geomlib)
+add_test(NAME test_sensor_sim COMMAND test_sensor_sim)
 
 
 add_executable(test_gjk test_gjk.cpp)
