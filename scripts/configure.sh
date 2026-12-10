@@ -13,6 +13,8 @@ INSTALL_PREFIX=""
 EXTRA_CMAKE_ARGS=""
 WASM_BUILD="OFF"
 STRICT_C11="OFF"
+WITH_LIGHTRT=""
+WITH_TINYVDB=""
 
 # Print usage
 usage() {
@@ -28,6 +30,8 @@ Options:
     -p, --prefix PATH       Installation prefix
     --wasm                  Configure the Emscripten WebAssembly build
     --strict-c11            Enforce strict C11 (-pedantic -Werror) in CI
+    --no-lightrt            Do not use the lightrt ray-tracing backend
+    --no-tinyvdb            Do not use the tinyvdb sparse-volume backend
     --cmake-args ARGS       Additional CMake arguments
 
 Examples:
@@ -73,6 +77,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --strict-c11)
             STRICT_C11="ON"
+            shift
+            ;;
+        --no-lightrt)
+            WITH_LIGHTRT="OFF"
+            shift
+            ;;
+        --no-tinyvdb)
+            WITH_TINYVDB="OFF"
             shift
             ;;
         --cmake-args)
@@ -128,6 +140,12 @@ if [ -n "$INSTALL_PREFIX" ]; then
     CMAKE_CMD="$CMAKE_CMD -DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
 fi
 
+if [ -n "$WITH_LIGHTRT" ]; then
+    CMAKE_CMD="$CMAKE_CMD -DGEOMLIB_WITH_LIGHTRT=$WITH_LIGHTRT"
+fi
+if [ -n "$WITH_TINYVDB" ]; then
+    CMAKE_CMD="$CMAKE_CMD -DGEOMLIB_WITH_TINYVDB=$WITH_TINYVDB"
+fi
 if [ -n "$EXTRA_CMAKE_ARGS" ]; then
     CMAKE_CMD="$CMAKE_CMD $EXTRA_CMAKE_ARGS"
 fi

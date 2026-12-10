@@ -202,4 +202,6 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_geodesic_mmp.c
     ${GEOMLIB_ROOT}/src/geomlib_metric.c
     ${GEOMLIB_ROOT}/src/geomlib_tangent.c
+    ${GEOMLIB_ROOT}/src/geomlib_parallel.c
+    ${GEOMLIB_ROOT}/src/geomlib_accel.c
 )

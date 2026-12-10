@@ -1,0 +1,6 @@
+[submodule "third_party/lightrt"]
+	path = third_party/lightrt
+	url = git@github.com:lighttransport/lightrt
+[submodule "third_party/tinyvdb"]
+	path = third_party/tinyvdb
+	url = git@github.com:syoyo/tinyvdb
