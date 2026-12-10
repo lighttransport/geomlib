@@ -322,84 +322,46 @@ double geomlib_mc_estimate_variance(
  * ============================================================================ */
 
 geomlib_vec3 geomlib_closest_point_triangle(
-    geomlib_vec3 query,
-    geomlib_vec3 v0,
-    geomlib_vec3 v1,
-    geomlib_vec3 v2
+    geomlib_vec3 p,
+    geomlib_vec3 a,
+    geomlib_vec3 b,
+    geomlib_vec3 c
 ) {
-    /* Based on Real-Time Collision Detection by Christer Ericson */
-    geomlib_vec3 edge0 = geomlib_vec3_sub(v1, v0);
-    geomlib_vec3 edge1 = geomlib_vec3_sub(v2, v0);
-    geomlib_vec3 v0_to_p = geomlib_vec3_sub(query, v0);
-
-    float a = geomlib_vec3_dot(edge0, edge0);
-    float b = geomlib_vec3_dot(edge0, edge1);
-    float c = geomlib_vec3_dot(edge1, edge1);
-    float d = geomlib_vec3_dot(edge0, v0_to_p);
-    float e = geomlib_vec3_dot(edge1, v0_to_p);
-
-    float det = a * c - b * b;
-    float s = c * d - b * e;
-    float t = a * e - b * d;
-
-    if (s + t <= det) {
-        if (s < 0.0f) {
-            if (t < 0.0f) {
-                /* Region 4: closest to v0 */
-                s = 0.0f;
-                t = 0.0f;
-            } else {
-                /* Region 3: closest to edge v0-v2 */
-                s = 0.0f;
-                t = (e >= 0.0f) ? 0.0f : ((e <= -c) ? 1.0f : -e / c);
-            }
-        } else if (t < 0.0f) {
-            /* Region 5: closest to edge v0-v1 */
-            t = 0.0f;
-            s = (d >= 0.0f) ? 0.0f : ((d <= -a) ? 1.0f : -d / a);
-        } else {
-            /* Region 0: interior point */
-            float inv_det = 1.0f / det;
-            s *= inv_det;
-            t *= inv_det;
-        }
-    } else {
-        if (s < 0.0f) {
-            /* Region 2: closest to edge v1-v2 */
-            float tmp0 = b + d;
-            float tmp1 = c + e;
-            if (tmp1 > tmp0) {
-                float numer = tmp1 - tmp0;
-                float denom = a - 2.0f * b + c;
-                s = (numer >= denom) ? 1.0f : numer / denom;
-                t = 1.0f - s;
-            } else {
-                s = 0.0f;
-                t = (tmp1 <= 0.0f) ? 1.0f : ((e >= 0.0f) ? 0.0f : -e / c);
-            }
-        } else if (t < 0.0f) {
-            /* Region 6: closest to edge v0-v1 */
-            t = 0.0f;
-            s = (d >= 0.0f) ? 0.0f : ((d <= -a) ? 1.0f : -d / a);
-        } else {
-            /* Region 1: closest to edge v1-v2 */
-            float numer = (c + e) - (b + d);
-            if (numer <= 0.0f) {
-                s = 0.0f;
-            } else {
-                float denom = a - 2.0f * b + c;
-                s = (numer >= denom) ? 1.0f : numer / denom;
-            }
-            t = 1.0f - s;
-        }
+    /* Voronoi-region classification of p against vertices, edges and face. */
+    geomlib_vec3 ab = geomlib_vec3_sub(b, a), ac = geomlib_vec3_sub(c, a);
+    geomlib_vec3 ap = geomlib_vec3_sub(p, a);
+    float d1 = geomlib_vec3_dot(ab, ap), d2 = geomlib_vec3_dot(ac, ap);
+    geomlib_vec3 bp, cp;
+    float d3, d4, d5, d6, va, vb, vc, v, w, denom;
+    if (d1 <= 0.0f && d2 <= 0.0f) return a;
+    bp = geomlib_vec3_sub(p, b);
+    d3 = geomlib_vec3_dot(ab, bp);
+    d4 = geomlib_vec3_dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) return b;
+    vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        v = d1 / (d1 - d3);
+        return geomlib_vec3_add(a, geomlib_vec3_mul(ab, v));
     }
-
-    /* Compute closest point */
-    geomlib_vec3 result = v0;
-    result = geomlib_vec3_add(result, geomlib_vec3_mul(edge0, s));
-    result = geomlib_vec3_add(result, geomlib_vec3_mul(edge1, t));
-
-    return result;
+    cp = geomlib_vec3_sub(p, c);
+    d5 = geomlib_vec3_dot(ab, cp);
+    d6 = geomlib_vec3_dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) return c;
+    vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        w = d2 / (d2 - d6);
+        return geomlib_vec3_add(a, geomlib_vec3_mul(ac, w));
+    }
+    va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return geomlib_vec3_add(b, geomlib_vec3_mul(geomlib_vec3_sub(c, b), w));
+    }
+    denom = va + vb + vc;
+    if (!(denom > 0.0f)) return a; /* degenerate triangle */
+    v = vb / denom;
+    w = vc / denom;
+    return geomlib_vec3_add(a, geomlib_vec3_add(geomlib_vec3_mul(ab, v), geomlib_vec3_mul(ac, w)));
 }
 
 geomlib_vec3 geomlib_closest_point_mesh(

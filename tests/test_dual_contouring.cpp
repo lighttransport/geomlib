@@ -35,7 +35,9 @@ int main(void)
         /* Exact volume pins the QEF cross-term q->b += weight*d*v (not /d);
          * the approximate check above is too loose to catch that. */
         check(out.triangle_count == 5376, "exact dual-contouring triangle count");
-        check(std::fabs(vol - 4.0884) < 1e-3, "exact dual-contouring volume");
+        /* Re-pinned after the closest-point-on-triangle fix (was 4.0884 with
+         * wrong distances from face interiors). */
+        check(std::fabs(vol - 4.1145) < 1e-3, "exact dual-contouring volume");
         geomlib_manifold_analysis_free(&a);
         geomlib_trimesh_free(&out);
     }

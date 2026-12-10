@@ -841,3 +841,18 @@ add_test(NAME test_accel COMMAND test_accel)
 add_executable(test_mcgp test_mcgp.cpp)
 target_link_libraries(test_mcgp PRIVATE geomlib)
 add_test(NAME test_mcgp COMMAND test_mcgp)
+
+
+
+
+
+
+
+
+
+add_executable(test_closest_point_triangle test_closest_point_triangle.cpp)
+target_link_libraries(test_closest_point_triangle PRIVATE geomlib)
+add_test(NAME test_closest_point_triangle COMMAND test_closest_point_triangle)
+
+
+
