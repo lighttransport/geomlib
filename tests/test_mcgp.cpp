@@ -1,0 +1,191 @@
+/* Monte Carlo PDE solver tests against analytic solutions. */
+#include <float.h>
+#include <geomlib/geomlib.h>
+#include <geomlib/geomlib_mcgp.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <vector>
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
+
+/* Estimates must agree within 4 standard errors plus a small geometric
+ * tolerance (polygonal boundary, ε-shell). */
+static bool close_mc(float est, float se, float exact, float tol) {
+    bool ok = fabsf(est - exact) <= 4.0f * se + tol;
+    if (!ok) fprintf(stderr, "  est=%g se=%g exact=%g\n", est, se, exact);
+    return ok;
+}
+
+/* ---- problems ---- */
+static float g_saddle(geomlib_vec3 p, void *) { return p.x * p.x - p.y * p.y + p.z; }
+static float g_bowl(geomlib_vec3 p, void *) { return 1.0f - (p.x * p.x + p.y * p.y + p.z * p.z); }
+static float f_six(geomlib_vec3, void *) { return 6.0f; }
+static float g_expx(geomlib_vec3 p, void *u) { return expf(*(float *)u * p.x); }
+static float g_x(geomlib_vec3 p, void *) { return p.x; }
+static float g_xy(geomlib_vec3 p, void *) { return p.x + p.y; }
+static float h_xy(geomlib_vec3, geomlib_vec3 n, void *) { return n.x + n.y; } /* ∇(x+y)·n */
+
+/* Unit-cube face [-1,1]^3 with outward normal along +/-axis, subdivided s x s. */
+static void add_face(geomlib_trimesh *m, int axis, float sign, int s) {
+    int u = (axis + 1) % 3, v = (axis + 2) % 3;
+    uint32_t base = (uint32_t)m->vertex_count;
+    for (int j = 0; j <= s; ++j)
+        for (int i = 0; i <= s; ++i) {
+            float c[3];
+            c[axis] = sign;
+            c[u] = -1.0f + 2.0f * i / s;
+            c[v] = -1.0f + 2.0f * j / s;
+            geomlib_trimesh_add_vertex(m, geomlib_vec3_create(c[0], c[1], c[2]), NULL, NULL);
+        }
+    for (int j = 0; j < s; ++j)
+        for (int i = 0; i < s; ++i) {
+            uint32_t a = base + j * (s + 1) + i, b = a + 1, c = a + (s + 1), d = c + 1;
+            /* (u, v, axis) is right-handed, so CCW in (u, v) faces +axis. */
+            if (sign > 0) {
+                geomlib_trimesh_add_triangle(m, a, b, d);
+                geomlib_trimesh_add_triangle(m, a, d, c);
+            } else {
+                geomlib_trimesh_add_triangle(m, a, d, b);
+                geomlib_trimesh_add_triangle(m, a, c, d);
+            }
+        }
+}
+
+static void test_wos_laplace(const geomlib_mcgp_scene *s) {
+    geomlib_mcgp_problem pb = {g_saddle, NULL, NULL, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 2000;
+    geomlib_vec3 pts[4] = {{0, 0, 0}, {0.3f, -0.2f, 0.1f}, {-0.5f, 0.4f, 0.2f}, {0.1f, 0.6f, -0.5f}};
+    float v[4], se[4];
+    CHECK(geomlib_mcgp_solve(s, &pb, &pr, pts, 4, v, se) == GEOMLIB_MCGP_SUCCESS);
+    for (int i = 0; i < 4; ++i) CHECK(close_mc(v[i], se[i], g_saddle(pts[i], NULL), 0.02f));
+    /* Determinism: same seed, different thread count -> identical. */
+    float v2[4];
+    pr.num_threads = 1;
+    geomlib_mcgp_solve(s, &pb, &pr, pts, 4, v2, NULL);
+    for (int i = 0; i < 4; ++i) CHECK(v[i] == v2[i]);
+}
+
+static void test_wos_poisson(const geomlib_mcgp_scene *s) {
+    geomlib_mcgp_problem pb = {g_bowl, NULL, f_six, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 4000;
+    geomlib_vec3 pts[2] = {{0, 0, 0}, {0.4f, 0.2f, -0.3f}};
+    float v[2], se[2];
+    geomlib_mcgp_solve(s, &pb, &pr, pts, 2, v, se);
+    for (int i = 0; i < 2; ++i) CHECK(close_mc(v[i], se[i], g_bowl(pts[i], NULL), 0.03f));
+}
+
+static void test_wos_screened(const geomlib_mcgp_scene *s) {
+    float lam = 1.5f;
+    geomlib_mcgp_problem pb = {g_expx, NULL, NULL, lam * lam, &lam};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 4000;
+    geomlib_vec3 pts[2] = {{0, 0, 0}, {0.5f, 0.1f, 0.0f}};
+    float v[2], se[2];
+    geomlib_mcgp_solve(s, &pb, &pr, pts, 2, v, se);
+    for (int i = 0; i < 2; ++i) CHECK(close_mc(v[i], se[i], g_expx(pts[i], &lam), 0.03f));
+}
+
+static void test_gradient(const geomlib_mcgp_scene *s) {
+    geomlib_mcgp_problem pb = {g_saddle, NULL, NULL, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 4000;
+    geomlib_vec3 p = {0.2f, 0.1f, 0.0f}, g;
+    CHECK(geomlib_mcgp_solve_gradient(s, &pb, &pr, &p, 1, &g) == GEOMLIB_MCGP_SUCCESS);
+    printf("  grad=(%g %g %g) exact=(0.4 -0.2 1)\n", g.x, g.y, g.z);
+    CHECK(fabsf(g.x - 0.4f) < 0.1f && fabsf(g.y + 0.2f) < 0.1f && fabsf(g.z - 1.0f) < 0.1f);
+
+    /* Poisson gradient: u = 1 - |x|^2, grad = -2x. */
+    geomlib_mcgp_problem pp = {g_bowl, NULL, f_six, 0.0f, NULL};
+    geomlib_vec3 q = {0.3f, 0.0f, -0.2f}, gq;
+    geomlib_mcgp_solve_gradient(s, &pp, &pr, &q, 1, &gq);
+    printf("  poisson grad=(%g %g %g) exact=(-0.6 0 0.4)\n", gq.x, gq.y, gq.z);
+    CHECK(fabsf(gq.x + 0.6f) < 0.12f && fabsf(gq.y) < 0.12f && fabsf(gq.z - 0.4f) < 0.12f);
+    pp.screening = 1.0f;
+    CHECK(geomlib_mcgp_solve_gradient(s, &pp, &pr, &q, 1, &gq) == GEOMLIB_MCGP_ERROR_INVALID);
+}
+
+static void test_grid(const geomlib_mcgp_scene *s) {
+    geomlib_mcgp_problem pb = {g_saddle, NULL, NULL, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 64;
+    geomlib_mcgp_grid g;
+    CHECK(geomlib_mcgp_solve_grid(s, &pb, &pr, 0.5f, 2, 1.0f, &g) == GEOMLIB_MCGP_SUCCESS);
+    size_t fine = 0, bad = 0;
+    for (size_t i = 0; i < g.count; ++i) {
+        if (g.level[i] > 0) ++fine;
+        float h = g.cell / (float)(1u << g.level[i]);
+        geomlib_vec3 p = g.position[i];
+        CHECK(fabsf(p.x - (g.origin.x + (g.ijk[3 * i] + 0.5f) * h)) < 1e-5f);
+        if (!close_mc(g.value[i], g.stderr_value[i], g_saddle(p, NULL), 0.05f)) ++bad;
+    }
+    printf("  grid samples=%zu refined=%zu outliers=%zu\n", g.count, fine, bad);
+    CHECK(g.count > 20 && fine > 0 && bad <= g.count / 50 + 1);
+    geomlib_mcgp_grid_free(&g);
+}
+
+static void test_wost_mixed() {
+    /* Cube [-1,1]^3: Dirichlet on x = +/-1, Neumann on the y and z faces. */
+    geomlib_trimesh dm, nm;
+    geomlib_trimesh_init(&dm, 0, 0);
+    geomlib_trimesh_init(&nm, 0, 0);
+    add_face(&dm, 0, 1.0f, 4);
+    add_face(&dm, 0, -1.0f, 4);
+    add_face(&nm, 1, 1.0f, 4);
+    add_face(&nm, 1, -1.0f, 4);
+    add_face(&nm, 2, 1.0f, 4);
+    add_face(&nm, 2, -1.0f, 4);
+    geomlib_mcgp_scene *s = geomlib_mcgp_scene_create(&dm, &nm);
+    CHECK(s != NULL);
+    if (!s) return;
+
+    /* Silhouette distance: from the centre of a convex box seen from inside,
+     * every face is front-facing, so only the open rim (boundary edges where
+     * the Neumann part meets the Dirichlet faces) is a silhouette. */
+    float ds = geomlib_mcgp_silhouette_distance(s, geomlib_vec3_create(0, 0, 0));
+    CHECK(fabsf(ds - sqrtf(2.0f)) < 1e-3f);
+
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 2000;
+    geomlib_vec3 pts[3] = {{0, 0, 0}, {0.5f, 0.3f, -0.6f}, {-0.4f, -0.8f, 0.7f}};
+    float v[3], se[3];
+
+    /* u = x: zero flux on the Neumann faces. */
+    geomlib_mcgp_problem p1 = {g_x, NULL, NULL, 0.0f, NULL};
+    CHECK(geomlib_mcgp_solve(s, &p1, &pr, pts, 3, v, se) == GEOMLIB_MCGP_SUCCESS);
+    for (int i = 0; i < 3; ++i) CHECK(close_mc(v[i], se[i], pts[i].x, 0.03f));
+
+    /* u = x + y: flux +/-1 on the y faces. */
+    geomlib_mcgp_problem p2 = {g_xy, h_xy, NULL, 0.0f, NULL};
+    pr.walks = 8000;
+    geomlib_mcgp_solve(s, &p2, &pr, pts, 3, v, se);
+    for (int i = 0; i < 3; ++i) CHECK(close_mc(v[i], se[i], pts[i].x + pts[i].y, 0.05f));
+
+    geomlib_mcgp_scene_free(s);
+    geomlib_trimesh_free(&dm);
+    geomlib_trimesh_free(&nm);
+}
+
+int main() {
+    geomlib_trimesh sphere;
+    geomlib_trimesh_init(&sphere, 0, 0);
+    geomlib_create_sphere(&sphere, 1.0f, 96, 48);
+    geomlib_mcgp_scene *s = geomlib_mcgp_scene_create(&sphere, NULL);
+    CHECK(s != NULL);
+    CHECK(geomlib_mcgp_scene_create(NULL, NULL) == NULL);
+    CHECK(geomlib_mcgp_silhouette_distance(s, geomlib_vec3_create(0, 0, 0)) == FLT_MAX);
+    printf("WoS Laplace\n");    test_wos_laplace(s);
+    printf("WoS Poisson\n");    test_wos_poisson(s);
+    printf("WoS screened\n");   test_wos_screened(s);
+    printf("WoS gradient\n");   test_gradient(s);
+    printf("multi-res grid\n"); test_grid(s);
+    geomlib_mcgp_scene_free(s);
+    geomlib_trimesh_free(&sphere);
+    printf("WoSt mixed BC\n");  test_wost_mixed();
+    if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
+    printf("test_mcgp: all passed\n");
+    return 0;
+}

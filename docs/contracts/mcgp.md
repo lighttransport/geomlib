@@ -1,0 +1,66 @@
+# Contract: Monte Carlo PDE solvers (Walk on Spheres / Walk on Stars)
+
+**Status:** implemented (Wave 4).
+
+## Source (papers only)
+
+- Rohan Sawhney, Keenan Crane, "Monte Carlo Geometry Processing: A Grid-Free
+  Approach to PDE-Based Methods on Volumetric Domains", SIGGRAPH 2020.
+- Rohan Sawhney, Bailey Miller, Ioannis Gkioulekas, Keenan Crane, "Walk on
+  Stars: A Grid-Free Monte Carlo Method for PDEs with Neumann Boundary
+  Conditions", SIGGRAPH 2023.
+- Mervin E. Muller, "Some Continuous Monte Carlo Methods for the Dirichlet
+  Problem", Ann. Math. Statist. 1956.
+
+## Specification
+
+Solves `Δu − σu = −f` in Ω with `u = g` on the Dirichlet mesh and
+`∂u/∂n = h` on the optional Neumann mesh (outward winding).
+
+- Step radius `R = min(d_Dirichlet, d_silhouette)`. Silhouette edges are
+  boundary edges and edges whose faces face x with opposite signs. Edge-on
+  faces count as silhouette, which is conservative: a smaller R is still a
+  valid star radius.
+- Next point: a uniform direction (the inward hemisphere on the Neumann
+  boundary), ray cast against the Neumann mesh up to R.
+- Source: radius sampled with CDF `3t² − 2t³` (pdf ∝ r²G), weight `R²/6`.
+- Screening: sphere-step weight `λR/sinh λR`. A boundary-hit weight
+  `(λt cosh λ(R−t) + sinh λ(R−t))/sinh λR` comes from `−∂G_σ/∂r`. The source
+  weight is multiplied by `G_σ/G_0`.
+- Neumann data: one area sample per step, weighted by `A·G_R(|z−x|)·h`,
+  doubled on the boundary (α = 1/2).
+- Gradient (σ = 0): antithetic first step on a ball free of any boundary, plus
+  the source gradient. The source gradient samples |y−x| with pdf ∝ 1 − (r/R)³
+  and has weight 3R/4.
+- Termination: within ε of the Dirichlet boundary, or at the step cap, where
+  the walk takes g at the closest Dirichlet point (biased).
+
+## API
+
+`geomlib_mcgp_scene_create/free`, `geomlib_mcgp_solve`,
+`geomlib_mcgp_solve_gradient`, `geomlib_mcgp_solve_grid` (adaptive multi-level
+cell-centre evaluation, refined near the boundary),
+`geomlib_mcgp_silhouette_distance`, `geomlib_mcgp_dirichlet_distance`.
+Parallel over query points; PCG32 stream per point, so results do not depend
+on the thread count. Rays use geomlib_accel (lightrt when built in).
+
+## Acceptance
+
+`tests/test_mcgp.cpp`, each check within 4 standard errors plus a geometric
+tolerance:
+- harmonic `x² − y² + z` on a sphere;
+- Poisson `1 − |x|²` with f = 6;
+- screened `exp(λx)`;
+- gradients of both;
+- mixed boundary conditions on a cube: `u = x` with insulated sides, and
+  `u = x + y` with ±1 flux;
+- the silhouette distance of an open box;
+- determinism across thread counts.
+
+## Lean target
+
+Not applicable (stochastic estimator).
+
+## WASM
+
+Yes (single-threaded; builtin BVH).

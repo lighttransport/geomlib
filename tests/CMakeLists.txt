@@ -838,3 +838,6 @@ add_executable(test_accel test_accel.cpp)
 target_link_libraries(test_accel PRIVATE geomlib)
 add_test(NAME test_accel COMMAND test_accel)
 
+add_executable(test_mcgp test_mcgp.cpp)
+target_link_libraries(test_mcgp PRIVATE geomlib)
+add_test(NAME test_mcgp COMMAND test_mcgp)
