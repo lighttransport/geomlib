@@ -206,6 +206,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_accel.c
     ${GEOMLIB_ROOT}/src/geomlib_mcgp.c
     ${GEOMLIB_ROOT}/src/geomlib_gjk.c
+    ${GEOMLIB_ROOT}/src/geomlib_ccd.c
     ${GEOMLIB_ROOT}/src/geomlib_hull3d.c
     ${GEOMLIB_ROOT}/src/geomlib_delaunay3d.c
 )
