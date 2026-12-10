@@ -33,6 +33,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [hull3d](hull3d.md) — done (Wave 4)
 - [ccd](ccd.md) — done (Wave 4)
 - [gjk](gjk.md) — done (Wave 4)
+- [tsdf](tsdf.md) — done (Wave 4)
 - [Mesh booleans](boolean.md) — done (Wave 2)
 - [Rigid ICP registration](registration.md) — done (Wave 2)
 - [Blue-noise surface sampling](bluenoise.md) — done (Wave 2)

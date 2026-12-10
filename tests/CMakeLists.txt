@@ -842,6 +842,9 @@ add_executable(test_mcgp test_mcgp.cpp)
 target_link_libraries(test_mcgp PRIVATE geomlib)
 add_test(NAME test_mcgp COMMAND test_mcgp)
 
+add_executable(test_tsdf test_tsdf.cpp)
+target_link_libraries(test_tsdf PRIVATE geomlib)
+add_test(NAME test_tsdf COMMAND test_tsdf)
 
 
 
@@ -868,3 +871,10 @@ add_executable(test_delaunay3d test_delaunay3d.cpp)
 target_link_libraries(test_delaunay3d PRIVATE geomlib)
 add_test(NAME test_delaunay3d COMMAND test_delaunay3d)
 
+# Exercise the tinyvdb export paths when the backend is built in.
+if(GEOMLIB_WITH_TINYVDB)
+    foreach(_t test_tsdf)
+        target_compile_definitions(${_t} PRIVATE GEOMLIB_HAVE_TINYVDB=1)
+        target_link_libraries(${_t} PRIVATE tinyvdb_mesh_ops)
+    endforeach()
+endif()
