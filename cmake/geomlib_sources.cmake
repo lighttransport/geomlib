@@ -211,6 +211,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_gjk.c
     ${GEOMLIB_ROOT}/src/geomlib_ccd.c
     ${GEOMLIB_ROOT}/src/geomlib_sphere_tree.c
+    ${GEOMLIB_ROOT}/src/geomlib_normal_orient.c
     ${GEOMLIB_ROOT}/src/geomlib_hull3d.c
     ${GEOMLIB_ROOT}/src/geomlib_delaunay3d.c
 )

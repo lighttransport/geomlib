@@ -866,6 +866,9 @@ add_executable(test_sphere_tree test_sphere_tree.cpp)
 target_link_libraries(test_sphere_tree PRIVATE geomlib)
 add_test(NAME test_sphere_tree COMMAND test_sphere_tree)
 
+add_executable(test_normal_orient test_normal_orient.cpp)
+target_link_libraries(test_normal_orient PRIVATE geomlib)
+add_test(NAME test_normal_orient COMMAND test_normal_orient)
 
 
 add_executable(test_closest_point_triangle test_closest_point_triangle.cpp)

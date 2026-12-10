@@ -31,6 +31,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Monte Carlo PDE solvers](mcgp.md) — done (Wave 4)
 - [delaunay3d](delaunay3d.md) — done (Wave 4)
 - [hull3d](hull3d.md) — done (Wave 4)
+- [normal_orient](normal_orient.md) — done (Wave 4)
 - [sphere_tree](sphere_tree.md) — done (Wave 4)
 - [ccd](ccd.md) — done (Wave 4)
 - [gjk](gjk.md) — done (Wave 4)
