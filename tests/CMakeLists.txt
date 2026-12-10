@@ -862,6 +862,9 @@ add_executable(test_ccd test_ccd.cpp)
 target_link_libraries(test_ccd PRIVATE geomlib)
 add_test(NAME test_ccd COMMAND test_ccd)
 
+add_executable(test_sphere_tree test_sphere_tree.cpp)
+target_link_libraries(test_sphere_tree PRIVATE geomlib)
+add_test(NAME test_sphere_tree COMMAND test_sphere_tree)
 
 
 

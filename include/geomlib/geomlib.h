@@ -224,6 +224,7 @@
 #include "geomlib_tangent.h"
 #include "geomlib_delaunay3d.h"
 #include "geomlib_hull3d.h"
+#include "geomlib_sphere_tree.h"
 #include "geomlib_ccd.h"
 #include "geomlib_gjk.h"
 #include "geomlib_swept_volume.h"
