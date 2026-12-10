@@ -845,6 +845,9 @@ add_test(NAME test_mcgp COMMAND test_mcgp)
 
 
 
+add_executable(test_gjk test_gjk.cpp)
+target_link_libraries(test_gjk PRIVATE geomlib)
+add_test(NAME test_gjk COMMAND test_gjk)
 
 
 

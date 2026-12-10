@@ -31,6 +31,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Monte Carlo PDE solvers](mcgp.md) — done (Wave 4)
 - [delaunay3d](delaunay3d.md) — done (Wave 4)
 - [hull3d](hull3d.md) — done (Wave 4)
+- [gjk](gjk.md) — done (Wave 4)
 - [Mesh booleans](boolean.md) — done (Wave 2)
 - [Rigid ICP registration](registration.md) — done (Wave 2)
 - [Blue-noise surface sampling](bluenoise.md) — done (Wave 2)
