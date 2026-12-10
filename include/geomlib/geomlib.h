@@ -226,6 +226,7 @@
 #include "geomlib_hull3d.h"
 #include "geomlib_ccd.h"
 #include "geomlib_gjk.h"
+#include "geomlib_swept_volume.h"
 #include "geomlib_sensor_sim.h"
 #include "geomlib_tsdf.h"
 #include "geomlib_mcgp.h"

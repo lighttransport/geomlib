@@ -850,6 +850,9 @@ add_executable(test_sensor_sim test_sensor_sim.cpp)
 target_link_libraries(test_sensor_sim PRIVATE geomlib)
 add_test(NAME test_sensor_sim COMMAND test_sensor_sim)
 
+add_executable(test_swept_volume test_swept_volume.cpp)
+target_link_libraries(test_swept_volume PRIVATE geomlib)
+add_test(NAME test_swept_volume COMMAND test_swept_volume)
 
 add_executable(test_gjk test_gjk.cpp)
 target_link_libraries(test_gjk PRIVATE geomlib)
@@ -876,7 +879,7 @@ add_test(NAME test_delaunay3d COMMAND test_delaunay3d)
 
 # Exercise the tinyvdb export paths when the backend is built in.
 if(GEOMLIB_WITH_TINYVDB)
-    foreach(_t test_tsdf)
+    foreach(_t test_tsdf test_swept_volume)
         target_compile_definitions(${_t} PRIVATE GEOMLIB_HAVE_TINYVDB=1)
         target_link_libraries(${_t} PRIVATE tinyvdb_mesh_ops)
     endforeach()

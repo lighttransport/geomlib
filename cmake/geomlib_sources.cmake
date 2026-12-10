@@ -207,6 +207,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_mcgp.c
     ${GEOMLIB_ROOT}/src/geomlib_tsdf.c
     ${GEOMLIB_ROOT}/src/geomlib_sensor_sim.c
+    ${GEOMLIB_ROOT}/src/geomlib_swept_volume.c
     ${GEOMLIB_ROOT}/src/geomlib_gjk.c
     ${GEOMLIB_ROOT}/src/geomlib_ccd.c
     ${GEOMLIB_ROOT}/src/geomlib_hull3d.c
