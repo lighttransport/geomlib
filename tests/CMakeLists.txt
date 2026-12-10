@@ -858,4 +858,7 @@ add_executable(test_hull3d test_hull3d.cpp)
 target_link_libraries(test_hull3d PRIVATE geomlib)
 add_test(NAME test_hull3d COMMAND test_hull3d)
 
+add_executable(test_delaunay3d test_delaunay3d.cpp)
+target_link_libraries(test_delaunay3d PRIVATE geomlib)
+add_test(NAME test_delaunay3d COMMAND test_delaunay3d)
 
