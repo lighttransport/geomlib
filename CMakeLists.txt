@@ -111,6 +111,8 @@ if(GEOMLIB_BUILD_BENCHMARKS)
     target_link_libraries(benchmark_sdf PRIVATE geomlib)
     add_executable(benchmark_tangent scripts/benchmark_tangent.c)
     target_link_libraries(benchmark_tangent PRIVATE geomlib)
+    add_executable(benchmark_accel scripts/benchmark_accel.c)
+    target_link_libraries(benchmark_accel PRIVATE geomlib)
 endif()
 
 # Installation

@@ -58,7 +58,7 @@ cd build/tests
 ./test_bvh         # BVH and ray tracing tests
 ```
 
-The suite now has 27 registered tests, including `test_predicates`,
+The suite now has 222 registered tests, including `test_predicates`,
 `test_sparse`, `test_io` and `test_distance`. WebAssembly builds are configured
 with `./scripts/configure.sh --wasm` and checked with `node web/smoke.mjs`.
 

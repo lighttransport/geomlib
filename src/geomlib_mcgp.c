@@ -339,6 +339,92 @@ float geomlib_mcgp_dirichlet_distance(const geomlib_mcgp_scene *s, geomlib_vec3 
     return d;
 }
 
+/* Conservative distance to the Dirichlet boundary: best-first BVH search that
+ * stops once the smallest unexplored node distance (a lower bound on the true
+ * distance) reaches `ratio` times the best distance found. Any lower bound is a
+ * valid empty-ball radius for a walk step, and this avoids exhaustive search
+ * when many triangles are nearly equidistant (e.g. deep inside a sphere). */
+#define MCGP_HEAP_CAP 256
+static float dirichlet_lower_bound(const geomlib_mcgp_scene *s, geomlib_vec3 x, float ratio) {
+    const geomlib_bvh *b = &s->dbvh;
+    float hd[MCGP_HEAP_CAP];
+    uint32_t hn[MCGP_HEAP_CAP];
+    int size = 0;
+    float best2 = FLT_MAX, r2 = ratio * ratio;
+    float lo[3], hi[3];
+#define MCGP_NODE_D2(idx, out)                                                    \
+    do {                                                                          \
+        const geomlib_aabb *bb = &b->nodes[idx].bounds;                           \
+        lo[0] = bb->min.x; lo[1] = bb->min.y; lo[2] = bb->min.z;                  \
+        hi[0] = bb->max.x; hi[1] = bb->max.y; hi[2] = bb->max.z;                  \
+        out = box_dist2(lo, hi, x);                                               \
+    } while (0)
+    if (b->node_count == 0) return FLT_MAX;
+    MCGP_NODE_D2(0, hd[0]);
+    hn[0] = 0;
+    size = 1;
+    while (size > 0) {
+        /* Pop min. */
+        float d2 = hd[0];
+        uint32_t ni = hn[0];
+        const geomlib_bvh_node *n;
+        int i = 0;
+        --size;
+        hd[0] = hd[size];
+        hn[0] = hn[size];
+        for (;;) {
+            int l = 2 * i + 1, r = l + 1, m = i;
+            if (l < size && hd[l] < hd[m]) m = l;
+            if (r < size && hd[r] < hd[m]) m = r;
+            if (m == i) break;
+            { float td = hd[i]; uint32_t tn = hn[i]; hd[i] = hd[m]; hn[i] = hn[m]; hd[m] = td; hn[m] = tn; }
+            i = m;
+        }
+        if (d2 >= best2) break;               /* exact */
+        if (d2 >= r2 * best2) return sqrtf(d2); /* good enough lower bound */
+        n = &b->nodes[ni];
+        if (n->is_leaf) {
+            uint32_t k;
+            for (k = 0; k < n->data.leaf.primitive_count; ++k) {
+                uint32_t p = b->primitive_indices[n->data.leaf.primitive_offset + k];
+                const uint32_t *t = &b->mesh->indices[3 * p];
+                geomlib_vec3 c = geomlib_closest_point_triangle(x, b->mesh->vertices[t[0]],
+                                                                b->mesh->vertices[t[1]],
+                                                                b->mesh->vertices[t[2]]);
+                geomlib_vec3 dv = geomlib_vec3_sub(c, x);
+                float e2 = geomlib_vec3_dot(dv, dv);
+                if (e2 < best2) best2 = e2;
+            }
+        } else {
+            uint32_t ch[2];
+            int c;
+            ch[0] = n->data.interior.left_child;
+            ch[1] = n->data.interior.right_child;
+            for (c = 0; c < 2; ++c) {
+                float cd;
+                MCGP_NODE_D2(ch[c], cd);
+                if (cd >= best2) continue;
+                if (size == MCGP_HEAP_CAP) {
+                    /* Heap full: the smallest pending distance is a valid bound. */
+                    float m = cd < hd[0] ? cd : hd[0];
+                    return sqrtf(m < best2 ? m : best2);
+                }
+                i = size++;
+                hd[i] = cd;
+                hn[i] = ch[c];
+                while (i > 0 && hd[(i - 1) / 2] > hd[i]) {
+                    int p = (i - 1) / 2;
+                    float td = hd[i]; uint32_t tn = hn[i];
+                    hd[i] = hd[p]; hn[i] = hn[p]; hd[p] = td; hn[p] = tn;
+                    i = p;
+                }
+            }
+        }
+    }
+#undef MCGP_NODE_D2
+    return best2 == FLT_MAX ? FLT_MAX : sqrtf(best2);
+}
+
 static float neumann_distance(const geomlib_mcgp_scene *s, geomlib_vec3 x) {
     geomlib_vec3 c;
     float d = FLT_MAX;
@@ -431,10 +517,14 @@ static double walk(const mcgp_ctx *c, geomlib_vec3 x, geomlib_pcg32 *rng) {
     geomlib_vec3 n = geomlib_vec3_create(0, 0, 0), pd = x;
     uint32_t step;
     for (step = 0; step < c->pr->max_steps; ++step) {
-        float dD = FLT_MAX, R;
+        float dD, R;
         const geomlib_vec3 *inward = on_n ? &n : NULL;
-        geomlib_bvh_closest_point(&s->dbvh, x, &pd, &dD, NULL);
-        if (dD < c->eps) return acc + w * pb->dirichlet(pd, pb->user);
+        dD = dirichlet_lower_bound(s, x, 0.9f);
+        if (dD < c->eps) {
+            /* Exact query only for termination. */
+            geomlib_bvh_closest_point(&s->dbvh, x, &pd, &dD, NULL);
+            if (dD < c->eps) return acc + w * pb->dirichlet(pd, pb->user);
+        }
         R = dD;
         if (s->nmesh) {
             float dS = geomlib_mcgp_silhouette_distance(s, x);
