@@ -29,6 +29,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Parameterization completion](parameterization.md) — done (Wave 1)
 - [Wave 1 gap completion](wave1.md) — atlas, Catmull–Clark, repair, vcache — done
 - [Monte Carlo PDE solvers](mcgp.md) — done (Wave 4)
+- [hull3d](hull3d.md) — done (Wave 4)
 - [Mesh booleans](boolean.md) — done (Wave 2)
 - [Rigid ICP registration](registration.md) — done (Wave 2)
 - [Blue-noise surface sampling](bluenoise.md) — done (Wave 2)

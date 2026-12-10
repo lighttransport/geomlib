@@ -222,6 +222,7 @@
 #include "geomlib_geodesic_mmp.h"
 #include "geomlib_metric.h"
 #include "geomlib_tangent.h"
+#include "geomlib_hull3d.h"
 #include "geomlib_mcgp.h"
 #include "geomlib_accel.h"
 #include "geomlib_parallel.h"

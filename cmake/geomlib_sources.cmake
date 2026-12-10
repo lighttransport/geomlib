@@ -205,4 +205,5 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_parallel.c
     ${GEOMLIB_ROOT}/src/geomlib_accel.c
     ${GEOMLIB_ROOT}/src/geomlib_mcgp.c
+    ${GEOMLIB_ROOT}/src/geomlib_hull3d.c
 )

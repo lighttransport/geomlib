@@ -854,5 +854,8 @@ add_executable(test_closest_point_triangle test_closest_point_triangle.cpp)
 target_link_libraries(test_closest_point_triangle PRIVATE geomlib)
 add_test(NAME test_closest_point_triangle COMMAND test_closest_point_triangle)
 
+add_executable(test_hull3d test_hull3d.cpp)
+target_link_libraries(test_hull3d PRIVATE geomlib)
+add_test(NAME test_hull3d COMMAND test_hull3d)
 
 
