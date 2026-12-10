@@ -870,6 +870,9 @@ add_executable(test_normal_orient test_normal_orient.cpp)
 target_link_libraries(test_normal_orient PRIVATE geomlib)
 add_test(NAME test_normal_orient COMMAND test_normal_orient)
 
+add_executable(test_navmesh test_navmesh.cpp)
+target_link_libraries(test_navmesh PRIVATE geomlib)
+add_test(NAME test_navmesh COMMAND test_navmesh)
 
 add_executable(test_closest_point_triangle test_closest_point_triangle.cpp)
 target_link_libraries(test_closest_point_triangle PRIVATE geomlib)
