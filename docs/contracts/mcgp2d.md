@@ -1,0 +1,64 @@
+# Contract: 2D Monte Carlo PDE solver (walk on circles / Walk on Stars)
+
+**Status:** implemented (Wave 4).
+
+## Source (papers only)
+
+- Mervin E. Muller, "Some Continuous Monte Carlo Methods for the Dirichlet
+  Problem", Ann. Math. Statist. 1956.
+- Rohan Sawhney, Keenan Crane, "Monte Carlo Geometry Processing", SIGGRAPH 2020.
+- Rohan Sawhney, Bailey Miller, Ioannis Gkioulekas, Keenan Crane, "Walk on
+  Stars", SIGGRAPH 2023.
+- M. Abramowitz, I. Stegun, "Handbook of Mathematical Functions", 9.8.1–9.8.8
+  (polynomial approximations of I₀, I₁, K₀, K₁).
+
+## Problem
+
+−Δu + σu = f in a planar domain bounded by polylines; u = g on Dirichlet
+segments, ∂u/∂n = h on Neumann segments (n outward; the domain lies to the
+left of each Neumann segment).
+
+## Estimators
+
+- Circle step of radius R = min(Dirichlet distance, silhouette distance):
+  weight 1/I₀(λR), λ = √σ.
+- Source: r/R drawn with density 4u ln(1/u) (rejection, bound 4/e). Weight
+  R²/4 · G_σ(r)/G₀(r), with 2πG₀ = ln(R/r) and
+  2πG_σ = K₀(λr) − K₀(λR) I₀(λr)/I₀(λR).
+- Neumann hit at t < R: weight λt (K₁(λt) + K₀(λR) I₁(λt)/I₀(λR)). This is 1
+  for σ = 0 and equals 1/I₀(λR) at t = R, by the Wronskian. Rays are cast to
+  R(1 + 1e-4), so a segment tangent to the circle counts as a hit. Hit points
+  snap onto the segment.
+- Neumann flux: one length sample per step, weight (on boundary: ×2)
+  L · G_σ(|z − x|) · h(z), visible samples only.
+- Termination: within ε (default 1e-3 × bounding diagonal) of the Dirichlet
+  boundary, or at the step cap, where the nearest Dirichlet value is used.
+
+## Geometry
+
+- Segment BVH: median split, at most 4 segments per leaf. Exact closest
+  point, first ray hit.
+- Silhouette points: polyline endpoints and non-manifold vertices, plus
+  vertices whose two segments see x from opposite sides. The search is a
+  linear scan over the Neumann vertices.
+
+## Error and bias
+
+- Statistical error is reported as the standard error per point.
+- The ε shell gives an O(ε) bias. Example: about −0.003 for the Poisson
+  test with ε = 2e-3.
+- The polygon approximation of curved boundaries adds the sagitta error.
+- Results are deterministic per seed for any thread count.
+
+## Tests
+
+`tests/test_mcgp2d.cpp` checks:
+
+- the Bessel functions against reference values and the Wronskian;
+- the Laplace, Poisson, screened, and screened-Poisson problems on a
+  512-gon disk;
+- a mixed problem, u = x + y on the unit square with Neumann top and bottom;
+- determinism across thread counts;
+- invalid input.
+
+Set `W=<walks>` for high-precision runs.

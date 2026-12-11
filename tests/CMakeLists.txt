@@ -901,3 +901,7 @@ add_test(NAME test_predicates_hard COMMAND test_predicates_hard)
 add_executable(test_bvh_robust test_bvh_robust.cpp)
 target_link_libraries(test_bvh_robust PRIVATE geomlib)
 add_test(NAME test_bvh_robust COMMAND test_bvh_robust)
+
+add_executable(test_mcgp2d test_mcgp2d.cpp)
+target_link_libraries(test_mcgp2d PRIVATE geomlib)
+add_test(NAME test_mcgp2d COMMAND test_mcgp2d)

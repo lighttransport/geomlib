@@ -1,0 +1,633 @@
+/* 2D grid-free Monte Carlo PDE solver (walk on circles / Walk on Stars).
+ * See include/geomlib/geomlib_mcgp2d.h and docs/contracts/mcgp2d.md. */
+#include "geomlib/geomlib_mcgp2d.h"
+#include "geomlib/geomlib_parallel.h"
+#include "geomlib/geomlib_random.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MC2_PI 3.14159265358979323846
+
+/* ---------------------------------------------------------------------------
+ * Modified Bessel functions: Abramowitz & Stegun 9.8.1-9.8.8.
+ * ------------------------------------------------------------------------- */
+
+double geomlib_bessel_i0(double x) {
+    double ax = fabs(x);
+    if (ax < 3.75) {
+        double t = x / 3.75, y = t * t;
+        return 1.0 + y * (3.5156229 + y * (3.0899424 + y * (1.2067492 +
+               y * (0.2659732 + y * (0.0360768 + y * 0.0045813)))));
+    } else {
+        double y = 3.75 / ax;
+        return (exp(ax) / sqrt(ax)) *
+               (0.39894228 + y * (0.01328592 + y * (0.00225319 + y * (-0.00157565 +
+                y * (0.00916281 + y * (-0.02057706 + y * (0.02635537 +
+                y * (-0.01647633 + y * 0.00392377))))))));
+    }
+}
+
+double geomlib_bessel_i1(double x) {
+    double ax = fabs(x), r;
+    if (ax < 3.75) {
+        double t = x / 3.75, y = t * t;
+        r = ax * (0.5 + y * (0.87890594 + y * (0.51498869 + y * (0.15084934 +
+            y * (0.02658733 + y * (0.00301532 + y * 0.00032411))))));
+    } else {
+        double y = 3.75 / ax;
+        r = 0.02282967 + y * (-0.02895312 + y * (0.01787654 - y * 0.00420059));
+        r = 0.39894228 + y * (-0.03988024 + y * (-0.00362018 + y * (0.00163801 +
+            y * (-0.01031555 + y * r))));
+        r *= exp(ax) / sqrt(ax);
+    }
+    return x < 0.0 ? -r : r;
+}
+
+double geomlib_bessel_k0(double x) {
+    if (x <= 2.0) {
+        double y = x * x / 4.0;
+        return (-log(x / 2.0) * geomlib_bessel_i0(x)) +
+               (-0.57721566 + y * (0.42278420 + y * (0.23069756 + y * (0.03488590 +
+                y * (0.00262698 + y * (0.00010750 + y * 0.0000074))))));
+    } else {
+        double y = 2.0 / x;
+        return (exp(-x) / sqrt(x)) *
+               (1.25331414 + y * (-0.07832358 + y * (0.02189568 + y * (-0.01062446 +
+                y * (0.00587872 + y * (-0.00251540 + y * 0.00053208))))));
+    }
+}
+
+double geomlib_bessel_k1(double x) {
+    if (x <= 2.0) {
+        double y = x * x / 4.0;
+        return (log(x / 2.0) * geomlib_bessel_i1(x)) +
+               (1.0 / x) * (1.0 + y * (0.15443144 + y * (-0.67278579 + y * (-0.18156897 +
+                y * (-0.01919402 + y * (-0.00110404 + y * (-0.00004686)))))));
+    } else {
+        double y = 2.0 / x;
+        return (exp(-x) / sqrt(x)) *
+               (1.25331414 + y * (0.23498619 + y * (-0.03655620 + y * (0.01504268 +
+                y * (-0.00780353 + y * (0.00325614 + y * (-0.00068245)))))));
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Segment BVH (binary, median split on the longer centroid axis).
+ * ------------------------------------------------------------------------- */
+
+typedef struct seg_node {
+    float lo[2], hi[2];
+    uint32_t left;  /* child index, or first segment when count > 0 */
+    uint32_t count; /* > 0: leaf */
+} seg_node;
+
+typedef struct seg_set {
+    geomlib_vec2 *a, *b; /* endpoints, in BVH order */
+    uint32_t *orig;      /* original segment index */
+    size_t n;
+    seg_node *nodes;
+    size_t node_count;
+    double total_length;
+    double *cdf; /* cumulative length, for flux sampling */
+} seg_set;
+
+#define SEG_LEAF 4
+#define SEG_STACK 64
+
+static void seg_bounds(const seg_set *s, size_t b, size_t e, seg_node *nd) {
+    size_t i;
+    nd->lo[0] = nd->lo[1] = FLT_MAX;
+    nd->hi[0] = nd->hi[1] = -FLT_MAX;
+    for (i = b; i < e; ++i) {
+        float xs[2] = {s->a[i].x, s->b[i].x}, ys[2] = {s->a[i].y, s->b[i].y};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            if (xs[k] < nd->lo[0]) nd->lo[0] = xs[k];
+            if (xs[k] > nd->hi[0]) nd->hi[0] = xs[k];
+            if (ys[k] < nd->lo[1]) nd->lo[1] = ys[k];
+            if (ys[k] > nd->hi[1]) nd->hi[1] = ys[k];
+        }
+    }
+}
+
+typedef struct seg_key {
+    float key;
+    uint32_t idx;
+} seg_key;
+
+static int seg_key_cmp(const void *pa, const void *pb) {
+    const seg_key *x = (const seg_key *)pa, *y = (const seg_key *)pb;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return (x->idx > y->idx) - (x->idx < y->idx);
+}
+
+static int seg_build(seg_set *s) {
+    size_t cap = s->n * 2 + 1, sp = 0;
+    size_t stack[SEG_STACK * 2];
+    seg_key *keys = (seg_key *)malloc(s->n * sizeof(seg_key));
+    geomlib_vec2 *ta = (geomlib_vec2 *)malloc(s->n * sizeof(geomlib_vec2));
+    geomlib_vec2 *tb = (geomlib_vec2 *)malloc(s->n * sizeof(geomlib_vec2));
+    uint32_t *to = (uint32_t *)malloc(s->n * sizeof(uint32_t));
+    s->nodes = (seg_node *)malloc(cap * sizeof(seg_node));
+    if (!keys || !ta || !tb || !to || !s->nodes) {
+        free(keys); free(ta); free(tb); free(to);
+        return 0;
+    }
+    s->node_count = 1;
+    s->nodes[0].left = 0;
+    s->nodes[0].count = (uint32_t)s->n;
+    stack[sp++] = 0;
+    while (sp) {
+        size_t id = stack[--sp], b, e, mid, i;
+        seg_node *nd = &s->nodes[id];
+        int axis;
+        b = nd->left;
+        e = b + nd->count;
+        seg_bounds(s, b, e, nd);
+        if (e - b <= SEG_LEAF || sp + 2 > SEG_STACK * 2) continue;
+        axis = (nd->hi[0] - nd->lo[0]) >= (nd->hi[1] - nd->lo[1]) ? 0 : 1;
+        for (i = b; i < e; ++i) {
+            keys[i - b].key = axis == 0 ? s->a[i].x + s->b[i].x : s->a[i].y + s->b[i].y;
+            keys[i - b].idx = (uint32_t)i;
+        }
+        qsort(keys, e - b, sizeof(seg_key), seg_key_cmp);
+        for (i = b; i < e; ++i) {
+            uint32_t k = keys[i - b].idx;
+            ta[i] = s->a[k];
+            tb[i] = s->b[k];
+            to[i] = s->orig[k];
+        }
+        memcpy(s->a + b, ta + b, (e - b) * sizeof(geomlib_vec2));
+        memcpy(s->b + b, tb + b, (e - b) * sizeof(geomlib_vec2));
+        memcpy(s->orig + b, to + b, (e - b) * sizeof(uint32_t));
+        mid = b + (e - b) / 2;
+        {
+            size_t l = s->node_count, r = s->node_count + 1;
+            s->node_count += 2;
+            s->nodes[l].left = (uint32_t)b;
+            s->nodes[l].count = (uint32_t)(mid - b);
+            s->nodes[r].left = (uint32_t)mid;
+            s->nodes[r].count = (uint32_t)(e - mid);
+            nd = &s->nodes[id];
+            nd->left = (uint32_t)l;
+            nd->count = 0;
+            stack[sp++] = l;
+            stack[sp++] = r;
+        }
+    }
+    free(keys); free(ta); free(tb); free(to);
+    return 1;
+}
+
+static float box_d2(const seg_node *nd, geomlib_vec2 p) {
+    float dx = 0.0f, dy = 0.0f;
+    if (p.x < nd->lo[0]) dx = nd->lo[0] - p.x; else if (p.x > nd->hi[0]) dx = p.x - nd->hi[0];
+    if (p.y < nd->lo[1]) dy = nd->lo[1] - p.y; else if (p.y > nd->hi[1]) dy = p.y - nd->hi[1];
+    return dx * dx + dy * dy;
+}
+
+static float point_seg_d2(geomlib_vec2 p, geomlib_vec2 a, geomlib_vec2 b, geomlib_vec2 *q) {
+    float ex = b.x - a.x, ey = b.y - a.y, l2 = ex * ex + ey * ey, t = 0.0f, dx, dy;
+    if (l2 > 0.0f) {
+        t = ((p.x - a.x) * ex + (p.y - a.y) * ey) / l2;
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    }
+    q->x = a.x + t * ex;
+    q->y = a.y + t * ey;
+    dx = p.x - q->x;
+    dy = p.y - q->y;
+    return dx * dx + dy * dy;
+}
+
+/* Nearest segment point (recursing rather than dropping on stack overflow). */
+static void seg_closest_from(const seg_set *s, uint32_t root, geomlib_vec2 p, float *best,
+                             geomlib_vec2 *bq, uint32_t *bseg) {
+    uint32_t stack[SEG_STACK];
+    int sp = 0;
+    stack[sp++] = root;
+    while (sp) {
+        const seg_node *nd = &s->nodes[stack[--sp]];
+        if (box_d2(nd, p) >= *best) continue;
+        if (nd->count) {
+            uint32_t i;
+            for (i = nd->left; i < nd->left + nd->count; ++i) {
+                geomlib_vec2 q;
+                float d2 = point_seg_d2(p, s->a[i], s->b[i], &q);
+                if (d2 < *best) { *best = d2; *bq = q; *bseg = i; }
+            }
+        } else {
+            uint32_t l = nd->left, r = nd->left + 1, near_c, far_c;
+            float dl = box_d2(&s->nodes[l], p), dr = box_d2(&s->nodes[r], p);
+            near_c = dl <= dr ? l : r;
+            far_c = dl <= dr ? r : l;
+            if (sp + 2 > SEG_STACK) {
+                seg_closest_from(s, far_c, p, best, bq, bseg);
+                seg_closest_from(s, near_c, p, best, bq, bseg);
+                continue;
+            }
+            stack[sp++] = far_c;
+            stack[sp++] = near_c;
+        }
+    }
+}
+
+static float seg_closest(const seg_set *s, geomlib_vec2 p, geomlib_vec2 *q) {
+    float best = FLT_MAX;
+    geomlib_vec2 bq = p;
+    uint32_t bs = 0;
+    if (!s->n) return FLT_MAX;
+    seg_closest_from(s, 0, p, &best, &bq, &bs);
+    if (q) *q = bq;
+    return sqrtf(best);
+}
+
+/* First hit of o + t d, t in (tmin, tmax); returns t or FLT_MAX. */
+static float seg_ray(const seg_set *s, geomlib_vec2 o, geomlib_vec2 d, float tmin, float tmax,
+                     uint32_t *hit_seg, float *hit_u) {
+    uint32_t stack[SEG_STACK];
+    int sp = 0;
+    float best = tmax;
+    int found = 0;
+    float inv[2];
+    if (!s->n) return FLT_MAX;
+    inv[0] = d.x != 0.0f ? 1.0f / d.x : 1e30f;
+    inv[1] = d.y != 0.0f ? 1.0f / d.y : 1e30f;
+    stack[sp++] = 0;
+    while (sp) {
+        const seg_node *nd = &s->nodes[stack[--sp]];
+        float t0x = (nd->lo[0] - o.x) * inv[0], t1x = (nd->hi[0] - o.x) * inv[0];
+        float t0y = (nd->lo[1] - o.y) * inv[1], t1y = (nd->hi[1] - o.y) * inv[1];
+        float tn = fmaxf(fminf(t0x, t1x), fminf(t0y, t1y));
+        float tf = fminf(fmaxf(t0x, t1x), fmaxf(t0y, t1y));
+        if (tf < tn || tf < tmin || tn > best) continue;
+        if (nd->count) {
+            uint32_t i;
+            for (i = nd->left; i < nd->left + nd->count; ++i) {
+                float ex = s->b[i].x - s->a[i].x, ey = s->b[i].y - s->a[i].y;
+                float den = d.x * ey - d.y * ex;
+                float wx = s->a[i].x - o.x, wy = s->a[i].y - o.y, t, u;
+                if (den == 0.0f) continue;
+                t = (wx * ey - wy * ex) / den;
+                u = (wx * d.y - wy * d.x) / den;
+                /* Slightly inclusive so a ray through a vertex shared by two
+                 * segments cannot slip between them by rounding. */
+                if (t > tmin && t < best && u >= -1e-5f && u <= 1.0f + 1e-5f) {
+                    best = t;
+                    *hit_seg = i;
+                    if (hit_u) *hit_u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+                    found = 1;
+                }
+            }
+        } else {
+            /* Median splits halve every node, so depth <= log2(n) + 1 and the
+             * stack (64) cannot overflow. */
+            stack[sp++] = nd->left;
+            stack[sp++] = nd->left + 1;
+        }
+    }
+    return found ? best : FLT_MAX;
+}
+
+static int seg_set_init(seg_set *s, const geomlib_vec2 *v, size_t nv, const uint32_t *idx, size_t n) {
+    size_t i;
+    memset(s, 0, sizeof(*s));
+    if (!n) return 1;
+    s->a = (geomlib_vec2 *)malloc(n * sizeof(geomlib_vec2));
+    s->b = (geomlib_vec2 *)malloc(n * sizeof(geomlib_vec2));
+    s->orig = (uint32_t *)malloc(n * sizeof(uint32_t));
+    s->cdf = (double *)malloc(n * sizeof(double));
+    if (!s->a || !s->b || !s->orig || !s->cdf) return 0;
+    for (i = 0; i < n; ++i) {
+        if (idx[2 * i] >= nv || idx[2 * i + 1] >= nv) return -1;
+        s->a[i] = v[idx[2 * i]];
+        s->b[i] = v[idx[2 * i + 1]];
+        if (!isfinite(s->a[i].x) || !isfinite(s->a[i].y) || !isfinite(s->b[i].x) ||
+            !isfinite(s->b[i].y))
+            return -1;
+        s->orig[i] = (uint32_t)i;
+    }
+    s->n = n;
+    if (!seg_build(s)) return 0;
+    for (i = 0; i < n; ++i) {
+        double ex = (double)s->b[i].x - s->a[i].x, ey = (double)s->b[i].y - s->a[i].y;
+        s->total_length += sqrt(ex * ex + ey * ey);
+        s->cdf[i] = s->total_length;
+    }
+    return 1;
+}
+
+static void seg_set_free(seg_set *s) {
+    free(s->a); free(s->b); free(s->orig); free(s->nodes); free(s->cdf);
+    memset(s, 0, sizeof(*s));
+}
+
+/* ---------------------------------------------------------------------------
+ * Scene
+ * ------------------------------------------------------------------------- */
+
+struct geomlib_mcgp2d_scene {
+    seg_set dir, neu;
+    /* Neumann polyline vertices with their incident segment directions, for
+     * the silhouette test: n_in = 0 marks an endpoint. */
+    geomlib_vec2 *nvert;
+    geomlib_vec2 *e_in, *e_out; /* incoming / outgoing segment vectors */
+    uint8_t *deg_in, *deg_out;
+    size_t nvert_count;
+    float diag;
+};
+
+geomlib_mcgp2d_scene *geomlib_mcgp2d_scene_create(const geomlib_vec2 *dv, size_t ndv,
+                                                  const uint32_t *ds, size_t nds,
+                                                  const geomlib_vec2 *nv, size_t nnv,
+                                                  const uint32_t *ns, size_t nns) {
+    geomlib_mcgp2d_scene *s;
+    float lo[2] = {FLT_MAX, FLT_MAX}, hi[2] = {-FLT_MAX, -FLT_MAX};
+    size_t i;
+    if (!dv || !ds || !nds || (nns && (!nv || !ns))) return NULL;
+    s = (geomlib_mcgp2d_scene *)calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    if (seg_set_init(&s->dir, dv, ndv, ds, nds) != 1 ||
+        seg_set_init(&s->neu, nv, nnv, ns, nns) != 1) {
+        geomlib_mcgp2d_scene_free(s);
+        return NULL;
+    }
+    if (nns) {
+        s->nvert_count = nnv;
+        s->nvert = (geomlib_vec2 *)malloc(nnv * sizeof(geomlib_vec2));
+        s->e_in = (geomlib_vec2 *)calloc(nnv, sizeof(geomlib_vec2));
+        s->e_out = (geomlib_vec2 *)calloc(nnv, sizeof(geomlib_vec2));
+        s->deg_in = (uint8_t *)calloc(nnv, 1);
+        s->deg_out = (uint8_t *)calloc(nnv, 1);
+        if (!s->nvert || !s->e_in || !s->e_out || !s->deg_in || !s->deg_out) {
+            geomlib_mcgp2d_scene_free(s);
+            return NULL;
+        }
+        memcpy(s->nvert, nv, nnv * sizeof(geomlib_vec2));
+        for (i = 0; i < nns; ++i) {
+            uint32_t a = ns[2 * i], b = ns[2 * i + 1];
+            geomlib_vec2 e = {nv[b].x - nv[a].x, nv[b].y - nv[a].y};
+            s->e_out[a] = e;
+            s->e_in[b] = e;
+            if (s->deg_out[a] < 255) s->deg_out[a]++;
+            if (s->deg_in[b] < 255) s->deg_in[b]++;
+        }
+    }
+    for (i = 0; i < s->dir.n; ++i) {
+        geomlib_vec2 p[2] = {s->dir.a[i], s->dir.b[i]};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            if (p[k].x < lo[0]) lo[0] = p[k].x;
+            if (p[k].x > hi[0]) hi[0] = p[k].x;
+            if (p[k].y < lo[1]) lo[1] = p[k].y;
+            if (p[k].y > hi[1]) hi[1] = p[k].y;
+        }
+    }
+    for (i = 0; i < s->neu.n; ++i) {
+        geomlib_vec2 p[2] = {s->neu.a[i], s->neu.b[i]};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            if (p[k].x < lo[0]) lo[0] = p[k].x;
+            if (p[k].x > hi[0]) hi[0] = p[k].x;
+            if (p[k].y < lo[1]) lo[1] = p[k].y;
+            if (p[k].y > hi[1]) hi[1] = p[k].y;
+        }
+    }
+    s->diag = sqrtf((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]));
+    if (!(s->diag > 0.0f)) s->diag = 1.0f;
+    return s;
+}
+
+void geomlib_mcgp2d_scene_free(geomlib_mcgp2d_scene *s) {
+    if (!s) return;
+    seg_set_free(&s->dir);
+    seg_set_free(&s->neu);
+    free(s->nvert); free(s->e_in); free(s->e_out); free(s->deg_in); free(s->deg_out);
+    free(s);
+}
+
+float geomlib_mcgp2d_dirichlet_distance(const geomlib_mcgp2d_scene *s, geomlib_vec2 x) {
+    return s ? seg_closest(&s->dir, x, NULL) : FLT_MAX;
+}
+
+static float cross2(geomlib_vec2 a, geomlib_vec2 b) { return a.x * b.y - a.y * b.x; }
+
+float geomlib_mcgp2d_silhouette_distance(const geomlib_mcgp2d_scene *s, geomlib_vec2 x) {
+    float best = FLT_MAX;
+    size_t i;
+    if (!s || !s->nvert_count) return FLT_MAX;
+    for (i = 0; i < s->nvert_count; ++i) {
+        geomlib_vec2 v = s->nvert[i], r = {x.x - v.x, x.y - v.y};
+        int sil;
+        float d2 = r.x * r.x + r.y * r.y;
+        if (d2 >= best) continue;
+        if (s->deg_in[i] + s->deg_out[i] == 0) continue;
+        if (s->deg_in[i] != 1 || s->deg_out[i] != 1) {
+            sil = 1; /* polyline endpoint or non-manifold vertex */
+        } else {
+            /* Side of x relative to each incident segment's supporting line. */
+            float si = cross2(s->e_in[i], r), so = cross2(s->e_out[i], r);
+            sil = (si > 0.0f) != (so > 0.0f);
+        }
+        if (sil) best = d2;
+    }
+    return best < FLT_MAX ? sqrtf(best) : FLT_MAX;
+}
+
+/* ---------------------------------------------------------------------------
+ * Walk
+ * ------------------------------------------------------------------------- */
+
+typedef struct mc2_ctx {
+    const geomlib_mcgp2d_scene *s;
+    const geomlib_mcgp2d_problem *pb;
+    const geomlib_mcgp_params *pr;
+    double lam;
+    float eps;
+} mc2_ctx;
+
+/* 1 / I0(λR): weight of a screened circle step. */
+static double screen_circle(double lam, double R) {
+    double z = lam * R;
+    if (z < 1e-8) return 1.0;
+    if (z > 700.0) return 0.0;
+    return 1.0 / geomlib_bessel_i0(z);
+}
+
+/* Weight of a step that stops on a Neumann segment at distance t < R. */
+static double screen_hit(double lam, double t, double R) {
+    double zr = lam * R, zt = lam * t;
+    if (zr < 1e-8) return 1.0;
+    if (zr > 700.0 || zt <= 0.0) return zt <= 0.0 ? 1.0 : 0.0;
+    return zt * (geomlib_bessel_k1(zt) +
+                 geomlib_bessel_k0(zr) * geomlib_bessel_i1(zt) / geomlib_bessel_i0(zr));
+}
+
+/* Disk Green's function at the centre, 2π-normalized away: 2π G(r). */
+static double green2(double lam, double r, double R) {
+    if (r <= 0.0 || r >= R) return 0.0;
+    if (lam * R < 1e-8) return log(R / r);
+    if (lam * R > 700.0) return geomlib_bessel_k0(lam * r);
+    return geomlib_bessel_k0(lam * r) -
+           geomlib_bessel_k0(lam * R) * geomlib_bessel_i0(lam * r) / geomlib_bessel_i0(lam * R);
+}
+
+/* r/R with density 4 u ln(1/u) on (0,1) (the Laplace disk Green's function
+ * times r), by rejection from the uniform density (bound 4/e). */
+static float sample_green_radius2(geomlib_pcg32 *rng) {
+    for (;;) {
+        float u = geomlib_pcg32_nextf(rng);
+        float a = geomlib_pcg32_nextf(rng);
+        if (u > 0.0f && a * (4.0f / 2.718281828f) <= 4.0f * u * -logf(u)) return u;
+    }
+}
+
+static geomlib_vec2 sample_dir2(geomlib_pcg32 *rng, const geomlib_vec2 *outward) {
+    float th = (float)(2.0 * MC2_PI) * geomlib_pcg32_nextf(rng);
+    geomlib_vec2 d = {cosf(th), sinf(th)};
+    if (outward && d.x * outward->x + d.y * outward->y > 0.0f) {
+        d.x = -d.x;
+        d.y = -d.y;
+    }
+    return d;
+}
+
+static geomlib_vec2 seg_normal(const seg_set *n, uint32_t i) {
+    float ex = n->b[i].x - n->a[i].x, ey = n->b[i].y - n->a[i].y, l = sqrtf(ex * ex + ey * ey);
+    geomlib_vec2 r = {0.0f, 0.0f};
+    if (l > 0.0f) { r.x = ey / l; r.y = -ex / l; }
+    return r;
+}
+
+static double walk2(const mc2_ctx *c, geomlib_vec2 x, geomlib_pcg32 *rng) {
+    const geomlib_mcgp2d_scene *s = c->s;
+    const geomlib_mcgp2d_problem *pb = c->pb;
+    const float tmin = 1e-6f * s->diag;
+    double acc = 0.0, w = 1.0;
+    int on_n = 0;
+    geomlib_vec2 n = {0.0f, 0.0f}, pd = x;
+    uint32_t step;
+    for (step = 0; step < c->pr->max_steps; ++step) {
+        const geomlib_vec2 *outw = on_n ? &n : NULL;
+        float R, dD = seg_closest(&s->dir, x, &pd);
+        if (dD < c->eps) return acc + w * pb->dirichlet(pd, pb->user);
+        R = dD;
+        if (s->neu.n) {
+            float dS = geomlib_mcgp2d_silhouette_distance(s, x);
+            if (dS < R) R = dS;
+            if (R < c->eps) R = c->eps;
+        }
+        if (pb->source) {
+            float r = sample_green_radius2(rng) * R;
+            geomlib_vec2 d = sample_dir2(rng, outw);
+            uint32_t hs;
+            if (!s->neu.n || seg_ray(&s->neu, x, d, tmin, r, &hs, NULL) == FLT_MAX) {
+                geomlib_vec2 y = {x.x + d.x * r, x.y + d.y * r};
+                double ratio = green2(c->lam, r, R) / log((double)R / r);
+                acc += w * ((double)R * R / 4.0) * ratio * pb->source(y, pb->user);
+            }
+        }
+        if (pb->neumann && s->neu.n && s->neu.total_length > 0.0) {
+            /* One length sample of the Neumann boundary. */
+            double u = geomlib_pcg32_nextd(rng) * s->neu.total_length;
+            size_t lo = 0, hi = s->neu.n - 1;
+            while (lo < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (s->neu.cdf[mid] < u) lo = mid + 1; else hi = mid;
+            }
+            {
+                float tt = geomlib_pcg32_nextf(rng);
+                geomlib_vec2 z = {s->neu.a[lo].x + tt * (s->neu.b[lo].x - s->neu.a[lo].x),
+                                  s->neu.a[lo].y + tt * (s->neu.b[lo].y - s->neu.a[lo].y)};
+                geomlib_vec2 dz = {z.x - x.x, z.y - x.y};
+                float dist = sqrtf(dz.x * dz.x + dz.y * dz.y);
+                if (dist < R && dist > 1e-6f * s->diag) {
+                    geomlib_vec2 dir = {dz.x / dist, dz.y / dist};
+                    uint32_t hs;
+                    int front = !on_n || dir.x * n.x + dir.y * n.y <= 1e-4f;
+                    if (front && seg_ray(&s->neu, x, dir, tmin, dist * (1.0f - 1e-4f), &hs, NULL) == FLT_MAX) {
+                        double a = on_n ? 2.0 : 1.0;
+                        acc += w * a * s->neu.total_length * green2(c->lam, dist, R) / (2.0 * MC2_PI) *
+                               pb->neumann(z, seg_normal(&s->neu, (uint32_t)lo), pb->user);
+                    }
+                }
+            }
+        }
+        {
+            geomlib_vec2 d = sample_dir2(rng, outw);
+            uint32_t hs = 0;
+            float hu = 0.0f;
+            /* Cast slightly past R: a Neumann segment at distance exactly R
+             * (tangent to the circle) must count as a hit, or rounding can
+             * land the walk just outside the domain. */
+            const float rcast = R * (1.0f + 1e-4f);
+            float t = s->neu.n ? seg_ray(&s->neu, x, d, tmin, rcast, &hs, &hu) : FLT_MAX;
+            if (t < rcast) {
+                if (t > R) t = R;
+                w *= screen_hit(c->lam, t, R);
+                /* Land exactly on the segment, never on its far side. */
+                x.x = s->neu.a[hs].x + hu * (s->neu.b[hs].x - s->neu.a[hs].x);
+                x.y = s->neu.a[hs].y + hu * (s->neu.b[hs].y - s->neu.a[hs].y);
+                n = seg_normal(&s->neu, hs);
+                on_n = 1;
+            } else {
+                w *= screen_circle(c->lam, R);
+                x.x += d.x * R;
+                x.y += d.y * R;
+                on_n = 0;
+            }
+        }
+        if (w < 1e-12) return acc;
+    }
+    seg_closest(&s->dir, x, &pd);
+    return acc + w * pb->dirichlet(pd, pb->user);
+}
+
+typedef struct solve2_job {
+    mc2_ctx c;
+    const geomlib_vec2 *pts;
+    float *val, *se;
+} solve2_job;
+
+static void solve2_range(size_t b, size_t e, unsigned tid, void *u) {
+    solve2_job *j = (solve2_job *)u;
+    size_t i;
+    (void)tid;
+    for (i = b; i < e; ++i) {
+        geomlib_pcg32 rng;
+        double sum = 0.0, sum2 = 0.0, nw = (double)j->c.pr->walks;
+        uint32_t k;
+        geomlib_pcg32_init(&rng, j->c.pr->seed, (uint64_t)i);
+        for (k = 0; k < j->c.pr->walks; ++k) {
+            double v = walk2(&j->c, j->pts[i], &rng);
+            sum += v;
+            sum2 += v * v;
+        }
+        j->val[i] = (float)(sum / nw);
+        if (j->se) {
+            double var = nw > 1.0 ? (sum2 - sum * sum / nw) / (nw - 1.0) : 0.0;
+            j->se[i] = (float)sqrt(var > 0.0 ? var / nw : 0.0);
+        }
+    }
+}
+
+int geomlib_mcgp2d_solve(const geomlib_mcgp2d_scene *s, const geomlib_mcgp2d_problem *pb,
+                         const geomlib_mcgp_params *pr, const geomlib_vec2 *pts, size_t n,
+                         float *values, float *se) {
+    solve2_job j;
+    if (!s || !pb || !pr || !pb->dirichlet || !(pb->screening >= 0.0f) || !pr->walks ||
+        (n && (!pts || !values)))
+        return GEOMLIB_MCGP_ERROR_INVALID;
+    j.c.s = s;
+    j.c.pb = pb;
+    j.c.pr = pr;
+    j.c.lam = sqrt((double)pb->screening);
+    j.c.eps = pr->epsilon > 0.0f ? pr->epsilon : 1e-3f * s->diag;
+    j.pts = pts;
+    j.val = values;
+    j.se = se;
+    geomlib_parallel_for(n, 1, pr->num_threads, solve2_range, &j);
+    return GEOMLIB_MCGP_SUCCESS;
+}

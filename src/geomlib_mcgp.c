@@ -484,8 +484,12 @@ static double walk(const mcgp_ctx *c, geomlib_vec3 x, geomlib_pcg32 *rng) {
         /* Move. */
         {
             geomlib_vec3 d = sample_dir(rng, inward), hp, hn;
-            float t = s->nmesh ? neumann_ray(c, x, d, R, &hp, &hn) : FLT_MAX;
-            if (t < R) {
+            /* Cast slightly past R: a Neumann face tangent to the sphere must
+             * count as a hit, or rounding can land the walk just outside. */
+            const float rcast = R * (1.0f + 1e-4f);
+            float t = s->nmesh ? neumann_ray(c, x, d, rcast, &hp, &hn) : FLT_MAX;
+            if (t < rcast) {
+                if (t > R) t = R;
                 w *= screen_hit(c->lam, t, R);
                 x = hp;
                 n = hn;

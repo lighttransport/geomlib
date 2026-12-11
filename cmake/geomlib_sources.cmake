@@ -215,4 +215,5 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_navmesh.c
     ${GEOMLIB_ROOT}/src/geomlib_hull3d.c
     ${GEOMLIB_ROOT}/src/geomlib_delaunay3d.c
+    ${GEOMLIB_ROOT}/src/geomlib_mcgp2d.c
 )
