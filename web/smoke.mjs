@@ -1015,6 +1015,18 @@ const wos = m.mcgpSolveLaplace(ball, [0, 0, 0, 0.3, -0.2, 0.1], harmonic, 2000, 
 check(wos.success && wos.values.length === 2, 'Walk on Spheres returns one value per point');
 check(Math.abs(wos.values[1] - harmonic(0.3, -0.2, 0.1)) < 4 * wos.stderr[1] + 0.03,
       'Walk on Spheres matches a harmonic function');
+{
+  /* 2D Poisson in the unit disk: -Δu = 4, u = 1 - |x|^2. */
+  const verts = [], segs = [], N = 256;
+  for (let i = 0; i < N; ++i) {
+    verts.push(Math.cos(2 * Math.PI * i / N), Math.sin(2 * Math.PI * i / N));
+    segs.push(i, (i + 1) % N);
+  }
+  const bowl = (x, y) => 1 - x * x - y * y;
+  const r2 = m.mcgp2dSolve(verts, segs, [0.3, 0.2], bowl, (x, y) => 4, 4000, 3);
+  check(r2.success && Math.abs(r2.values[0] - bowl(0.3, 0.2)) < 4 * r2.stderr[0] + 0.02,
+        '2D walk on circles matches a Poisson solution');
+}
 const cube = [];
 for (let i = 0; i < 4; ++i) for (let j = 0; j < 4; ++j) for (let k = 0; k < 4; ++k) cube.push(i, j, k);
 const dt = m.delaunay3d(cube, 1);

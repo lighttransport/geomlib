@@ -4803,6 +4803,47 @@ val mcgpSolveLaplace(const Mesh &boundary, val points_js, val g, uint32_t walks,
     return out;
 }
 
+// 2D walk on circles: Laplace / Poisson inside closed polylines.
+// `vertices` is flat [x0, y0, ...], `segments` flat index pairs, g(x, y) the
+// Dirichlet data; `f` (optional, null/undefined = 0) the source f(x, y).
+val mcgp2dSolve(val vertices_js, val segments_js, val points_js, val g, val f, uint32_t walks,
+                uint32_t seed) {
+    val out = val::object();
+    unsigned nv = vertices_js["length"].as<unsigned>() / 2, ns = segments_js["length"].as<unsigned>() / 2,
+             n = points_js["length"].as<unsigned>() / 2;
+    std::vector<geomlib_vec2> v(nv), pts(n);
+    std::vector<uint32_t> seg(2 * ns);
+    for (unsigned i = 0; i < nv; ++i)
+        v[i] = geomlib_vec2{vertices_js[2 * i].as<float>(), vertices_js[2 * i + 1].as<float>()};
+    for (unsigned i = 0; i < 2 * ns; ++i) seg[i] = segments_js[i].as<uint32_t>();
+    for (unsigned i = 0; i < n; ++i)
+        pts[i] = geomlib_vec2{points_js[2 * i].as<float>(), points_js[2 * i + 1].as<float>()};
+    geomlib_mcgp2d_scene *scene =
+        geomlib_mcgp2d_scene_create(v.data(), nv, seg.data(), ns, NULL, 0, NULL, 0);
+    if (!scene) { out.set("success", false); return out; }
+    /* The user pointer carries both JS functions. */
+    struct Fns { val g, f; } fns{g, f};
+    geomlib_mcgp2d_problem pb = {
+        [](geomlib_vec2 x, void *u) { return static_cast<Fns *>(u)->g(x.x, x.y).as<float>(); }, NULL,
+        (f.isNull() || f.isUndefined())
+            ? NULL
+            : [](geomlib_vec2 x, void *u) { return static_cast<Fns *>(u)->f(x.x, x.y).as<float>(); },
+        0.0f, &fns};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = walks ? walks : 256;
+    pr.seed = seed;
+    pr.num_threads = 1;
+    std::vector<float> val_(n), se(n);
+    int rc = geomlib_mcgp2d_solve(scene, &pb, &pr, pts.data(), n, val_.data(), se.data());
+    geomlib_mcgp2d_scene_free(scene);
+    val values = val::array(), errs = val::array();
+    for (unsigned i = 0; i < n; ++i) { values.call<void>("push", val_[i]); errs.call<void>("push", se[i]); }
+    out.set("success", rc == GEOMLIB_MCGP_SUCCESS);
+    out.set("values", values);
+    out.set("stderr", errs);
+    return out;
+}
+
 static std::vector<geomlib_vec3> flatToVec3(val a) {
     unsigned n = a["length"].as<unsigned>() / 3;
     std::vector<geomlib_vec3> p(n);
@@ -5151,6 +5192,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     // Geodesic Distances
     function("computeGeodesicDistances", &computeGeodesicDistances);
     function("mcgpSolveLaplace", &mcgpSolveLaplace);
+    function("mcgp2dSolve", &mcgp2dSolve);
     function("delaunay3d", &delaunay3d);
     function("convexHull3d", &convexHull3d, allow_raw_pointers());
     function("navmeshFindPath", &navmeshFindPath);
