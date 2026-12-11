@@ -131,6 +131,61 @@ int main() {
         geomlib_trimesh_free(&s2);
     }
 
+    /* ---- sparse (tinyvdb) path: capsule and rotation, same analytic volumes ---- */
+    {
+        geomlib_mat4 cap[2] = {pose(0, -1, 0, 0), pose(0, 1, 0, 0)};
+        geomlib_trimesh m;
+        size_t ne = 0;
+        int rc = geomlib_swept_volume_mesh_sparse(&sphere, cap, 2, &p, &m, &ne);
+#if defined(GEOMLIB_HAVE_TINYVDB)
+        CHECK(rc == GEOMLIB_SWEPT_SUCCESS);
+        if (rc == GEOMLIB_SWEPT_SUCCESS) {
+            double exact = (PI * R * R * 2.0 + 4.0 / 3.0 * PI * R * R * R) * vs_ratio;
+            double vol = mesh_volume(m);
+            float max_err = 0;
+            for (size_t i = 0; i < m.vertex_count; i++) {
+                geomlib_vec3 v = m.vertices[i];
+                float cx = fmaxf(-1.0f, fminf(1.0f, v.x));
+                float d = sqrtf((v.x - cx) * (v.x - cx) + v.y * v.y + v.z * v.z) - R;
+                max_err = fmaxf(max_err, fabsf(d));
+            }
+            printf("sparse capsule: poses=%zu tris=%zu vol=%g exact=%g max_err=%g\n", ne,
+                   m.triangle_count, vol, exact, max_err);
+            CHECK(fabs(vol / exact - 1) < 0.02);
+            CHECK(max_err < p.voxel_size);
+            geomlib_trimesh_free(&m);
+        }
+        const float r2 = 0.4f;
+        geomlib_trimesh s2;
+        CHECK(geomlib_create_sphere(&s2, r2, 64, 32) == GEOMLIB_MESH_SUCCESS);
+        for (size_t i = 0; i < s2.vertex_count; i++) s2.vertices[i].x += 1.0f;
+        geomlib_mat4 rot[3] = {pose(0, 0, 0, 0), pose((float)PI / 2, 0, 0, 0), pose((float)PI, 0, 0, 0)};
+        CHECK(geomlib_swept_volume_mesh_sparse(&s2, rot, 3, &p, &m, &ne) == GEOMLIB_SWEPT_SUCCESS);
+        double vol = mesh_volume(m);
+        double exact = (PI * r2 * r2 * PI * 1.0 + 4.0 / 3.0 * PI * r2 * r2 * r2) * vs_ratio;
+        printf("sparse rotation: poses=%zu vol=%g exact=%g\n", ne, vol, exact);
+        CHECK(fabs(vol / exact - 1) < 0.02);
+        geomlib_trimesh_free(&m);
+        geomlib_trimesh_free(&s2);
+
+        /* Long diagonal sweep: the dense bounding grid (~1e9 cells) is
+         * refused, geomlib_swept_volume_mesh falls back to the sparse path. */
+        geomlib_mat4 lng[2] = {pose(0, -15, -15, -15), pose(0, 15, 15, 15)};
+        geomlib_sdf big;
+        CHECK(geomlib_swept_volume_sdf(&sphere, lng, 2, &p, &big, NULL) == GEOMLIB_SWEPT_ERROR_MEMORY);
+        CHECK(geomlib_swept_volume_mesh(&sphere, lng, 2, &p, &m) == GEOMLIB_SWEPT_SUCCESS);
+        double L = sqrt(3.0) * 30.0;
+        double lexact = (PI * R * R * L + 4.0 / 3.0 * PI * R * R * R) * vs_ratio;
+        double lvol = mesh_volume(m);
+        printf("long sweep (sparse fallback): tris=%zu vol=%g exact=%g\n", m.triangle_count, lvol, lexact);
+        CHECK(fabs(lvol / lexact - 1) < 0.02);
+        geomlib_trimesh_free(&m);
+#else
+        (void)ne;
+        CHECK(rc == GEOMLIB_SWEPT_ERROR_UNAVAILABLE);
+#endif
+    }
+
     /* ---- single pose reproduces the mesh; invalid input ---- */
     {
         geomlib_mat4 one = pose(0, 0, 0, 0);

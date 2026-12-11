@@ -10,6 +10,7 @@
 
 #if defined(GEOMLIB_HAVE_TINYVDB)
 #include "tinyvdb_sparse.h"
+#include "tinyvdb_sparse_tools.h"
 #endif
 
 geomlib_swept_volume_params geomlib_swept_volume_params_default(void) {
@@ -115,52 +116,60 @@ static float box_distance(const geomlib_aabb *b, float x, float y, float z) {
     return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 
+/* S(p) = min over poses of the local mesh SDF; *start is the pose tried
+ * first (the last minimizer, for coherence between neighboring points). */
+static float eval_point(const eval_ctx *c, const float p[3], float vs, size_t *start) {
+    float best = FLT_MAX;
+    const size_t s0 = *start; /* fixed for this point: updating it mid-loop skips poses */
+    for (size_t kk = 0; kk < c->pose_count; kk++) {
+        size_t k = (s0 + kk) % c->pose_count;
+        const epose *e = &c->poses[k];
+        float dx = p[0] - e->center[0], dy = p[1] - e->center[1], dz = p[2] - e->center[2];
+        float lb = sqrtf(dx * dx + dy * dy + dz * dz) - c->radius;
+        if (lb >= best) continue;
+        float qx = p[0] - e->t[0], qy = p[1] - e->t[1], qz = p[2] - e->t[2];
+        geomlib_vec3 l = {e->R[0] * qx + e->R[3] * qy + e->R[6] * qz,
+                          e->R[1] * qx + e->R[4] * qy + e->R[7] * qz,
+                          e->R[2] * qx + e->R[5] * qy + e->R[8] * qz};
+        float d = geomlib_sdf_query_distance(c->local, l);
+        if (!(d < FLT_MAX) || !isfinite(d)) {
+            d = box_distance(&c->mesh_box, l.x, l.y, l.z);
+            if (d <= 0.0f) d = vs; /* cannot happen with padded local grid */
+        }
+        if (d < best) { best = d; *start = k; }
+    }
+    return best;
+}
+
 static void eval_rows(size_t begin, size_t end, unsigned tid, void *user) {
     (void)tid;
     eval_ctx *c = (eval_ctx *)user;
     geomlib_sdf *o = c->out;
     const uint32_t nx = o->resolution[0], ny = o->resolution[1];
     const float vs = o->voxel_size;
-    size_t start = 0; /* pose to try first: the last minimizer (coherence) */
+    size_t start = 0;
     for (size_t row = begin; row < end; row++) {
         size_t y = row % ny, z = row / ny;
         for (uint32_t x = 0; x < nx; x++) {
             float p[3] = {o->origin.x + ((float)x + 0.5f) * vs, o->origin.y + ((float)y + 0.5f) * vs,
                           o->origin.z + ((float)z + 0.5f) * vs};
-            float best = FLT_MAX;
-            for (size_t kk = 0; kk < c->pose_count; kk++) {
-                size_t k = (start + kk) % c->pose_count;
-                const epose *e = &c->poses[k];
-                float dx = p[0] - e->center[0], dy = p[1] - e->center[1], dz = p[2] - e->center[2];
-                float lb = sqrtf(dx * dx + dy * dy + dz * dz) - c->radius;
-                if (lb >= best) continue;
-                float qx = p[0] - e->t[0], qy = p[1] - e->t[1], qz = p[2] - e->t[2];
-                geomlib_vec3 l = {e->R[0] * qx + e->R[3] * qy + e->R[6] * qz,
-                                  e->R[1] * qx + e->R[4] * qy + e->R[7] * qz,
-                                  e->R[2] * qx + e->R[5] * qy + e->R[8] * qz};
-                float d = geomlib_sdf_query_distance(c->local, l);
-                if (!(d < FLT_MAX) || !isfinite(d)) {
-                    d = box_distance(&c->mesh_box, l.x, l.y, l.z);
-                    if (d <= 0.0f) d = vs; /* cannot happen with padded local grid */
-                }
-                if (d < best) { best = d; start = k; }
-            }
-            o->values[((size_t)z * ny + y) * nx + x] = best;
+            o->values[((size_t)z * ny + y) * nx + x] = eval_point(c, p, vs, &start);
         }
     }
 }
 
-int geomlib_swept_volume_sdf(const geomlib_trimesh *mesh, const geomlib_mat4 *poses, size_t pose_count,
-                             const geomlib_swept_volume_params *params, geomlib_sdf *out,
-                             size_t *evaluated) {
-    if (!out) return GEOMLIB_SWEPT_ERROR_INVALID;
-    memset(out, 0, sizeof(*out));
-    if (evaluated) *evaluated = 0;
-    geomlib_swept_volume_params p = params ? *params : geomlib_swept_volume_params_default();
-    if (!mesh || !mesh->vertex_count || !mesh->triangle_count || !poses || !pose_count ||
-        !(p.voxel_size > 0.0f) || !isfinite(p.voxel_size) || !(p.padding >= 0.0f) ||
-        !(p.max_step > 0.0f))
-        return GEOMLIB_SWEPT_ERROR_INVALID;
+/* Validated pose list subdivided so no point of the mesh's bounding sphere
+ * moves more than max_step voxels between consecutive evaluated poses. */
+typedef struct sweep_setup {
+    geomlib_aabb box;
+    double rad;
+    epose *ep;
+    size_t ne;
+} sweep_setup;
+
+static int sweep_prepare(const geomlib_trimesh *mesh, const geomlib_mat4 *poses, size_t pose_count,
+                         const geomlib_swept_volume_params *pp, sweep_setup *su) {
+    const geomlib_swept_volume_params p = *pp;
     size_t max_poses = p.max_poses ? p.max_poses : 1000000;
     const float vs = p.voxel_size;
 
@@ -237,6 +246,33 @@ int geomlib_swept_volume_sdf(const geomlib_trimesh *mesh, const geomlib_mat4 *po
     }
     free(rp);
 
+    su->box = box;
+    su->rad = rad;
+    su->ep = ep;
+    su->ne = ne;
+    return GEOMLIB_SWEPT_SUCCESS;
+}
+
+int geomlib_swept_volume_sdf(const geomlib_trimesh *mesh, const geomlib_mat4 *poses, size_t pose_count,
+                             const geomlib_swept_volume_params *params, geomlib_sdf *out,
+                             size_t *evaluated) {
+    if (!out) return GEOMLIB_SWEPT_ERROR_INVALID;
+    memset(out, 0, sizeof(*out));
+    if (evaluated) *evaluated = 0;
+    geomlib_swept_volume_params p = params ? *params : geomlib_swept_volume_params_default();
+    if (!mesh || !mesh->vertex_count || !mesh->triangle_count || !poses || !pose_count ||
+        !(p.voxel_size > 0.0f) || !isfinite(p.voxel_size) || !(p.padding >= 0.0f) ||
+        !(p.max_step > 0.0f))
+        return GEOMLIB_SWEPT_ERROR_INVALID;
+    sweep_setup su;
+    int rc = sweep_prepare(mesh, poses, pose_count, &p, &su);
+    if (rc != GEOMLIB_SWEPT_SUCCESS) return rc;
+    const float vs = p.voxel_size;
+    const geomlib_aabb box = su.box;
+    const double rad = su.rad;
+    epose *ep = su.ep;
+    const size_t ne = su.ne;
+
     /* World bounds: posed local box corners. */
     float lo[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, hi[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
     for (size_t k = 0; k < ne; k++)
@@ -304,11 +340,182 @@ int geomlib_swept_volume_mesh(const geomlib_trimesh *mesh, const geomlib_mat4 *p
     if (!out) return GEOMLIB_SWEPT_ERROR_INVALID;
     geomlib_sdf sdf;
     int r = geomlib_swept_volume_sdf(mesh, poses, pose_count, params, &sdf, NULL);
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    /* Dense grid too large for the swept bounds: memory of the sparse path
+     * follows the swept surface instead. */
+    if (r == GEOMLIB_SWEPT_ERROR_MEMORY)
+        return geomlib_swept_volume_mesh_sparse(mesh, poses, pose_count, params, out, NULL);
+#endif
     if (r != GEOMLIB_SWEPT_SUCCESS) return r;
     r = geomlib_sdf_extract_surface(&sdf, out);
     geomlib_sdf_free(&sdf);
     if (r == GEOMLIB_MESH_SUCCESS) return GEOMLIB_SWEPT_SUCCESS;
     return r == GEOMLIB_MESH_ERROR_MEMORY ? GEOMLIB_SWEPT_ERROR_MEMORY : GEOMLIB_SWEPT_ERROR_INVALID;
+}
+
+#if defined(GEOMLIB_HAVE_TINYVDB)
+/* tvdb_mesh_level_set_eval_fn: distance = |S|, winding = 1 inside / 0
+ * outside, with S the exact min over poses of the local mesh SDF. Replaces
+ * the soup's closest-face distance (too small inside the union, at buried
+ * faces) and its generalized winding number (costly on large soups). */
+typedef struct sweep_eval_job {
+    const eval_ctx *ec;
+    const int32_t *ijk;
+    float vs;
+    float *distance;
+    double *winding;
+} sweep_eval_job;
+
+static void sweep_eval_range(size_t b, size_t e, unsigned tid, void *u) {
+    sweep_eval_job *j = (sweep_eval_job *)u;
+    size_t start = 0;
+    (void)tid;
+    for (size_t i = b; i < e; i++) {
+        /* tvdb_mesh_to_level_set: index i has its center at i * voxel_size. */
+        const float p[3] = {(float)j->ijk[3 * i] * j->vs, (float)j->ijk[3 * i + 1] * j->vs,
+                            (float)j->ijk[3 * i + 2] * j->vs};
+        float v = eval_point(j->ec, p, j->vs, &start);
+        j->distance[i] = fabsf(v);
+        j->winding[i] = v < 0.0f ? 1.0 : 0.0;
+    }
+}
+
+typedef struct sweep_eval_user {
+    const eval_ctx *ec;
+    unsigned threads;
+} sweep_eval_user;
+
+static tvdb_status_t sweep_evaluate(void *user, const int32_t *ijk, size_t count, double voxel_size,
+                                    float *distance, double *winding, tvdb_error_t *err) {
+    const sweep_eval_user *u = (const sweep_eval_user *)user;
+    sweep_eval_job j = {u->ec, ijk, (float)voxel_size, distance, winding};
+    (void)err;
+    geomlib_parallel_for(count, 256, u->threads, sweep_eval_range, &j);
+    return TVDB_OK;
+}
+#endif
+
+int geomlib_swept_volume_mesh_sparse(const geomlib_trimesh *mesh, const geomlib_mat4 *poses,
+                                     size_t pose_count, const geomlib_swept_volume_params *params,
+                                     geomlib_trimesh *out, size_t *evaluated) {
+    if (!out) return GEOMLIB_SWEPT_ERROR_INVALID;
+    if (evaluated) *evaluated = 0;
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    geomlib_swept_volume_params p = params ? *params : geomlib_swept_volume_params_default();
+    if (!mesh || !mesh->vertex_count || !mesh->triangle_count || !mesh->indices || !poses ||
+        !pose_count || !(p.voxel_size > 0.0f) || !isfinite(p.voxel_size) || !(p.max_step > 0.0f))
+        return GEOMLIB_SWEPT_ERROR_INVALID;
+    sweep_setup su;
+    int rc = sweep_prepare(mesh, poses, pose_count, &p, &su);
+    if (rc != GEOMLIB_SWEPT_SUCCESS) return rc;
+
+    /* Union of the posed copies as one triangle soup. The generalized winding
+     * number makes the sign "inside any copy", so buried faces never produce
+     * a zero crossing and the zero set is the union's boundary. */
+    const size_t nv = mesh->vertex_count, nf = mesh->triangle_count;
+    if (su.ne > SIZE_MAX / (nv > nf ? nv : nf) / sizeof(tvdb_vec3f) ||
+        (double)su.ne * (double)nv > (double)UINT32_MAX) {
+        free(su.ep);
+        return GEOMLIB_SWEPT_ERROR_MEMORY;
+    }
+    tvdb_triangle_mesh soup;
+    tvdb_triangle_mesh_init(&soup);
+    soup.vertices = (tvdb_vec3f *)malloc(su.ne * nv * sizeof(tvdb_vec3f));
+    soup.faces = (tvdb_triangle *)malloc(su.ne * nf * sizeof(tvdb_triangle));
+    if (!soup.vertices || !soup.faces) {
+        free(soup.vertices);
+        free(soup.faces);
+        free(su.ep);
+        return GEOMLIB_SWEPT_ERROR_MEMORY;
+    }
+    soup.vertex_capacity = su.ne * nv;
+    soup.face_capacity = su.ne * nf;
+    for (size_t k = 0; k < su.ne; k++) {
+        const epose *e = &su.ep[k];
+        for (size_t i = 0; i < nv; i++) {
+            geomlib_vec3 v = mesh->vertices[i];
+            tvdb_vec3f *w = &soup.vertices[k * nv + i];
+            w->x = e->R[0] * v.x + e->R[1] * v.y + e->R[2] * v.z + e->t[0];
+            w->y = e->R[3] * v.x + e->R[4] * v.y + e->R[5] * v.z + e->t[1];
+            w->z = e->R[6] * v.x + e->R[7] * v.y + e->R[8] * v.z + e->t[2];
+        }
+        for (size_t f = 0; f < nf; f++) {
+            tvdb_triangle *t = &soup.faces[k * nf + f];
+            t->v0 = (uint32_t)(k * nv + mesh->indices[3 * f]);
+            t->v1 = (uint32_t)(k * nv + mesh->indices[3 * f + 1]);
+            t->v2 = (uint32_t)(k * nv + mesh->indices[3 * f + 2]);
+        }
+    }
+    soup.vertex_count = su.ne * nv;
+    soup.face_count = su.ne * nf;
+    const size_t ne = su.ne;
+
+    const float band = (p.padding > 1.0f ? p.padding : 1.0f) * p.voxel_size + p.voxel_size;
+    tvdb_mesh_level_set_options_t opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.voxel_size = p.voxel_size;
+    opt.exterior_width = band;
+    opt.interior_width = band;
+    opt.sign = TVDB_LEVEL_SET_SIGN_WINDING_FAST; /* unused: evaluate supplies the sign */
+    geomlib_sdf_params sp = geomlib_sdf_params_default();
+    sp.voxel_size = p.voxel_size;
+    sp.padding = p.padding + 3.0f;
+    sp.compute_sign = true;
+    sp.use_bvh = true;
+    sp.algorithm = GEOMLIB_SDF_ALGORITHM_FAST_SWEEPING;
+    geomlib_sdf local = geomlib_mesh_to_sdf(mesh, &sp);
+    if (!local.values && !local.band) {
+        tvdb_triangle_mesh_free(&soup);
+        free(su.ep);
+        return GEOMLIB_SWEPT_ERROR_MEMORY;
+    }
+    eval_ctx ec = {&local, su.box, (float)su.rad, su.ep, su.ne, NULL};
+    sweep_eval_user eu = {&ec, p.num_threads};
+    opt.evaluate = sweep_evaluate;
+    opt.evaluate_user = &eu;
+    opt.max_voxels = (size_t)1 << 31;
+    tvdb_grid_t grid;
+    memset(&grid, 0, sizeof(grid));
+    tvdb_error_t err;
+    memset(&err, 0, sizeof(err));
+    tvdb_status_t st = tvdb_mesh_to_level_set(&soup, &opt, NULL, &grid, NULL, &err);
+    tvdb_triangle_mesh_free(&soup);
+    geomlib_sdf_free(&local);
+    free(su.ep);
+    if (st != TVDB_OK) return GEOMLIB_SWEPT_ERROR_MEMORY;
+
+    tvdb_triangle_mesh tm;
+    tvdb_triangle_mesh_init(&tm);
+    st = tvdb_grid_volume_to_mesh(&grid, 0.0f, 0.0, (size_t)1 << 31, &tm, &err);
+    tvdb_grid_destroy_owned(&grid);
+    if (st != TVDB_OK) { tvdb_triangle_mesh_free(&tm); return GEOMLIB_SWEPT_ERROR_MEMORY; }
+
+    geomlib_trimesh m;
+    if (geomlib_trimesh_init(&m, tm.vertex_count, tm.face_count) != GEOMLIB_MESH_SUCCESS) {
+        tvdb_triangle_mesh_free(&tm);
+        return GEOMLIB_SWEPT_ERROR_MEMORY;
+    }
+    for (size_t i = 0; i < tm.vertex_count; i++)
+        m.vertices[i] = geomlib_vec3_create(tm.vertices[i].x, tm.vertices[i].y, tm.vertices[i].z);
+    for (size_t f = 0; f < tm.face_count; f++) {
+        m.indices[3 * f] = tm.faces[f].v0;
+        m.indices[3 * f + 1] = tm.faces[f].v1;
+        m.indices[3 * f + 2] = tm.faces[f].v2;
+    }
+    m.vertex_count = tm.vertex_count;
+    m.triangle_count = tm.face_count;
+    tvdb_triangle_mesh_free(&tm);
+    geomlib_trimesh_compute_normals(&m);
+    *out = m;
+    if (evaluated) *evaluated = ne;
+    return GEOMLIB_SWEPT_SUCCESS;
+#else
+    (void)mesh;
+    (void)poses;
+    (void)pose_count;
+    (void)params;
+    return GEOMLIB_SWEPT_ERROR_UNAVAILABLE;
+#endif
 }
 
 int geomlib_swept_volume_to_vdb_sparse(const geomlib_sdf *sdf, float band, void *grid_out) {

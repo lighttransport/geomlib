@@ -50,9 +50,26 @@ int geomlib_swept_volume_sdf(const geomlib_trimesh *mesh, const geomlib_mat4 *po
                              const geomlib_swept_volume_params *params, geomlib_sdf *out,
                              size_t *evaluated_poses);
 
-/** Swept-volume surface mesh (zero isosurface of geomlib_swept_volume_sdf). */
+/**
+ * Swept-volume surface mesh (zero isosurface of geomlib_swept_volume_sdf).
+ * With GEOMLIB_HAVE_TINYVDB, falls back to geomlib_swept_volume_mesh_sparse
+ * when the dense grid would not fit (over 5e8 cells or allocation failure).
+ */
 int geomlib_swept_volume_mesh(const geomlib_trimesh *mesh, const geomlib_mat4 *poses, size_t pose_count,
                               const geomlib_swept_volume_params *params, geomlib_trimesh *out);
+
+/**
+ * Swept-volume surface computed on tinyvdb sparse grids, with no dense
+ * bounding-box array: the posed copies form one triangle soup, whose
+ * faces seed tvdb_mesh_to_level_set's narrow band, whose voxel values are the
+ * exact min over poses of the local mesh SDF (the same S as the dense path),
+ * and tvdb_grid_volume_to_mesh contours it. Memory follows the swept
+ * surface, not its bounding box. The band is (max(padding,1) + 1) voxels.
+ * Returns GEOMLIB_SWEPT_ERROR_UNAVAILABLE without GEOMLIB_HAVE_TINYVDB.
+ */
+int geomlib_swept_volume_mesh_sparse(const geomlib_trimesh *mesh, const geomlib_mat4 *poses,
+                                     size_t pose_count, const geomlib_swept_volume_params *params,
+                                     geomlib_trimesh *out, size_t *evaluated_poses);
 
 /**
  * Narrow band (|S| <= band_width) of a swept-volume SDF into a tinyvdb

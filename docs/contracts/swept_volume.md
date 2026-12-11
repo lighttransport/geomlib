@@ -17,3 +17,21 @@
 5. **Acceptance** (`tests/test_swept_volume.cpp`) — sphere R = 0.5 swept from x = −1 to 1 with two poses: vertices within one voxel (0.03) of the analytic capsule, volume within 2% of πR²L + 4/3πR³; sphere (r = 0.4) offset 1 from the z axis rotated by π: vertices within one voxel of half-torus ∪ end spheres, volume within 2% of Pappus π²r²·1 + 4/3πr³; single pose reproduces the mesh volume; invalid inputs rejected; tinyvdb export agrees with the analytic capsule SDF.
 6. **Lean target** — none.
 7. **WASM capability** — yes (serial); tinyvdb export native-only.
+
+## Sparse path (tinyvdb)
+
+`geomlib_swept_volume_mesh_sparse` (and `geomlib_swept_volume_mesh` when the
+dense grid would exceed 5e8 cells) never allocates the bounding box:
+
+1. The subdivided poses form one triangle soup whose faces seed
+   `tvdb_mesh_to_level_set`'s narrow band of (max(padding,1)+1) voxels.
+2. Through the level-set `evaluate` hook, each candidate voxel gets the exact
+   S = min over poses of the local mesh SDF (the dense path's evaluator). It
+   gets neither the soup's closest-face distance, which is too small inside
+   the union because of buried faces and biases the contour inward, nor the
+   soup's winding number, which is costly on large soups.
+3. `tvdb_grid_volume_to_mesh` contours the band. Memory follows the swept
+   surface.
+
+Without `GEOMLIB_HAVE_TINYVDB` the function returns
+`GEOMLIB_SWEPT_ERROR_UNAVAILABLE`.
