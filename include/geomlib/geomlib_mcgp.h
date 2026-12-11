@@ -147,6 +147,44 @@ int geomlib_mcgp_solve_grid(const geomlib_mcgp_scene *scene,
                             geomlib_mcgp_grid *out);
 void geomlib_mcgp_grid_free(geomlib_mcgp_grid *grid);
 
+/**
+ * Boundary value caching (after Miller, Sawhney, Crane, Gkioulekas,
+ * "Boundary Value Caching for Walk on Spheres", 2023). Walks are spent once,
+ * at `samples` area-uniform points y_j of the Dirichlet boundary: q_j ≈ ∂u/∂n
+ * is the WoS gradient at y_j − δ n_j (n_j outward, oriented with the winding
+ * number) dotted with n_j. Afterwards u anywhere inside is the Green's
+ * representation formula, with no walks:
+ *
+ *   u(x) = g(p) + (A/N) Σ_j [ G(x,y_j) q_j − (g(y_j) − g(p)) ∂G/∂n_y(x,y_j) ],
+ *
+ * G = 1/(4π|x−y|) and p the closest boundary point to x. Subtracting g(p)
+ * uses ∫∂G/∂n_y = −1 over a closed boundary and removes one order of the
+ * kernel singularity, so points near the boundary stay well behaved.
+ *
+ * Requirements: Laplace (σ = 0, no source) with a closed Dirichlet boundary
+ * and no Neumann mesh; anything else returns NULL. `offset` δ = 0 selects
+ * 0.02 × bounding diagonal; it must stay below the local feature size (both
+ * sides of a sample are classified with the winding number, and samples with
+ * no clear interior side are dropped). Per-sample ∂u/∂n is noisy (its walks
+ * start next to the boundary); the formula averages that noise over all
+ * samples, so accuracy depends on samples × walks, not on how many points
+ * are evaluated. params->walks is the walk count per sample. Evaluation
+ * costs O(samples) per point and is deterministic.
+ */
+typedef struct geomlib_mcgp_bvc geomlib_mcgp_bvc;
+
+geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *scene,
+                                         const geomlib_mcgp_problem *problem,
+                                         const geomlib_mcgp_params *params,
+                                         size_t samples, float offset);
+int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *cache, const geomlib_vec3 *points, size_t n,
+                          float *values, unsigned num_threads);
+/** Cached boundary samples (positions, outward normals, g, ∂u/∂n); count returned. */
+size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *cache, const geomlib_vec3 **positions,
+                                const geomlib_vec3 **normals, const float **dirichlet,
+                                const float **flux);
+void geomlib_mcgp_bvc_free(geomlib_mcgp_bvc *cache);
+
 #ifdef __cplusplus
 }
 #endif

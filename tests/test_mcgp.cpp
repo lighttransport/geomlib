@@ -184,6 +184,60 @@ static void test_wost_mixed() {
     geomlib_trimesh_free(&nm);
 }
 
+/* u = x + 2y − z + xy + (x² − z²)/2 is harmonic; ∇u = (1 + y + x, 2 + x, −1 − z). */
+static float g_harm(geomlib_vec3 p, void *) {
+    return p.x + 2 * p.y - p.z + p.x * p.y + 0.5f * (p.x * p.x - p.z * p.z);
+}
+
+static void test_bvc(const geomlib_mcgp_scene *s) {
+    geomlib_mcgp_problem pb = {g_harm, NULL, NULL, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 128;
+    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, 8192, 0.0f);
+    CHECK(c != NULL);
+    if (!c) return;
+    /* Cached normal derivatives against ∇u·n on the sphere (n = y). */
+    const geomlib_vec3 *pos, *nrm;
+    const float *g, *q;
+    size_t n = geomlib_mcgp_bvc_samples(c, &pos, &nrm, &g, &q);
+    CHECK(n > 8000);
+    double e2 = 0, out_ok = 0;
+    for (size_t i = 0; i < n; ++i) {
+        geomlib_vec3 y = pos[i];
+        double ex = (1 + y.y + y.x) * y.x + (2 + y.x) * y.y + (-1 - y.z) * y.z;
+        e2 += (q[i] - ex) * (q[i] - ex);
+        out_ok += geomlib_vec3_dot(nrm[i], y) > 0.9f;
+    }
+    printf("  bvc: samples=%zu dudn rms err=%g outward=%g\n", n, sqrt(e2 / n), out_ok / n);
+    CHECK(out_ok == (double)n);
+
+    /* Evaluate at interior points, including some close to the boundary. */
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 7, 7);
+    std::vector<geomlib_vec3> pts;
+    for (int i = 0; i < 2000; ++i) pts.push_back(geomlib_vec3_mul(geomlib_sample_sphere_volume(&rng), 0.97f));
+    std::vector<float> val(pts.size());
+    CHECK(geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), val.data(), 0) == GEOMLIB_MCGP_SUCCESS);
+    double se2 = 0, mx = 0, scale = 0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        double ex = g_harm(pts[i], NULL), d = val[i] - ex;
+        se2 += d * d;
+        mx = fmax(mx, fabs(d));
+        scale += ex * ex;
+    }
+    double rms = sqrt(se2 / pts.size()), urms = sqrt(scale / pts.size());
+    printf("  bvc eval: rms err=%g max err=%g (|u| rms %g)\n", rms, mx, urms);
+    CHECK(rms < 0.03 * urms);
+    /* Deterministic: same cache, any thread count. */
+    std::vector<float> v1(pts.size());
+    geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), v1.data(), 1);
+    CHECK(v1 == val);
+    geomlib_mcgp_bvc_free(c);
+    /* Unsupported problems. */
+    geomlib_mcgp_problem ps = {g_harm, NULL, f_six, 0.0f, NULL};
+    CHECK(geomlib_mcgp_bvc_build(s, &ps, &pr, 64, 0.0f) == NULL);
+}
+
 int main() {
     geomlib_trimesh sphere;
     geomlib_trimesh_init(&sphere, 0, 0);
@@ -197,6 +251,7 @@ int main() {
     printf("WoS screened\n");   test_wos_screened(s);
     printf("WoS gradient\n");   test_gradient(s);
     printf("multi-res grid\n"); test_grid(s);
+    printf("boundary value caching\n"); test_bvc(s);
     geomlib_mcgp_scene_free(s);
     geomlib_trimesh_free(&sphere);
     printf("WoSt mixed BC\n");  test_wost_mixed();

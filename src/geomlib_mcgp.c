@@ -767,3 +767,138 @@ void geomlib_mcgp_grid_free(geomlib_mcgp_grid *g) {
     free(g->stderr_value);
     memset(g, 0, sizeof(*g));
 }
+
+/* ---------------------------------------------------------------------------
+ * Boundary value caching
+ * ------------------------------------------------------------------------- */
+
+struct geomlib_mcgp_bvc {
+    const geomlib_mcgp_scene *scene;
+    const geomlib_mcgp_problem *problem; /* dirichlet callback for g(p) */
+    size_t n;
+    geomlib_vec3 *pos, *nrm;
+    float *g, *q;
+    double weight; /* area / samples */
+};
+
+geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geomlib_mcgp_problem *pb,
+                                         const geomlib_mcgp_params *pr, size_t samples, float offset) {
+    geomlib_mcgp_bvc *c;
+    geomlib_mesh_sample_distribution dist;
+    geomlib_pcg32 rng;
+    geomlib_vec3 *probe = NULL, *grad = NULL;
+    size_t i, kept = 0;
+    if (!s || !pb || !pr || !pb->dirichlet || pb->source || pb->neumann || pb->screening != 0.0f ||
+        s->nmesh || !samples || !pr->walks)
+        return NULL;
+    if (offset <= 0.0f) offset = 2e-2f * s->diag;
+    memset(&dist, 0, sizeof(dist));
+    if (geomlib_mesh_build_sample_distribution(s->dmesh, &dist) != GEOMLIB_MESH_SUCCESS) return NULL;
+    c = (geomlib_mcgp_bvc *)calloc(1, sizeof(*c));
+    if (c) {
+        c->pos = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
+        c->nrm = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
+        c->g = (float *)malloc(samples * sizeof(float));
+        c->q = (float *)malloc(samples * sizeof(float));
+        probe = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
+        grad = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
+    }
+    if (!c || !c->pos || !c->nrm || !c->g || !c->q || !probe || !grad) {
+        free(probe); free(grad);
+        geomlib_mcgp_bvc_free(c);
+        geomlib_mesh_free_sample_distribution(&dist);
+        return NULL;
+    }
+    c->scene = s;
+    c->problem = pb;
+    /* Sample positions on a dedicated stream so the walk streams stay (seed, i). */
+    geomlib_pcg32_init(&rng, pr->seed ^ 0xB5C0FBCFEC4D3B2Full, 0x6A09E667F3BCC909ull);
+    for (i = 0; i < samples; ++i) {
+        size_t tri = 0;
+        geomlib_vec3 y = geomlib_sample_mesh_surface(s->dmesh, &dist, &rng, &tri);
+        const uint32_t *ix = s->dmesh->indices + 3 * tri;
+        geomlib_vec3 a = s->dmesh->vertices[ix[0]], b = s->dmesh->vertices[ix[1]],
+                     cc = s->dmesh->vertices[ix[2]];
+        geomlib_vec3 n = geomlib_vec3_normalize(
+            geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(cc, a)));
+        int in_m = inside(s, geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset)));
+        int in_p = inside(s, geomlib_vec3_add(y, geomlib_vec3_mul(n, offset)));
+        if (in_p && !in_m) n = geomlib_vec3_mul(n, -1.0f);
+        else if (in_p == in_m) continue; /* thin or open spot: no interior side */
+        c->pos[kept] = y;
+        c->nrm[kept] = n;
+        c->g[kept] = pb->dirichlet(y, pb->user);
+        probe[kept] = geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset));
+        ++kept;
+    }
+    c->n = kept;
+    c->weight = kept ? (double)dist.total_area / (double)samples : 0.0;
+    geomlib_mesh_free_sample_distribution(&dist);
+    if (kept && geomlib_mcgp_solve_gradient(s, pb, pr, probe, kept, grad) != GEOMLIB_MCGP_SUCCESS) {
+        free(probe); free(grad);
+        geomlib_mcgp_bvc_free(c);
+        return NULL;
+    }
+    for (i = 0; i < kept; ++i) c->q[i] = geomlib_vec3_dot(grad[i], c->nrm[i]);
+    free(probe);
+    free(grad);
+    return c;
+}
+
+typedef struct bvc_job {
+    const geomlib_mcgp_bvc *c;
+    const geomlib_vec3 *pts;
+    float *val;
+} bvc_job;
+
+static void bvc_range(size_t b, size_t e, unsigned tid, void *u) {
+    const bvc_job *j = (const bvc_job *)u;
+    const geomlib_mcgp_bvc *c = j->c;
+    const double k = 1.0 / (4.0 * MCGP_PI);
+    size_t i, m;
+    (void)tid;
+    for (i = b; i < e; ++i) {
+        geomlib_vec3 x = j->pts[i], p = x;
+        double sum = 0.0, gp;
+        geomlib_bvh_closest_point(&c->scene->dbvh, x, &p, NULL, NULL);
+        gp = c->problem->dirichlet(p, c->problem->user);
+        for (m = 0; m < c->n; ++m) {
+            double dx = (double)x.x - c->pos[m].x, dy = (double)x.y - c->pos[m].y,
+                   dz = (double)x.z - c->pos[m].z;
+            double r2 = dx * dx + dy * dy + dz * dz, r, dGdn;
+            if (r2 <= 0.0) continue;
+            r = sqrt(r2);
+            /* ∂G/∂n_y = n·(x − y) / (4π r³) */
+            dGdn = k * (c->nrm[m].x * dx + c->nrm[m].y * dy + c->nrm[m].z * dz) / (r2 * r);
+            sum += k / r * c->q[m] - ((double)c->g[m] - gp) * dGdn;
+        }
+        j->val[i] = (float)(gp + c->weight * sum);
+    }
+}
+
+int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *c, const geomlib_vec3 *pts, size_t n, float *values,
+                          unsigned num_threads) {
+    bvc_job j;
+    if (!c || (n && (!pts || !values))) return GEOMLIB_MCGP_ERROR_INVALID;
+    j.c = c;
+    j.pts = pts;
+    j.val = values;
+    geomlib_parallel_for(n, 16, num_threads, bvc_range, &j);
+    return GEOMLIB_MCGP_SUCCESS;
+}
+
+size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *c, const geomlib_vec3 **pos,
+                                const geomlib_vec3 **nrm, const float **g, const float **q) {
+    if (!c) return 0;
+    if (pos) *pos = c->pos;
+    if (nrm) *nrm = c->nrm;
+    if (g) *g = c->g;
+    if (q) *q = c->q;
+    return c->n;
+}
+
+void geomlib_mcgp_bvc_free(geomlib_mcgp_bvc *c) {
+    if (!c) return;
+    free(c->pos); free(c->nrm); free(c->g); free(c->q);
+    free(c);
+}

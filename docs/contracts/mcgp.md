@@ -65,3 +65,27 @@ Not applicable (stochastic estimator).
 ## WASM
 
 Yes (single-threaded; builtin BVH).
+
+## Boundary value caching
+
+After Miller, Sawhney, Crane, Gkioulekas, "Boundary Value Caching for Walk on
+Spheres", SIGGRAPH 2023. Supported only for Laplace problems with a closed
+Dirichlet boundary.
+
+- **Build.** Take N area-uniform boundary samples y_j. Each normal is
+  oriented outward by classifying y ± δn with the winding number; samples
+  with no clear interior side are dropped. The cached normal derivative is
+  q_j = ∇u(y_j − δn_j)·n_j, using the WoS gradient estimator with
+  params->walks antithetic pairs.
+- **Evaluate.**
+  u(x) = g(p) + (A/N) Σ_j [G q_j − (g_j − g(p)) ∂G/∂n_y], with
+  G = 1/(4π|x − y|) and p the closest boundary point. Subtracting g(p) uses
+  ∫∂G/∂n_y = −1 and removes one order of the kernel singularity.
+- **Accuracy.** Per-sample q is noisy, and the noise only weakly depends on δ,
+  because walks started near the boundary have variance proportional to their
+  distance from it. The formula averages it over N, so accuracy is set by
+  N × walks, independent of the number of evaluation points.
+- **Default δ** = 0.02 × diagonal. Measured on the unit sphere: about 2% RMS
+  for N = 8192 with 128 walks.
+- **Cost.** For 16,384 points, BVC took 6.7 s at 2.2% RMS error; direct WoS
+  with 512 walks per point took 28.8 s at 4.3%.
