@@ -29,9 +29,10 @@ Solves `Δu − σu = −f` in Ω with `u = g` on the Dirichlet mesh and
   weight is multiplied by `G_σ/G_0`.
 - Neumann data: one area sample per step, weighted by `A·G_R(|z−x|)·h`,
   doubled on the boundary (α = 1/2).
-- Gradient (σ = 0): antithetic first step on a ball free of any boundary, plus
+- Gradient: antithetic first step on a ball free of any boundary, scaled by
+  λ/i₁(λR) (3/R for σ = 0, i₁(z) = (z cosh z − sinh z)/z²), plus
   the source gradient. The source gradient samples |y−x| with pdf ∝ 1 − (r/R)³
-  and has weight 3R/4.
+  and has weight 3R/4 times the screened/Laplace kernel ratio.
 - Termination: within ε of the Dirichlet boundary, or at the step cap, where
   the walk takes g at the closest Dirichlet point (biased).
 

@@ -25,7 +25,8 @@
  *  - Neumann data h: area-sampled boundary points inside the star, weighted by
  *    the ball Green's function;
  *  - gradient: antithetic first-step estimator on the largest ball free of
- *    any boundary, ∇u(x) ≈ (3/2R)(u(x+Rν) − u(x−Rν))ν plus the source term.
+ *    any boundary, ∇u(x) ≈ (c/2)(u(x+Rν) − u(x−Rν))ν with c = λ/i₁(λR)
+ *    (3/R for σ = 0), plus the screened source-gradient term.
  *
  * References (clean-room, from the papers only):
  *  - Sawhney, Crane. "Monte Carlo Geometry Processing", SIGGRAPH 2020.

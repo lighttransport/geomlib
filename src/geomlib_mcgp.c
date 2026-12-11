@@ -563,44 +563,71 @@ int geomlib_mcgp_solve(const geomlib_mcgp_scene *s, const geomlib_mcgp_problem *
     return GEOMLIB_MCGP_SUCCESS;
 }
 
+/* Modified spherical Bessel i1(z) = (z cosh z - sinh z) / z^2. */
+static double bessel_i1(double z) {
+    if (z < 1e-3) return z / 3.0 + z * z * z / 30.0;
+    return (z * cosh(z) - sinh(z)) / (z * z);
+}
+
+/* Radial profile of the gradient kernel grad_x G(c, y) = k(r) (y - c)/r of
+ * the screened ball Green's function at the ball centre. For lambda -> 0 it
+ * reduces to (1/r^2 - r/R^3) / (4 pi). */
+static double grad_kernel(double lam, double r, double R) {
+    if (lam * R < 1e-6) return (1.0 / (r * r) - r / (R * R * R)) / (4.0 * MCGP_PI);
+    {
+        double free_r = exp(-lam * r) * (1.0 + lam * r) / (4.0 * MCGP_PI * r * r);
+        double free_R = exp(-lam * R) * (1.0 + lam * R) / (4.0 * MCGP_PI * R * R);
+        return free_r - free_R * bessel_i1(lam * r) / bessel_i1(lam * R);
+    }
+}
+
 static void grad_range(size_t b, size_t e, unsigned tid, void *u) {
     solve_job *j = (solve_job *)u;
     const geomlib_mcgp_scene *s = j->c.s;
+    const double lam = j->c.lam;
     size_t i;
     (void)tid;
     for (i = b; i < e; ++i) {
         geomlib_pcg32 rng;
         geomlib_vec3 x = j->pts[i];
-        double g[3] = {0.0, 0.0, 0.0};
+        double g[3] = {0.0, 0.0, 0.0}, csph;
         float R = geomlib_mcgp_dirichlet_distance(s, x), dn = neumann_distance(s, x);
         uint32_t k;
         if (dn < R) R = dn;
         R *= 0.99f;
+        /* Keep lambda*R in range for the hyperbolic functions. */
+        if (lam > 0.0 && lam * R > 600.0) R = (float)(600.0 / lam);
         geomlib_pcg32_init(&rng, j->c.pr->seed, (uint64_t)i);
         if (!(R > j->c.eps)) {
             j->grad[i] = geomlib_vec3_create(0, 0, 0);
             continue;
         }
+        /* grad u(x) = csph * E[u(x + R nu) nu]; csph = 3/R for Laplace. */
+        csph = lam * R < 1e-6 ? 3.0 / R : lam / bessel_i1(lam * R);
         for (k = 0; k < j->c.pr->walks; ++k) {
             geomlib_vec3 nu = geomlib_sample_sphere_uniform(&rng);
             double up = walk(&j->c, geomlib_vec3_add(x, geomlib_vec3_mul(nu, R)), &rng);
             double um = walk(&j->c, geomlib_vec3_sub(x, geomlib_vec3_mul(nu, R)), &rng);
-            double a = 1.5 * (up - um) / R;
+            double a = 0.5 * csph * (up - um);
             g[0] += a * nu.x;
             g[1] += a * nu.y;
             g[2] += a * nu.z;
             if (j->c.pb->source) {
-                /* |y−x| with pdf ∝ 1 − (r/R)³ by rejection; weight 3R/4. */
+                /* |y - x| with pdf proportional to 1 - (r/R)^3 (the Laplace
+                 * kernel times r^2) by rejection; weight 3R/4 * k_sigma/k_0. */
                 float r;
                 geomlib_vec3 d = geomlib_sample_sphere_uniform(&rng);
-                double f;
+                double f, k0, w;
                 do {
                     r = geomlib_pcg32_nextf(&rng);
-                } while (geomlib_pcg32_nextf(&rng) > 1.0f - r * r * r);
+                } while (geomlib_pcg32_nextf(&rng) > 1.0f - r * r * r || r <= 0.0f);
+                k0 = grad_kernel(0.0, (double)r * R, R);
+                w = 0.75 * R;
+                if (lam > 0.0) w = k0 > 0.0 ? w * grad_kernel(lam, (double)r * R, R) / k0 : 0.0;
                 f = j->c.pb->source(geomlib_vec3_add(x, geomlib_vec3_mul(d, r * R)), j->c.pb->user);
-                g[0] += 0.75 * R * f * d.x;
-                g[1] += 0.75 * R * f * d.y;
-                g[2] += 0.75 * R * f * d.z;
+                g[0] += w * f * d.x;
+                g[1] += w * f * d.y;
+                g[2] += w * f * d.z;
             }
         }
         j->grad[i] = geomlib_vec3_create((float)(g[0] / j->c.pr->walks),
@@ -615,8 +642,6 @@ int geomlib_mcgp_solve_gradient(const geomlib_mcgp_scene *s, const geomlib_mcgp_
     solve_job j;
     int rc = ctx_init(&j.c, s, pb, pr);
     if (rc != GEOMLIB_MCGP_SUCCESS) return rc;
-    /* The ball mean-value gradient identity holds for σ = 0 only. */
-    if (pb->screening != 0.0f) return GEOMLIB_MCGP_ERROR_INVALID;
     if (n > 0 && (!pts || !grads)) return GEOMLIB_MCGP_ERROR_INVALID;
     j.pts = pts;
     j.val = NULL;

@@ -22,6 +22,7 @@ static bool close_mc(float est, float se, float exact, float tol) {
 static float g_saddle(geomlib_vec3 p, void *) { return p.x * p.x - p.y * p.y + p.z; }
 static float g_bowl(geomlib_vec3 p, void *) { return 1.0f - (p.x * p.x + p.y * p.y + p.z * p.z); }
 static float f_six(geomlib_vec3, void *) { return 6.0f; }
+static float f_bowl_screened(geomlib_vec3 p, void *u) { return 6.0f + *(float *)u * g_bowl(p, NULL); }
 static float g_expx(geomlib_vec3 p, void *u) { return expf(*(float *)u * p.x); }
 static float g_x(geomlib_vec3 p, void *) { return p.x; }
 static float g_xy(geomlib_vec3 p, void *) { return p.x + p.y; }
@@ -104,8 +105,22 @@ static void test_gradient(const geomlib_mcgp_scene *s) {
     geomlib_mcgp_solve_gradient(s, &pp, &pr, &q, 1, &gq);
     printf("  poisson grad=(%g %g %g) exact=(-0.6 0 0.4)\n", gq.x, gq.y, gq.z);
     CHECK(fabsf(gq.x + 0.6f) < 0.12f && fabsf(gq.y) < 0.12f && fabsf(gq.z - 0.4f) < 0.12f);
-    pp.screening = 1.0f;
-    CHECK(geomlib_mcgp_solve_gradient(s, &pp, &pr, &q, 1, &gq) == GEOMLIB_MCGP_ERROR_INVALID);
+
+    /* Screened, source-free: u = exp(lam x), grad = lam u e_x. */
+    float lam = 1.5f;
+    geomlib_mcgp_problem ps = {g_expx, NULL, NULL, lam * lam, &lam};
+    geomlib_vec3 r0 = {0.2f, -0.1f, 0.1f}, gs;
+    CHECK(geomlib_mcgp_solve_gradient(s, &ps, &pr, &r0, 1, &gs) == GEOMLIB_MCGP_SUCCESS);
+    float ex = lam * expf(lam * r0.x);
+    printf("  screened grad=(%g %g %g) exact=(%g 0 0)\n", gs.x, gs.y, gs.z, ex);
+    CHECK(fabsf(gs.x - ex) < 0.15f && fabsf(gs.y) < 0.12f && fabsf(gs.z) < 0.12f);
+
+    /* Screened with source: u = 1 - |x|^2, f = 6 + sigma u, grad = -2x. */
+    static float sigma = 2.0f;
+    geomlib_mcgp_problem pq = {g_bowl, NULL, f_bowl_screened, sigma, &sigma};
+    CHECK(geomlib_mcgp_solve_gradient(s, &pq, &pr, &q, 1, &gq) == GEOMLIB_MCGP_SUCCESS);
+    printf("  screened poisson grad=(%g %g %g) exact=(-0.6 0 0.4)\n", gq.x, gq.y, gq.z);
+    CHECK(fabsf(gq.x + 0.6f) < 0.12f && fabsf(gq.y) < 0.12f && fabsf(gq.z - 0.4f) < 0.12f);
 }
 
 static void test_grid(const geomlib_mcgp_scene *s) {
