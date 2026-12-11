@@ -893,3 +893,7 @@ if(GEOMLIB_WITH_TINYVDB)
         target_link_libraries(${_t} PRIVATE tinyvdb_mesh_ops)
     endforeach()
 endif()
+
+add_executable(test_predicates_hard test_predicates_hard.cpp)
+target_link_libraries(test_predicates_hard PRIVATE geomlib)
+add_test(NAME test_predicates_hard COMMAND test_predicates_hard)
