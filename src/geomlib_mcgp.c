@@ -30,6 +30,11 @@ typedef struct mcgp_enode {
     float bmin[3], bmax[3];
     uint32_t start, count; /* leaf range when count > 0 */
     uint32_t left, right;  /* children when count == 0 */
+    /* Normal cone of the faces adjacent to the node's edges: every normal is
+     * within `cone` radians of `axis` (cone >= pi: unbounded). */
+    float axis[3];
+    float cone;
+    uint32_t has_boundary; /* contains always-silhouette (boundary) edges */
 } mcgp_enode;
 
 struct geomlib_mcgp_scene {
@@ -130,6 +135,62 @@ static int cmp_keyed(const void *pa, const void *pb) {
     return (x > y) - (x < y);
 }
 
+static float angle_between(const float *a, const float *b) {
+    float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    return acosf(d > 1.0f ? 1.0f : (d < -1.0f ? -1.0f : d));
+}
+
+static void leaf_cone(const geomlib_mcgp_scene *s, mcgp_enode *n) {
+    float sum[3] = {0.0f, 0.0f, 0.0f}, len, cone = 0.0f;
+    uint32_t i;
+    int k;
+    n->has_boundary = 0;
+    for (i = n->start; i < n->start + n->count; ++i) {
+        const mcgp_edge *e = &s->edges[i];
+        if (e->f1 < 0) { n->has_boundary = 1; continue; }
+        for (k = 0; k < 3; ++k) {
+            const geomlib_vec3 a = s->fnormal[e->f0], b = s->fnormal[e->f1];
+            sum[k] += (k == 0 ? a.x : k == 1 ? a.y : a.z) + (k == 0 ? b.x : k == 1 ? b.y : b.z);
+        }
+    }
+    len = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+    if (!(len > 1e-6f)) {
+        n->axis[0] = 1.0f; n->axis[1] = n->axis[2] = 0.0f;
+        n->cone = 4.0f; /* > pi: unbounded */
+        return;
+    }
+    for (k = 0; k < 3; ++k) n->axis[k] = sum[k] / len;
+    for (i = n->start; i < n->start + n->count; ++i) {
+        const mcgp_edge *e = &s->edges[i];
+        float a[3], b[3], ta, tb;
+        if (e->f1 < 0) continue;
+        a[0] = s->fnormal[e->f0].x; a[1] = s->fnormal[e->f0].y; a[2] = s->fnormal[e->f0].z;
+        b[0] = s->fnormal[e->f1].x; b[1] = s->fnormal[e->f1].y; b[2] = s->fnormal[e->f1].z;
+        ta = angle_between(n->axis, a);
+        tb = angle_between(n->axis, b);
+        if (ta > cone) cone = ta;
+        if (tb > cone) cone = tb;
+    }
+    n->cone = cone;
+}
+
+static void merge_cone(mcgp_enode *n, const mcgp_enode *l, const mcgp_enode *r) {
+    float sum[3], len, cl, cr;
+    int k;
+    n->has_boundary = l->has_boundary | r->has_boundary;
+    for (k = 0; k < 3; ++k) sum[k] = l->axis[k] + r->axis[k];
+    len = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+    if (l->cone > 3.14159f || r->cone > 3.14159f || !(len > 1e-6f)) {
+        n->axis[0] = 1.0f; n->axis[1] = n->axis[2] = 0.0f;
+        n->cone = 4.0f;
+        return;
+    }
+    for (k = 0; k < 3; ++k) n->axis[k] = sum[k] / len;
+    cl = angle_between(n->axis, l->axis) + l->cone;
+    cr = angle_between(n->axis, r->axis) + r->cone;
+    n->cone = cl > cr ? cl : cr;
+}
+
 /* Partition of edges[start, start+count) around the median. */
 static uint32_t build_enode(geomlib_mcgp_scene *s, uint32_t start, uint32_t count) {
     uint32_t id = (uint32_t)s->enode_count++, i;
@@ -153,6 +214,7 @@ static uint32_t build_enode(geomlib_mcgp_scene *s, uint32_t start, uint32_t coun
         n->start = start;
         n->count = count;
         n->left = n->right = 0;
+        leaf_cone(s, n);
         return id;
     }
     for (k = 1; k < 3; ++k)
@@ -179,6 +241,7 @@ static uint32_t build_enode(geomlib_mcgp_scene *s, uint32_t start, uint32_t coun
             n->count = 0;
             n->left = l;
             n->right = r;
+            merge_cone(n, &s->enodes[l], &s->enodes[r]);
         }
     }
     return id;
@@ -227,30 +290,70 @@ static int is_silhouette(const geomlib_mcgp_scene *s, const mcgp_edge *e, geomli
     return (s0 <= tol && s1 >= -tol) || (s0 >= -tol && s1 <= tol);
 }
 
-float geomlib_mcgp_silhouette_distance(const geomlib_mcgp_scene *s, geomlib_vec3 x) {
+/* True if no edge in node n can be a silhouette from x: every adjacent face
+ * is seen strictly from the same side, with a margin above plane_tol. The
+ * view directions x - p (p in the box) lie in a cone of half-angle phi about
+ * x - c; the face normals in a cone of half-angle theta about the axis. */
+static int cone_prunes(const geomlib_mcgp_scene *s, const mcgp_enode *n, geomlib_vec3 x, float d2box) {
+    float c[3], v[3], vl, rb, phi, alpha, margin, ax[3];
+    int k;
+    if (n->has_boundary || n->cone >= 1.5707963f || d2box <= 0.0f) return 0;
+    rb = 0.0f;
+    for (k = 0; k < 3; ++k) {
+        float h = 0.5f * (n->bmax[k] - n->bmin[k]);
+        c[k] = n->bmin[k] + h;
+        rb += h * h;
+    }
+    rb = sqrtf(rb);
+    v[0] = x.x - c[0]; v[1] = x.y - c[1]; v[2] = x.z - c[2];
+    vl = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (vl <= rb) return 0;
+    phi = asinf(rb / vl);
+    for (k = 0; k < 3; ++k) v[k] /= vl;
+    ax[0] = n->axis[0]; ax[1] = n->axis[1]; ax[2] = n->axis[2];
+    alpha = angle_between(ax, v);
+    if (alpha + n->cone + phi < 1.5707963f) margin = 1.5707963f - (alpha + n->cone + phi);
+    else if (alpha - n->cone - phi > 1.5707963f) margin = alpha - n->cone - phi - 1.5707963f;
+    else return 0;
+    /* |n . (x - p)| >= |x - p| sin(margin) >= sqrt(d2box) sin(margin). */
+    return sqrtf(d2box) * sinf(margin) > 2.0f * s->plane_tol;
+}
+
+static void silhouette_from(const geomlib_mcgp_scene *s, uint32_t root, geomlib_vec3 x, float *best2) {
     uint32_t stack[128];
     int sp = 0;
-    float best2 = FLT_MAX;
-    if (!s || !s->nmesh || s->enode_count == 0) return FLT_MAX;
-    stack[sp++] = 0;
+    stack[sp++] = root;
     while (sp > 0) {
         const mcgp_enode *n = &s->enodes[stack[--sp]];
-        if (box_dist2(n->bmin, n->bmax, x) >= best2) continue;
+        float d2 = box_dist2(n->bmin, n->bmax, x);
+        if (d2 >= *best2 || cone_prunes(s, n, x, d2)) continue;
         if (n->count > 0) {
             uint32_t i;
             for (i = n->start; i < n->start + n->count; ++i) {
                 const mcgp_edge *e = &s->edges[i];
-                float d2 = seg_dist2(x, s->nmesh->vertices[e->v0], s->nmesh->vertices[e->v1]);
-                if (d2 < best2 && is_silhouette(s, e, x)) best2 = d2;
+                float e2 = seg_dist2(x, s->nmesh->vertices[e->v0], s->nmesh->vertices[e->v1]);
+                if (e2 < *best2 && is_silhouette(s, e, x)) *best2 = e2;
             }
-        } else if (sp + 2 <= 128) {
+        } else {
             const mcgp_enode *l = &s->enodes[n->left], *r = &s->enodes[n->right];
             float dl = box_dist2(l->bmin, l->bmax, x), dr = box_dist2(r->bmin, r->bmax, x);
-            /* Push the farther child first so the nearer one is popped next. */
-            if (dl < dr) { stack[sp++] = n->right; stack[sp++] = n->left; }
-            else { stack[sp++] = n->left; stack[sp++] = n->right; }
+            uint32_t nearc = dl < dr ? n->left : n->right, farc = dl < dr ? n->right : n->left;
+            if (sp + 2 > 128) {
+                /* Never drop children: finish them recursively. */
+                silhouette_from(s, nearc, x, best2);
+                silhouette_from(s, farc, x, best2);
+                continue;
+            }
+            stack[sp++] = farc;
+            stack[sp++] = nearc;
         }
     }
+}
+
+float geomlib_mcgp_silhouette_distance(const geomlib_mcgp_scene *s, geomlib_vec3 x) {
+    float best2 = FLT_MAX;
+    if (!s || !s->nmesh || s->enode_count == 0) return FLT_MAX;
+    silhouette_from(s, 0, x, &best2);
     return best2 == FLT_MAX ? FLT_MAX : sqrtf(best2);
 }
 

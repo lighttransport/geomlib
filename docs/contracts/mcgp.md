@@ -89,3 +89,18 @@ Dirichlet boundary.
   for N = 8192 with 128 walks.
 - **Cost.** For 16,384 points, BVC took 6.7 s at 2.2% RMS error; direct WoS
   with 512 walks per point took 28.8 s at 4.3%.
+
+## Silhouette query
+
+The edge BVH stores, per node, a normal cone over the faces adjacent to its
+edges, plus a flag for open-boundary edges, which are always silhouettes.
+
+A node is skipped when the view cone from x to its box, and the normal cone,
+show every face strictly from the same side. Skipping also requires
+D·sin(margin) > 2·plane_tol, so it never contradicts the edge-on tolerance of
+the exact test. Results are identical to the exhaustive search.
+
+Measured on a 65k-triangle Neumann sphere: 0.1 → 54k queries/s. On a wavy
+sphere: 0.1 → 6.3k queries/s.
+
+The traversal recurses instead of dropping children when its stack fills.
