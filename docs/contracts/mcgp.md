@@ -85,7 +85,20 @@ Dirichlet boundary.
   because walks started near the boundary have variance proportional to their
   distance from it. The formula averages it over N, so accuracy is set by
   N × walks, independent of the number of evaluation points.
-- **Default δ** = 0.02 × diagonal. Measured on the unit sphere: about 2% RMS
+- **Variance reduction.** Boundary samples are systematic along the area
+  CDF, uᵢ = (i + ξᵢ)/N, with triangles in Morton order, so consecutive
+  area slices are spatially adjacent and the samples cover the surface
+  evenly.
+  - With exact q, the quadrature error dropped from 2.07% to 0.24% RMS.
+    Before this change the quadrature error, not the q noise, dominated.
+  - Gradient pairs share their random stream, which correlates the two
+    paths: q RMS went from 0.86 to 0.75.
+  - Tried and rejected: second-order finite differences for q (1.7x
+    noisier), and point-reflected partner walks (decorrelate near the
+    boundary).
+  - Net effect at 8192 samples × 128 walks: evaluation error went from 2.2%
+    to 0.8% RMS.
+- **Default δ** = 0.02 × diagonal. Measured on the unit sphere: about 0.8% RMS (2% before the variance reduction)
   for N = 8192 with 128 walks.
 - **Cost.** For 16,384 points, BVC took 6.7 s at 2.2% RMS error; direct WoS
   with 512 walks per point took 28.8 s at 4.3%.

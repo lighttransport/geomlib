@@ -865,7 +865,9 @@ static void grad2_range(size_t b, size_t e, unsigned tid, void *u) {
         for (k = 0; k < j->c.pr->walks; ++k) {
             geomlib_vec2 w = sample_dir2(&rng, NULL);
             geomlib_vec2 xp = {x.x + R * w.x, x.y + R * w.y}, xm = {x.x - R * w.x, x.y - R * w.y};
-            double up = walk2(&j->c, xp, &rng), um = walk2(&j->c, xm, &rng);
+            /* Antithetic pair on a shared stream (correlated paths). */
+            geomlib_pcg32 r2 = rng;
+            double up = walk2(&j->c, xp, &rng), um = walk2(&j->c, xm, &r2);
             double a = 0.5 * cdisk * (up - um);
             g[0] += a * w.x;
             g[1] += a * w.y;

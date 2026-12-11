@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <vector>
 
 static int g_fail = 0;
@@ -227,7 +228,7 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     }
     double rms = sqrt(se2 / pts.size()), urms = sqrt(scale / pts.size());
     printf("  bvc eval: rms err=%g max err=%g (|u| rms %g)\n", rms, mx, urms);
-    CHECK(rms < 0.03 * urms);
+    CHECK(rms < 0.015 * urms);
     /* Deterministic: same cache, any thread count. */
     std::vector<float> v1(pts.size());
     geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), v1.data(), 1);

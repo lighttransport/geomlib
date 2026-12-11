@@ -1,6 +1,7 @@
 /* Grid-free Monte Carlo PDE solvers (Walk on Spheres / Walk on Stars).
  * See include/geomlib/geomlib_mcgp.h and docs/contracts/mcgp.md. */
 #include "geomlib/geomlib_mcgp.h"
+#include "geomlib/geomlib_spatial_sort.h"
 
 #include <float.h>
 #include <math.h>
@@ -718,8 +719,12 @@ static void grad_range(size_t b, size_t e, unsigned tid, void *u) {
         csph = lam * R < 1e-6 ? 3.0 / R : lam / bessel_i1(lam * R);
         for (k = 0; k < j->c.pr->walks; ++k) {
             geomlib_vec3 nu = geomlib_sample_sphere_uniform(&rng);
+            /* Antithetic pair on a shared random stream: the two walks
+             * from x +- R nu make the same choices, so their paths stay
+             * correlated and much of the walk noise cancels in up - um. */
+            geomlib_pcg32 r2 = rng;
             double up = walk(&j->c, geomlib_vec3_add(x, geomlib_vec3_mul(nu, R)), &rng);
-            double um = walk(&j->c, geomlib_vec3_sub(x, geomlib_vec3_mul(nu, R)), &rng);
+            double um = walk(&j->c, geomlib_vec3_sub(x, geomlib_vec3_mul(nu, R)), &r2);
             double a = 0.5 * csph * (up - um);
             g[0] += a * nu.x;
             g[1] += a * nu.y;
@@ -889,12 +894,59 @@ struct geomlib_mcgp_bvc {
     double weight; /* area / samples */
 };
 
+/* Area CDF over triangles in Morton order, for stratified surface sampling. */
+typedef struct strat_cdf {
+    uint32_t *order;
+    double *cdf; /* normalized cumulative area in `order` order */
+    size_t n, cursor;
+} strat_cdf;
+
+static int strat_init(const geomlib_trimesh *m, strat_cdf *st) {
+    size_t i, n = m->triangle_count;
+    geomlib_vec3 *cen = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
+    double acc = 0.0;
+    memset(st, 0, sizeof(*st));
+    st->order = (uint32_t *)malloc(n * sizeof(uint32_t));
+    st->cdf = (double *)malloc(n * sizeof(double));
+    if (!cen || !st->order || !st->cdf) { free(cen); free(st->order); free(st->cdf); return -1; }
+    for (i = 0; i < n; ++i) {
+        const uint32_t *t = m->indices + 3 * i;
+        cen[i] = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(m->vertices[t[0]], m->vertices[t[1]]),
+                                                   m->vertices[t[2]]), 1.0f / 3.0f);
+    }
+    if (geomlib_spatial_sort3(cen, n, st->order) != 0)
+        for (i = 0; i < n; ++i) st->order[i] = (uint32_t)i;
+    free(cen);
+    for (i = 0; i < n; ++i) {
+        const uint32_t *t = m->indices + 3 * st->order[i];
+        geomlib_vec3 a = m->vertices[t[0]], b = m->vertices[t[1]], c = m->vertices[t[2]];
+        acc += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a)));
+        st->cdf[i] = acc;
+    }
+    for (i = 0; i < n; ++i) st->cdf[i] = acc > 0.0 ? st->cdf[i] / acc : (double)(i + 1) / (double)n;
+    st->n = n;
+    st->cursor = 0;
+    return 0;
+}
+
+/* Triangle containing CDF position u; u must be non-decreasing across calls. */
+static size_t strat_pick(strat_cdf *st, double u) {
+    while (st->cursor + 1 < st->n && st->cdf[st->cursor] < u) ++st->cursor;
+    return st->order[st->cursor];
+}
+
+static void strat_free(strat_cdf *st) {
+    free(st->order);
+    free(st->cdf);
+}
+
 geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geomlib_mcgp_problem *pb,
                                          const geomlib_mcgp_params *pr, size_t samples, float offset) {
     geomlib_mcgp_bvc *c;
     geomlib_mesh_sample_distribution dist;
     geomlib_pcg32 rng;
     geomlib_vec3 *probe = NULL, *grad = NULL;
+    strat_cdf st;
     size_t i, kept = 0;
     if (!s || !pb || !pr || !pb->dirichlet || pb->source || pb->neumann || pb->screening != 0.0f ||
         s->nmesh || !samples || !pr->walks)
@@ -921,9 +973,26 @@ geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geom
     c->problem = pb;
     /* Sample positions on a dedicated stream so the walk streams stay (seed, i). */
     geomlib_pcg32_init(&rng, pr->seed ^ 0xB5C0FBCFEC4D3B2Full, 0x6A09E667F3BCC909ull);
+    /* Systematic sampling of the area CDF with triangles in Morton order:
+     * u_i = (i + xi_i)/N puts one sample in each 1/N slice of area, and the
+     * Morton order makes consecutive slices spatially adjacent, so samples
+     * cover the surface evenly. The representation-formula quadrature then
+     * converges much faster than with independent samples (its error, not
+     * the dudn noise, dominated the evaluation error). */
+    if (strat_init(s->dmesh, &st) != 0) {
+        free(probe); free(grad);
+        geomlib_mcgp_bvc_free(c);
+        geomlib_mesh_free_sample_distribution(&dist);
+        return NULL;
+    }
     for (i = 0; i < samples; ++i) {
-        size_t tri = 0;
-        geomlib_vec3 y = geomlib_sample_mesh_surface(s->dmesh, &dist, &rng, &tri);
+        size_t tri = strat_pick(&st, ((double)i + geomlib_pcg32_nextd(&rng)) / (double)samples);
+        geomlib_vec3 y;
+        {
+            const uint32_t *t3 = s->dmesh->indices + 3 * tri;
+            y = geomlib_sample_triangle_uniform(s->dmesh->vertices[t3[0]], s->dmesh->vertices[t3[1]],
+                                                s->dmesh->vertices[t3[2]], &rng);
+        }
         const uint32_t *ix = s->dmesh->indices + 3 * tri;
         geomlib_vec3 a = s->dmesh->vertices[ix[0]], b = s->dmesh->vertices[ix[1]],
                      cc = s->dmesh->vertices[ix[2]];
@@ -939,6 +1008,7 @@ geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geom
         probe[kept] = geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset));
         ++kept;
     }
+    strat_free(&st);
     c->n = kept;
     c->weight = kept ? (double)dist.total_area / (double)samples : 0.0;
     geomlib_mesh_free_sample_distribution(&dist);
