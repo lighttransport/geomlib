@@ -897,3 +897,7 @@ endif()
 add_executable(test_predicates_hard test_predicates_hard.cpp)
 target_link_libraries(test_predicates_hard PRIVATE geomlib)
 add_test(NAME test_predicates_hard COMMAND test_predicates_hard)
+
+add_executable(test_bvh_robust test_bvh_robust.cpp)
+target_link_libraries(test_bvh_robust PRIVATE geomlib)
+add_test(NAME test_bvh_robust COMMAND test_bvh_robust)

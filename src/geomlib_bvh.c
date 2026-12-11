@@ -51,45 +51,44 @@ bool geomlib_ray_triangle_intersect(
     float *u_out,
     float *v_out
 ) {
-    /* Möller-Trumbore ray-triangle intersection algorithm */
-    const float EPSILON = 1e-8f;
+    /* Moller-Trumbore, written out so it inlines into BVH traversal. The
+     * parallel test is relative to |d||e1||e2| so it does not depend on the
+     * mesh scale or the ray direction length. */
+    float e1x = v1.x - v0.x, e1y = v1.y - v0.y, e1z = v1.z - v0.z;
+    float e2x = v2.x - v0.x, e2y = v2.y - v0.y, e2z = v2.z - v0.z;
+    float dx = ray->direction.x, dy = ray->direction.y, dz = ray->direction.z;
+    float hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+    float a = e1x * hx + e1y * hy + e1z * hz;
+    float scale = (fabsf(dx) + fabsf(dy) + fabsf(dz)) *
+                  (fabsf(e1x) + fabsf(e1y) + fabsf(e1z)) *
+                  (fabsf(e2x) + fabsf(e2y) + fabsf(e2z));
+    float f, sx, sy, sz, u, qx, qy, qz, v, t;
 
-    geomlib_vec3 edge1 = geomlib_vec3_sub(v1, v0);
-    geomlib_vec3 edge2 = geomlib_vec3_sub(v2, v0);
-
-    geomlib_vec3 h = geomlib_vec3_cross(ray->direction, edge2);
-    float a = geomlib_vec3_dot(edge1, h);
-
-    /* Ray parallel to triangle */
-    if (fabsf(a) < EPSILON) {
-        return false;
+    if (!(fabsf(a) > 1e-12f * scale)) {
+        return false; /* parallel or degenerate */
     }
-
-    float f = 1.0f / a;
-    geomlib_vec3 s = geomlib_vec3_sub(ray->origin, v0);
-    float u = f * geomlib_vec3_dot(s, h);
-
+    f = 1.0f / a;
+    sx = ray->origin.x - v0.x;
+    sy = ray->origin.y - v0.y;
+    sz = ray->origin.z - v0.z;
+    u = f * (sx * hx + sy * hy + sz * hz);
     if (u < 0.0f || u > 1.0f) {
         return false;
     }
-
-    geomlib_vec3 q = geomlib_vec3_cross(s, edge1);
-    float v = f * geomlib_vec3_dot(ray->direction, q);
-
+    qx = sy * e1z - sz * e1y;
+    qy = sz * e1x - sx * e1z;
+    qz = sx * e1y - sy * e1x;
+    v = f * (dx * qx + dy * qy + dz * qz);
     if (v < 0.0f || u + v > 1.0f) {
         return false;
     }
-
-    float t = f * geomlib_vec3_dot(edge2, q);
-
+    t = f * (e2x * qx + e2y * qy + e2z * qz);
     if (t < ray->t_min || t > ray->t_max) {
         return false;
     }
-
     if (t_out) *t_out = t;
     if (u_out) *u_out = u;
     if (v_out) *v_out = v;
-
     return true;
 }
 
@@ -517,98 +516,145 @@ void geomlib_bvh_get_stats(
  * BVH Ray Queries
  * ============================================================================ */
 
+/* Precomputed per-ray data for slab tests. A zero direction component maps
+ * to a huge finite reciprocal so (bound - origin) * inv never forms 0 * inf. */
+typedef struct bvh_ray_ctx {
+    geomlib_ray ray;
+    float inv[3];
+} bvh_ray_ctx;
+
+static float safe_inv(float d) {
+    if (fabsf(d) < 1e-30f) return d < 0.0f ? -1e30f : 1e30f;
+    return 1.0f / d;
+}
+
+/* Entry distance of the ray into a node box, or +inf when it misses within
+ * [max(t_min, 0), t_max]. */
+/* Branch-free-friendly min/max; fminf/fmaxf become libm calls without
+ * -ffast-math. NaN inputs cannot arise here (see safe_inv). */
+#define BVH_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define BVH_MAX(a, b) ((a) > (b) ? (a) : (b))
+
+static float node_entry(const bvh_ray_ctx *c, const geomlib_aabb *b) {
+    float t0x = (b->min.x - c->ray.origin.x) * c->inv[0], t1x = (b->max.x - c->ray.origin.x) * c->inv[0];
+    float t0y = (b->min.y - c->ray.origin.y) * c->inv[1], t1y = (b->max.y - c->ray.origin.y) * c->inv[1];
+    float t0z = (b->min.z - c->ray.origin.z) * c->inv[2], t1z = (b->max.z - c->ray.origin.z) * c->inv[2];
+    float nx = BVH_MIN(t0x, t1x), fx = BVH_MAX(t0x, t1x);
+    float ny = BVH_MIN(t0y, t1y), fy = BVH_MAX(t0y, t1y);
+    float nz = BVH_MIN(t0z, t1z), fz = BVH_MAX(t0z, t1z);
+    float tn = BVH_MAX(BVH_MAX(nx, ny), nz);
+    float tf = BVH_MIN(BVH_MIN(fx, fy), fz);
+    float tmin0 = BVH_MAX(c->ray.t_min, 0.0f);
+    float lo = BVH_MAX(tn, tmin0);
+    /* Inflate the far bound slightly so grazing rays are not lost to rounding. */
+    if (lo > tf * 1.00000024f + 1e-30f || tn > c->ray.t_max) return INFINITY;
+    return lo;
+}
+
+#define BVH_STACK 64
+
+/* Front-to-back traversal from `root`. Records the closest hit primitive in
+ * *best_prim / c->ray.t_max (and u, v). On stack overflow the subtree is
+ * traversed by a recursive call rather than dropped. */
+static bool traverse_from(const geomlib_bvh *bvh, bvh_ray_ctx *c, uint32_t root, bool any_hit,
+                          uint32_t *best_prim, float *bu, float *bv) {
+    uint32_t stack[BVH_STACK];
+    float stack_t[BVH_STACK];
+    int sp = 0;
+    bool found = false;
+    float t0 = node_entry(c, &bvh->nodes[root].bounds);
+    if (t0 == INFINITY) return false;
+    stack[sp] = root;
+    stack_t[sp++] = t0;
+    while (sp > 0) {
+        const geomlib_bvh_node *node;
+        --sp;
+        if (stack_t[sp] > c->ray.t_max) continue;
+        node = &bvh->nodes[stack[sp]];
+        if (node->is_leaf) {
+            uint32_t i;
+            for (i = 0; i < node->data.leaf.primitive_count; i++) {
+                uint32_t prim = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
+                const uint32_t *tri = &bvh->mesh->indices[prim * 3];
+                float t, u, v;
+                if (geomlib_ray_triangle_intersect(&c->ray, bvh->mesh->vertices[tri[0]],
+                                                   bvh->mesh->vertices[tri[1]],
+                                                   bvh->mesh->vertices[tri[2]], &t, &u, &v)) {
+                    found = true;
+                    *best_prim = prim;
+                    *bu = u;
+                    *bv = v;
+                    c->ray.t_max = t;
+                    if (any_hit) return true;
+                }
+            }
+        } else {
+            uint32_t l = node->data.interior.left_child, r = node->data.interior.right_child;
+            float tl = node_entry(c, &bvh->nodes[l].bounds);
+            float tr = node_entry(c, &bvh->nodes[r].bounds);
+            uint32_t near_n = l, far_n = r;
+            float near_t = tl, far_t = tr;
+            if (tr < tl) { near_n = r; far_n = l; near_t = tr; far_t = tl; }
+            if (far_t != INFINITY) {
+                if (sp < BVH_STACK) { stack[sp] = far_n; stack_t[sp++] = far_t; }
+                else if (traverse_from(bvh, c, far_n, any_hit, best_prim, bu, bv)) {
+                    found = true;
+                    if (any_hit) return true;
+                }
+            }
+            if (near_t != INFINITY) {
+                if (sp < BVH_STACK) { stack[sp] = near_n; stack_t[sp++] = near_t; }
+                else if (traverse_from(bvh, c, near_n, any_hit, best_prim, bu, bv)) {
+                    found = true;
+                    if (any_hit) return true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 static bool traverse_bvh_ray(
     const geomlib_bvh *bvh,
     const geomlib_ray *ray,
     geomlib_ray_hit *closest_hit,
     bool any_hit
 ) {
+    bvh_ray_ctx c;
+    uint32_t prim = 0;
+    float u = 0.0f, v = 0.0f;
     if (bvh->node_count == 0) {
         return false;
     }
-
-    bool found_hit = false;
-    uint32_t stack[64];
-    int stack_ptr = 0;
-    stack[stack_ptr++] = 0;
-
-    geomlib_ray current_ray = *ray;
-
-    while (stack_ptr > 0) {
-        uint32_t node_idx = stack[--stack_ptr];
-        const geomlib_bvh_node *node = &bvh->nodes[node_idx];
-
-        if (!geomlib_ray_aabb_intersect(&current_ray, &node->bounds)) {
-            continue;
-        }
-
-        if (node->is_leaf) {
-            /* Test primitives in leaf */
-            for (uint32_t i = 0; i < node->data.leaf.primitive_count; i++) {
-                uint32_t prim_idx = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
-
-                uint32_t i0 = bvh->mesh->indices[prim_idx * 3 + 0];
-                uint32_t i1 = bvh->mesh->indices[prim_idx * 3 + 1];
-                uint32_t i2 = bvh->mesh->indices[prim_idx * 3 + 2];
-
-                geomlib_vec3 v0 = bvh->mesh->vertices[i0];
-                geomlib_vec3 v1 = bvh->mesh->vertices[i1];
-                geomlib_vec3 v2 = bvh->mesh->vertices[i2];
-
-                float t, u, v;
-                if (geomlib_ray_triangle_intersect(&current_ray, v0, v1, v2, &t, &u, &v)) {
-                    if (any_hit) {
-                        return true;
-                    }
-
-                    found_hit = true;
-                    current_ray.t_max = t;
-
-                    if (closest_hit) {
-                        closest_hit->hit = true;
-                        closest_hit->t = t;
-                        closest_hit->position = geomlib_ray_at(&current_ray, t);
-                        closest_hit->barycentric.x = 1.0f - u - v;
-                        closest_hit->barycentric.y = u;
-                        closest_hit->barycentric.z = v;
-                        closest_hit->primitive_id = prim_idx;
-
-                        /* Interpolate normal */
-                        if (bvh->mesh->normals) {
-                            geomlib_vec3 n0 = bvh->mesh->normals[i0];
-                            geomlib_vec3 n1 = bvh->mesh->normals[i1];
-                            geomlib_vec3 n2 = bvh->mesh->normals[i2];
-
-                            closest_hit->normal.x = closest_hit->barycentric.x * n0.x +
-                                                   closest_hit->barycentric.y * n1.x +
-                                                   closest_hit->barycentric.z * n2.x;
-                            closest_hit->normal.y = closest_hit->barycentric.x * n0.y +
-                                                   closest_hit->barycentric.y * n1.y +
-                                                   closest_hit->barycentric.z * n2.y;
-                            closest_hit->normal.z = closest_hit->barycentric.x * n0.z +
-                                                   closest_hit->barycentric.y * n1.z +
-                                                   closest_hit->barycentric.z * n2.z;
-
-                            closest_hit->normal = geomlib_vec3_normalize(closest_hit->normal);
-                        } else {
-                            /* Compute face normal */
-                            geomlib_vec3 e1 = geomlib_vec3_sub(v1, v0);
-                            geomlib_vec3 e2 = geomlib_vec3_sub(v2, v0);
-                            closest_hit->normal = geomlib_vec3_normalize(geomlib_vec3_cross(e1, e2));
-                        }
-                    }
-                }
-            }
+    c.ray = *ray;
+    c.inv[0] = safe_inv(ray->direction.x);
+    c.inv[1] = safe_inv(ray->direction.y);
+    c.inv[2] = safe_inv(ray->direction.z);
+    if (!traverse_from(bvh, &c, 0, any_hit, &prim, &u, &v)) return false;
+    if (closest_hit && !any_hit) {
+        const uint32_t *tri = &bvh->mesh->indices[prim * 3];
+        float t = c.ray.t_max;
+        closest_hit->hit = true;
+        closest_hit->t = t;
+        closest_hit->position = geomlib_ray_at(ray, t);
+        closest_hit->barycentric.x = 1.0f - u - v;
+        closest_hit->barycentric.y = u;
+        closest_hit->barycentric.z = v;
+        closest_hit->primitive_id = prim;
+        if (bvh->mesh->normals) {
+            geomlib_vec3 n = geomlib_vec3_add(
+                geomlib_vec3_add(geomlib_vec3_mul(bvh->mesh->normals[tri[0]], 1.0f - u - v),
+                                 geomlib_vec3_mul(bvh->mesh->normals[tri[1]], u)),
+                geomlib_vec3_mul(bvh->mesh->normals[tri[2]], v));
+            closest_hit->normal = geomlib_vec3_normalize(n);
         } else {
-            /* Push children to stack */
-            if (stack_ptr < 63) {
-                stack[stack_ptr++] = node->data.interior.left_child;
-                stack[stack_ptr++] = node->data.interior.right_child;
-            }
+            geomlib_vec3 v0 = bvh->mesh->vertices[tri[0]];
+            geomlib_vec3 e1 = geomlib_vec3_sub(bvh->mesh->vertices[tri[1]], v0);
+            geomlib_vec3 e2 = geomlib_vec3_sub(bvh->mesh->vertices[tri[2]], v0);
+            closest_hit->normal = geomlib_vec3_normalize(geomlib_vec3_cross(e1, e2));
         }
     }
-
-    return found_hit;
+    return true;
 }
 
 bool geomlib_bvh_trace_ray(
@@ -633,6 +679,62 @@ bool geomlib_bvh_test_occlusion(
  * BVH Point Queries
  * ============================================================================ */
 
+static float point_box_dist2(const geomlib_aabb *b, geomlib_vec3 q) {
+    float dx = BVH_MAX(BVH_MAX(b->min.x - q.x, 0.0f), q.x - b->max.x);
+    float dy = BVH_MAX(BVH_MAX(b->min.y - q.y, 0.0f), q.y - b->max.y);
+    float dz = BVH_MAX(BVH_MAX(b->min.z - q.z, 0.0f), q.z - b->max.z);
+    return dx * dx + dy * dy + dz * dz;
+}
+
+/* Nearest-first closest-point search from `root`; on stack overflow the
+ * subtree is searched recursively instead of being dropped. */
+static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, float *best2,
+                         geomlib_vec3 *best_pt, uint32_t *best_prim) {
+    uint32_t stack[BVH_STACK];
+    float stack_d[BVH_STACK];
+    int sp = 0;
+    stack[sp] = root;
+    stack_d[sp++] = point_box_dist2(&bvh->nodes[root].bounds, q);
+    while (sp > 0) {
+        const geomlib_bvh_node *node;
+        --sp;
+        if (stack_d[sp] >= *best2) continue;
+        node = &bvh->nodes[stack[sp]];
+        if (node->is_leaf) {
+            uint32_t i;
+            for (i = 0; i < node->data.leaf.primitive_count; i++) {
+                uint32_t prim = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
+                const uint32_t *tri = &bvh->mesh->indices[prim * 3];
+                geomlib_vec3 pt = geomlib_closest_point_triangle(q, bvh->mesh->vertices[tri[0]],
+                                                                 bvh->mesh->vertices[tri[1]],
+                                                                 bvh->mesh->vertices[tri[2]]);
+                geomlib_vec3 d = geomlib_vec3_sub(pt, q);
+                float d2 = geomlib_vec3_dot(d, d);
+                if (d2 < *best2) {
+                    *best2 = d2;
+                    *best_pt = pt;
+                    *best_prim = prim;
+                }
+            }
+        } else {
+            uint32_t l = node->data.interior.left_child, r = node->data.interior.right_child;
+            float dl = point_box_dist2(&bvh->nodes[l].bounds, q);
+            float dr = point_box_dist2(&bvh->nodes[r].bounds, q);
+            uint32_t near_n = l, far_n = r;
+            float near_d = dl, far_d = dr;
+            if (dr < dl) { near_n = r; far_n = l; near_d = dr; far_d = dl; }
+            if (far_d < *best2) {
+                if (sp < BVH_STACK) { stack[sp] = far_n; stack_d[sp++] = far_d; }
+                else closest_from(bvh, q, far_n, best2, best_pt, best_prim);
+            }
+            if (near_d < *best2) {
+                if (sp < BVH_STACK) { stack[sp] = near_n; stack_d[sp++] = near_d; }
+                else closest_from(bvh, q, near_n, best2, best_pt, best_prim);
+            }
+        }
+    }
+}
+
 bool geomlib_bvh_closest_point(
     const geomlib_bvh *bvh,
     geomlib_vec3 query,
@@ -640,82 +742,16 @@ bool geomlib_bvh_closest_point(
     float *distance_out,
     uint32_t *primitive_id_out
 ) {
+    float best2 = FLT_MAX;
+    geomlib_vec3 pt = {0, 0, 0};
+    uint32_t prim = 0;
     if (!bvh || bvh->node_count == 0 || !closest_out) {
         return false;
     }
-
-    geomlib_vec3 closest_point = {0, 0, 0};
-    float min_dist_sq = FLT_MAX;
-    uint32_t closest_prim = 0;
-
-    uint32_t stack[64];
-    int stack_ptr = 0;
-    stack[stack_ptr++] = 0;
-
-    while (stack_ptr > 0) {
-        uint32_t node_idx = stack[--stack_ptr];
-        const geomlib_bvh_node *node = &bvh->nodes[node_idx];
-
-        /* Check if node could contain closer point */
-        geomlib_vec3 node_closest = geomlib_aabb_closest_point(&node->bounds, query);
-        geomlib_vec3 diff = geomlib_vec3_sub(node_closest, query);
-        float node_dist_sq = geomlib_vec3_dot(diff, diff);
-
-        if (node_dist_sq >= min_dist_sq) {
-            continue;
-        }
-
-        if (node->is_leaf) {
-            /* Test primitives in leaf */
-            for (uint32_t i = 0; i < node->data.leaf.primitive_count; i++) {
-                uint32_t prim_idx = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
-
-                uint32_t i0 = bvh->mesh->indices[prim_idx * 3 + 0];
-                uint32_t i1 = bvh->mesh->indices[prim_idx * 3 + 1];
-                uint32_t i2 = bvh->mesh->indices[prim_idx * 3 + 2];
-
-                geomlib_vec3 v0 = bvh->mesh->vertices[i0];
-                geomlib_vec3 v1 = bvh->mesh->vertices[i1];
-                geomlib_vec3 v2 = bvh->mesh->vertices[i2];
-
-                geomlib_vec3 pt = geomlib_closest_point_triangle(query, v0, v1, v2);
-                geomlib_vec3 diff_pt = geomlib_vec3_sub(pt, query);
-                float dist_sq = geomlib_vec3_dot(diff_pt, diff_pt);
-
-                if (dist_sq < min_dist_sq) {
-                    min_dist_sq = dist_sq;
-                    closest_point = pt;
-                    closest_prim = prim_idx;
-                }
-            }
-        } else {
-            /* Push children to stack (closer one last for DFS) */
-            const geomlib_bvh_node *left = &bvh->nodes[node->data.interior.left_child];
-            const geomlib_bvh_node *right = &bvh->nodes[node->data.interior.right_child];
-
-            geomlib_vec3 left_closest = geomlib_aabb_closest_point(&left->bounds, query);
-            geomlib_vec3 right_closest = geomlib_aabb_closest_point(&right->bounds, query);
-
-            geomlib_vec3 left_diff = geomlib_vec3_sub(left_closest, query);
-            geomlib_vec3 right_diff = geomlib_vec3_sub(right_closest, query);
-
-            float left_dist_sq = geomlib_vec3_dot(left_diff, left_diff);
-            float right_dist_sq = geomlib_vec3_dot(right_diff, right_diff);
-
-            if (left_dist_sq < right_dist_sq) {
-                if (stack_ptr < 63) stack[stack_ptr++] = node->data.interior.right_child;
-                if (stack_ptr < 63) stack[stack_ptr++] = node->data.interior.left_child;
-            } else {
-                if (stack_ptr < 63) stack[stack_ptr++] = node->data.interior.left_child;
-                if (stack_ptr < 63) stack[stack_ptr++] = node->data.interior.right_child;
-            }
-        }
-    }
-
-    *closest_out = closest_point;
-    if (distance_out) *distance_out = sqrtf(min_dist_sq);
-    if (primitive_id_out) *primitive_id_out = closest_prim;
-
+    closest_from(bvh, query, 0, &best2, &pt, &prim);
+    *closest_out = pt;
+    if (distance_out) *distance_out = sqrtf(best2);
+    if (primitive_id_out) *primitive_id_out = prim;
     return true;
 }
 
