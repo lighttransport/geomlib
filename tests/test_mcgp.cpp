@@ -385,7 +385,6 @@ static void test_bvc_mixed() {
 
 int main() {
     geomlib_trimesh sphere;
-    geomlib_trimesh_init(&sphere, 0, 0);
     geomlib_create_sphere(&sphere, 1.0f, 96, 48);
     geomlib_mcgp_scene *s = geomlib_mcgp_scene_create(&sphere, NULL);
     CHECK(s != NULL);
