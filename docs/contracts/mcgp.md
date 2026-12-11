@@ -69,39 +69,73 @@ Yes (single-threaded; builtin BVH).
 ## Boundary value caching
 
 After Miller, Sawhney, Crane, Gkioulekas, "Boundary Value Caching for Walk on
-Spheres", SIGGRAPH 2023. Supported only for Laplace problems with a closed
-Dirichlet boundary.
+Spheres", SIGGRAPH 2023. It supports the full problem −Δu + σu = f, with
+Dirichlet and Neumann boundaries. A Dirichlet mesh and a callback are
+required.
 
-- **Build.** Take N area-uniform boundary samples y_j. Each normal is
-  oriented outward by classifying y ± δn with the winding number; samples
-  with no clear interior side are dropped. The cached normal derivative is
-  q_j = ∇u(y_j − δn_j)·n_j, using the WoS gradient estimator with
-  params->walks antithetic pairs.
+- **Build.** Take N boundary samples, split between the Dirichlet and Neumann
+  meshes by area. Each sample y_j stores both u_j and q_j = ∂u/∂n:
+  - **Dirichlet samples.** u_j = g is known. The normal is oriented outward
+    by classifying y ± δn with the winding number, and samples with no
+    clear interior side are dropped. q_j is the WoS gradient at y − δn and
+    at y − 2δn, Richardson-extrapolated as 2q(δ) − q(2δ). This removes the
+    O(δ) bias of probing inside the domain: for u = 1 − |x|², the mean q
+    goes from −1.86 to −2.007, against an exact −2.
+  - **Exception:** Richardson is skipped where a Neumann face is closer
+    than 2δ. There the gradient ball is small and the 2a − b combination
+    amplified its noise: the mixed-cube error went from 3.3% to 17%.
+  - **Neumann samples.** q_j = h is known, and the outward face normal is
+    used. u_j ≈ u(y − δn) + δh, from ordinary walks.
+  - **Source.** A jittered interior grid of about 4N cells is kept where the
+    winding number says inside. Each kept cell stores h³ f. These points
+    cost no walks. Using 4N rather than N halves the Poisson error; 16N
+    gains nothing more.
 - **Evaluate.**
-  u(x) = g(p) + (A/N) Σ_j [G q_j − (g_j − g(p)) ∂G/∂n_y], with
-  G = 1/(4π|x − y|) and p the closest boundary point. Subtracting g(p) uses
-  ∫∂G/∂n_y = −1 and removes one order of the kernel singularity.
-- **Accuracy.** Per-sample q is noisy, and the noise only weakly depends on δ,
-  because walks started near the boundary have variance proportional to their
-  distance from it. The formula averages it over N, so accuracy is set by
-  N × walks, independent of the number of evaluation points.
-- **Variance reduction.** Boundary samples are systematic along the area
-  CDF, uᵢ = (i + ξᵢ)/N, with triangles in Morton order, so consecutive
-  area slices are spatially adjacent and the samples cover the surface
-  evenly.
-  - With exact q, the quadrature error dropped from 2.07% to 0.24% RMS.
-    Before this change the quadrature error, not the q noise, dominated.
+  u(x) = c + Σ_j w_j [G_λ q_j − u_j ∂G_λ/∂n_y + c ∂G_0/∂n_y] + Σ_k G_λ h³f_k
+  - G_λ = e^{−λr}/(4πr), λ = √σ, and
+    ∂G_λ/∂n_y = n·(x−y)(1+λr)e^{−λr}/(4πr³).
+  - c is g at the closest Dirichlet point, or the nearest cached u when a
+    Neumann face is closer.
+  - The added Laplace double layer integrates to −1, so the c term cancels
+    the strongest singularity. This holds for any σ, because only G_0 is
+    used for it.
+- **Accuracy.** Per-sample q is noisy, and the noise only weakly depends on
+  δ, because walks started near the boundary have variance proportional to
+  their distance from it. The formula averages that noise over N, so
+  accuracy is set by N × walks and does not depend on the number of
+  evaluation points.
+- **Variance reduction.**
+  - Boundary samples are systematic along the area CDF, uᵢ = (i + ξᵢ)/N,
+    with triangles in Morton order. Consecutive area slices are then
+    spatially adjacent, so the samples cover the surface evenly. With exact
+    q, the quadrature error dropped from 2.07% to 0.24% RMS.
   - Gradient pairs share their random stream, which correlates the two
-    paths: q RMS went from 0.86 to 0.75.
-  - Tried and rejected: second-order finite differences for q (1.7x
-    noisier), and point-reflected partner walks (decorrelate near the
-    boundary).
-  - Net effect at 8192 samples × 128 walks: evaluation error went from 2.2%
-    to 0.8% RMS.
-- **Default δ** = 0.02 × diagonal. Measured on the unit sphere: about 0.8% RMS (2% before the variance reduction)
-  for N = 8192 with 128 walks.
-- **Cost.** For 16,384 points, BVC took 6.7 s at 2.2% RMS error; direct WoS
-  with 512 walks per point took 28.8 s at 4.3%.
+    paths.
+  - Tried and rejected: second-order finite differences of walk means for q
+    (1.7x noisier), and point-reflected partner walks.
+- **Measured** at the default δ = 0.02 × diagonal. Errors are relative RMS,
+  given as the range over 8 seeds:
+
+  | Problem | Domain | N | Walks | Error |
+  |---|---|---|---|---|
+  | Harmonic | Unit sphere | 8192 | 128 | 0.7–1.5% |
+  | Screened e^{1.5x} | Unit sphere | 8192 | 64 | 0.6–0.9% |
+  | Poisson 1 − \|x\|² | Unit sphere | 8192 | 64 | 1.8–5.1% |
+  | Screened Poisson | Unit sphere | 8192 | 64 | 1.3–2.0% |
+  | Mixed x + y (4 Neumann faces) | Cube | 12288 | 128 | 2.5–11.5% |
+
+- **Known limitation: mixed problems.** The mixed case is dominated by
+  heavy-tailed Dirichlet q estimates, even at face centres (for example
+  q = 6.8 against an exact 1).
+  - Replacing q with exact values brings the error from 9.5% to 2.0%;
+    replacing the Neumann u with exact values barely helps.
+  - Giving 8x walks to the probes next to Neumann edges did not help
+    consistently, so it was not kept.
+  - A robust estimator, such as median-of-means over walk groups, is the
+    likely fix.
+- **Cost.** Each Dirichlet sample needs two gradient probes, and each
+  Neumann sample one value probe. Evaluation is O(N + volume points) per
+  point and is deterministic.
 
 ## Silhouette query
 

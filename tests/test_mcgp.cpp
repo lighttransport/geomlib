@@ -228,15 +228,97 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     }
     double rms = sqrt(se2 / pts.size()), urms = sqrt(scale / pts.size());
     printf("  bvc eval: rms err=%g max err=%g (|u| rms %g)\n", rms, mx, urms);
-    CHECK(rms < 0.015 * urms);
+    CHECK(rms < 0.025 * urms); /* 0.7-1.5% over 8 seeds */
     /* Deterministic: same cache, any thread count. */
     std::vector<float> v1(pts.size());
     geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), v1.data(), 1);
     CHECK(v1 == val);
     geomlib_mcgp_bvc_free(c);
-    /* Unsupported problems. */
-    geomlib_mcgp_problem ps = {g_harm, NULL, f_six, 0.0f, NULL};
-    CHECK(geomlib_mcgp_bvc_build(s, &ps, &pr, 64, 0.0f) == NULL);
+
+    /* Screened and Poisson problems on the same sphere. */
+    static float lam = 1.5f, sig = 2.0f;
+    struct BCase {
+        const char *name;
+        geomlib_mcgp_problem pb;
+        float (*exact)(geomlib_vec3);
+        double tol;
+    } bc[] = {
+        {"screened exp(lam x)", {g_expx, NULL, NULL, lam * lam, &lam},
+         [](geomlib_vec3 p) { return expf(1.5f * p.x); }, 0.015},
+        {"poisson 1-|x|^2", {g_bowl, NULL, f_six, 0.0f, NULL},
+         [](geomlib_vec3 p) { return g_bowl(p, NULL); }, 0.08},
+        {"screened poisson", {g_bowl, NULL, f_bowl_screened, sig, &sig},
+         [](geomlib_vec3 p) { return g_bowl(p, NULL); }, 0.035},
+    };
+    /* Tolerances cover the spread over 8 seeds with margin: screened
+     * 0.6-0.9%, Poisson 1.8-5.1%, screened Poisson 1.3-2.0%. */
+    for (BCase &b : bc) {
+        geomlib_mcgp_params pq = pr;
+        pq.walks = 64;
+        geomlib_mcgp_bvc *cb = geomlib_mcgp_bvc_build(s, &b.pb, &pq, 8192, 0.0f);
+        CHECK(cb != NULL);
+        if (!cb) continue;
+        CHECK(geomlib_mcgp_bvc_eval(cb, pts.data(), pts.size(), val.data(), 0) == GEOMLIB_MCGP_SUCCESS);
+        double e2 = 0, sc = 0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+            double ex = b.exact(pts[i]);
+            e2 += (val[i] - ex) * (val[i] - ex);
+            sc += ex * ex;
+        }
+        double rel = sqrt(e2 / sc);
+        printf("  bvc %-20s rel rms err=%g\n", b.name, rel);
+        CHECK(rel < b.tol);
+        geomlib_mcgp_bvc_free(cb);
+    }
+}
+
+/* BVC with a Neumann boundary: the mixed cube, u = x + y. */
+static void test_bvc_mixed() {
+    geomlib_trimesh dm, nm;
+    geomlib_trimesh_init(&dm, 0, 0);
+    geomlib_trimesh_init(&nm, 0, 0);
+    add_face(&dm, 0, 1.0f, 8);
+    add_face(&dm, 0, -1.0f, 8);
+    add_face(&nm, 1, 1.0f, 8);
+    add_face(&nm, 1, -1.0f, 8);
+    add_face(&nm, 2, 1.0f, 8);
+    add_face(&nm, 2, -1.0f, 8);
+    geomlib_mcgp_scene *s = geomlib_mcgp_scene_create(&dm, &nm);
+    CHECK(s != NULL);
+    if (!s) return;
+    geomlib_mcgp_problem pb = {g_xy, h_xy, NULL, 0.0f, NULL};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = 128;
+    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, 12288, 0.0f);
+    CHECK(c != NULL);
+    if (c) {
+        const geomlib_vec3 *pos, *nrm;
+        size_t n = geomlib_mcgp_bvc_samples(c, &pos, &nrm, NULL, NULL);
+        size_t neu = 0;
+        for (size_t i = 0; i < n; ++i) neu += fabsf(nrm[i].x) < 0.5f;
+        CHECK(n > 12000 && neu > 7000); /* area split: 4 of 6 faces Neumann */
+        geomlib_pcg32 rng;
+        geomlib_pcg32_init(&rng, 9, 9);
+        std::vector<geomlib_vec3> pts;
+        for (int i = 0; i < 1000; ++i)
+            pts.push_back(geomlib_vec3_create(1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f),
+                                              1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f),
+                                              1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f)));
+        std::vector<float> val(pts.size());
+        CHECK(geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), val.data(), 0) == GEOMLIB_MCGP_SUCCESS);
+        double e2 = 0, sc = 0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+            double ex = pts[i].x + pts[i].y;
+            e2 += (val[i] - ex) * (val[i] - ex);
+            sc += ex * ex;
+        }
+        printf("  bvc mixed cube x+y   rel rms err=%g (samples=%zu, neumann=%zu)\n", sqrt(e2 / sc), n, neu);
+        CHECK(sqrt(e2 / sc) < 0.15); /* 2.5-11.5% over 8 seeds: dudn tails */
+        geomlib_mcgp_bvc_free(c);
+    }
+    geomlib_mcgp_scene_free(s);
+    geomlib_trimesh_free(&dm);
+    geomlib_trimesh_free(&nm);
 }
 
 int main() {
@@ -256,6 +338,7 @@ int main() {
     geomlib_mcgp_scene_free(s);
     geomlib_trimesh_free(&sphere);
     printf("WoSt mixed BC\n");  test_wost_mixed();
+    printf("BVC mixed BC\n");   test_bvc_mixed();
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
     printf("test_mcgp: all passed\n");
     return 0;

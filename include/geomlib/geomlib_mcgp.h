@@ -150,26 +150,28 @@ void geomlib_mcgp_grid_free(geomlib_mcgp_grid *grid);
 /**
  * Boundary value caching (after Miller, Sawhney, Crane, Gkioulekas,
  * "Boundary Value Caching for Walk on Spheres", 2023). Walks are spent once,
- * at `samples` area-uniform points y_j of the Dirichlet boundary: q_j ≈ ∂u/∂n
- * is the WoS gradient at y_j − δ n_j (n_j outward, oriented with the winding
- * number) dotted with n_j. Afterwards u anywhere inside is the Green's
- * representation formula, with no walks:
+ * at `samples` stratified boundary points y_j (split between the Dirichlet
+ * and Neumann meshes by area):
+ *  - Dirichlet: u = g known, q ≈ ∂u/∂n from the WoS gradient at y − δn and
+ *    y − 2δn, Richardson-extrapolated (2q(δ) − q(2δ)) to remove the O(δ)
+ *    offset bias, except where a Neumann face cuts the gradient ball;
+ *  - Neumann: q = h known, u ≈ u(y − δn) + δh from ordinary walks.
+ * With a source, about 4 × `samples` jittered interior points carry the volume
+ * quadrature of ∫ G f. Afterwards u anywhere inside is the representation
+ * formula for −Δu + σu = f, with no walks:
  *
- *   u(x) = g(p) + (A/N) Σ_j [ G(x,y_j) q_j − (g(y_j) − g(p)) ∂G/∂n_y(x,y_j) ],
+ *   u(x) = c + Σ_j w_j [G_λ q_j − u_j ∂G_λ/∂n_y + c ∂G_0/∂n_y] + Σ_k G_λ w_k f_k,
  *
- * G = 1/(4π|x−y|) and p the closest boundary point to x. Subtracting g(p)
- * uses ∫∂G/∂n_y = −1 over a closed boundary and removes one order of the
- * kernel singularity, so points near the boundary stay well behaved.
+ * G_λ = e^{−λr}/(4πr), λ = √σ, and c the value at the closest boundary point
+ * (g there on Dirichlet, the nearest cached u on Neumann). Adding c with the
+ * Laplace double layer (∫∂G_0/∂n = −1) cancels the strongest singularity.
  *
- * Requirements: Laplace (σ = 0, no source) with a closed Dirichlet boundary
- * and no Neumann mesh; anything else returns NULL. `offset` δ = 0 selects
- * 0.02 × bounding diagonal; it must stay below the local feature size (both
- * sides of a sample are classified with the winding number, and samples with
- * no clear interior side are dropped). Per-sample ∂u/∂n is noisy (its walks
- * start next to the boundary); the formula averages that noise over all
- * samples, so accuracy depends on samples × walks, not on how many points
- * are evaluated. params->walks is the walk count per sample. Evaluation
- * costs O(samples) per point and is deterministic.
+ * Normals: Dirichlet sides are classified with the winding number (samples
+ * with no clear interior side are dropped); Neumann normals must point out
+ * of the domain, as for the solver. `offset` δ = 0 selects 0.02 × bounding
+ * diagonal and must stay below the local feature size. params->walks is the
+ * walk count per probe (Dirichlet samples use two gradient probes). Evaluation costs O(samples) per point and is
+ * deterministic.
  */
 typedef struct geomlib_mcgp_bvc geomlib_mcgp_bvc;
 
@@ -179,7 +181,7 @@ geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *scene,
                                          size_t samples, float offset);
 int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *cache, const geomlib_vec3 *points, size_t n,
                           float *values, unsigned num_threads);
-/** Cached boundary samples (positions, outward normals, g, ∂u/∂n); count returned. */
+/** Cached boundary samples (positions, outward normals, u, ∂u/∂n); count returned. */
 size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *cache, const geomlib_vec3 **positions,
                                 const geomlib_vec3 **normals, const float **dirichlet,
                                 const float **flux);

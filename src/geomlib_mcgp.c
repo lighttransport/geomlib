@@ -888,10 +888,18 @@ void geomlib_mcgp_grid_free(geomlib_mcgp_grid *g) {
 struct geomlib_mcgp_bvc {
     const geomlib_mcgp_scene *scene;
     const geomlib_mcgp_problem *problem; /* dirichlet callback for g(p) */
+    double lam;
+    /* Boundary samples: value u and normal derivative q (one of them known,
+     * the other estimated), outward normal, quadrature weight. */
     size_t n;
     geomlib_vec3 *pos, *nrm;
-    float *g, *q;
-    double weight; /* area / samples */
+    float *u, *q;
+    double *w;
+    uint8_t *dir; /* 1 = Dirichlet sample, 0 = Neumann */
+    /* Volume samples of the source term: position and weight * f. */
+    size_t nv;
+    geomlib_vec3 *vpos;
+    double *vwf;
 };
 
 /* Area CDF over triangles in Morton order, for stratified surface sampling. */
@@ -906,6 +914,7 @@ static int strat_init(const geomlib_trimesh *m, strat_cdf *st) {
     geomlib_vec3 *cen = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
     double acc = 0.0;
     memset(st, 0, sizeof(*st));
+    if (n == 0) { free(cen); return -1; }
     st->order = (uint32_t *)malloc(n * sizeof(uint32_t));
     st->cdf = (double *)malloc(n * sizeof(double));
     if (!cen || !st->order || !st->cdf) { free(cen); free(st->order); free(st->cdf); return -1; }
@@ -940,86 +949,186 @@ static void strat_free(strat_cdf *st) {
     free(st->cdf);
 }
 
-geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geomlib_mcgp_problem *pb,
-                                         const geomlib_mcgp_params *pr, size_t samples, float offset) {
-    geomlib_mcgp_bvc *c;
-    geomlib_mesh_sample_distribution dist;
-    geomlib_pcg32 rng;
-    geomlib_vec3 *probe = NULL, *grad = NULL;
+/* Stratified samples of one boundary mesh into the cache (positions, normals,
+ * weights, type); normals of Dirichlet samples are oriented outward by the
+ * winding number, Neumann ones come from the (outward) face normals. Returns
+ * the number kept. */
+static size_t bvc_sample_mesh(geomlib_mcgp_bvc *c, const geomlib_trimesh *m, int is_dir, size_t count,
+                              float offset, geomlib_pcg32 *rng) {
+    const geomlib_mcgp_scene *s = c->scene;
     strat_cdf st;
+    double area = 0.0;
     size_t i, kept = 0;
-    if (!s || !pb || !pr || !pb->dirichlet || pb->source || pb->neumann || pb->screening != 0.0f ||
-        s->nmesh || !samples || !pr->walks)
-        return NULL;
-    if (offset <= 0.0f) offset = 2e-2f * s->diag;
-    memset(&dist, 0, sizeof(dist));
-    if (geomlib_mesh_build_sample_distribution(s->dmesh, &dist) != GEOMLIB_MESH_SUCCESS) return NULL;
-    c = (geomlib_mcgp_bvc *)calloc(1, sizeof(*c));
-    if (c) {
-        c->pos = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
-        c->nrm = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
-        c->g = (float *)malloc(samples * sizeof(float));
-        c->q = (float *)malloc(samples * sizeof(float));
-        probe = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
-        grad = (geomlib_vec3 *)malloc(samples * sizeof(geomlib_vec3));
+    if (!count || strat_init(m, &st) != 0) return 0;
+    for (i = 0; i < m->triangle_count; ++i) {
+        const uint32_t *t = m->indices + 3 * i;
+        geomlib_vec3 a = m->vertices[t[0]], b = m->vertices[t[1]], cc = m->vertices[t[2]];
+        area += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(cc, a)));
     }
-    if (!c || !c->pos || !c->nrm || !c->g || !c->q || !probe || !grad) {
-        free(probe); free(grad);
-        geomlib_mcgp_bvc_free(c);
-        geomlib_mesh_free_sample_distribution(&dist);
-        return NULL;
-    }
-    c->scene = s;
-    c->problem = pb;
-    /* Sample positions on a dedicated stream so the walk streams stay (seed, i). */
-    geomlib_pcg32_init(&rng, pr->seed ^ 0xB5C0FBCFEC4D3B2Full, 0x6A09E667F3BCC909ull);
-    /* Systematic sampling of the area CDF with triangles in Morton order:
-     * u_i = (i + xi_i)/N puts one sample in each 1/N slice of area, and the
-     * Morton order makes consecutive slices spatially adjacent, so samples
-     * cover the surface evenly. The representation-formula quadrature then
-     * converges much faster than with independent samples (its error, not
-     * the dudn noise, dominated the evaluation error). */
-    if (strat_init(s->dmesh, &st) != 0) {
-        free(probe); free(grad);
-        geomlib_mcgp_bvc_free(c);
-        geomlib_mesh_free_sample_distribution(&dist);
-        return NULL;
-    }
-    for (i = 0; i < samples; ++i) {
-        size_t tri = strat_pick(&st, ((double)i + geomlib_pcg32_nextd(&rng)) / (double)samples);
-        geomlib_vec3 y;
-        {
-            const uint32_t *t3 = s->dmesh->indices + 3 * tri;
-            y = geomlib_sample_triangle_uniform(s->dmesh->vertices[t3[0]], s->dmesh->vertices[t3[1]],
-                                                s->dmesh->vertices[t3[2]], &rng);
+    for (i = 0; i < count; ++i) {
+        size_t tri = strat_pick(&st, ((double)i + geomlib_pcg32_nextd(rng)) / (double)count);
+        const uint32_t *t3 = m->indices + 3 * tri;
+        geomlib_vec3 y = geomlib_sample_triangle_uniform(m->vertices[t3[0]], m->vertices[t3[1]],
+                                                         m->vertices[t3[2]], rng);
+        geomlib_vec3 n;
+        size_t k = c->n;
+        if (is_dir) {
+            int in_m, in_p;
+            n = geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(m->vertices[t3[1]], m->vertices[t3[0]]),
+                                                          geomlib_vec3_sub(m->vertices[t3[2]], m->vertices[t3[0]])));
+            in_m = inside(s, geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset)));
+            in_p = inside(s, geomlib_vec3_add(y, geomlib_vec3_mul(n, offset)));
+            if (in_p && !in_m) n = geomlib_vec3_mul(n, -1.0f);
+            else if (in_p == in_m) continue; /* no clear interior side */
+        } else {
+            n = s->fnormal[tri];
         }
-        const uint32_t *ix = s->dmesh->indices + 3 * tri;
-        geomlib_vec3 a = s->dmesh->vertices[ix[0]], b = s->dmesh->vertices[ix[1]],
-                     cc = s->dmesh->vertices[ix[2]];
-        geomlib_vec3 n = geomlib_vec3_normalize(
-            geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(cc, a)));
-        int in_m = inside(s, geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset)));
-        int in_p = inside(s, geomlib_vec3_add(y, geomlib_vec3_mul(n, offset)));
-        if (in_p && !in_m) n = geomlib_vec3_mul(n, -1.0f);
-        else if (in_p == in_m) continue; /* thin or open spot: no interior side */
-        c->pos[kept] = y;
-        c->nrm[kept] = n;
-        c->g[kept] = pb->dirichlet(y, pb->user);
-        probe[kept] = geomlib_vec3_sub(y, geomlib_vec3_mul(n, offset));
+        c->pos[k] = y;
+        c->nrm[k] = n;
+        c->w[k] = area / (double)count;
+        c->dir[k] = (uint8_t)is_dir;
+        c->n = k + 1;
         ++kept;
     }
     strat_free(&st);
-    c->n = kept;
-    c->weight = kept ? (double)dist.total_area / (double)samples : 0.0;
-    geomlib_mesh_free_sample_distribution(&dist);
-    if (kept && geomlib_mcgp_solve_gradient(s, pb, pr, probe, kept, grad) != GEOMLIB_MCGP_SUCCESS) {
-        free(probe); free(grad);
+    return kept;
+}
+
+geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geomlib_mcgp_problem *pb,
+                                         const geomlib_mcgp_params *pr, size_t samples, float offset) {
+    geomlib_mcgp_bvc *c;
+    geomlib_pcg32 rng;
+    geomlib_vec3 *probe = NULL, *grad = NULL;
+    float *uval = NULL;
+    double ad = 0.0, an = 0.0;
+    size_t i, nd, nn, nprobe_d = 0, nprobe_n = 0;
+    int ok = 1;
+    if (!s || !pb || !pr || !pb->dirichlet || !(pb->screening >= 0.0f) || !samples || !pr->walks)
+        return NULL;
+    if (offset <= 0.0f) offset = 2e-2f * s->diag;
+    for (i = 0; i < s->dmesh->triangle_count; ++i) {
+        const uint32_t *t = s->dmesh->indices + 3 * i;
+        ad += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(
+                        geomlib_vec3_sub(s->dmesh->vertices[t[1]], s->dmesh->vertices[t[0]]),
+                        geomlib_vec3_sub(s->dmesh->vertices[t[2]], s->dmesh->vertices[t[0]])));
+    }
+    an = s->nmesh ? s->ndist.total_area : 0.0;
+    nd = (size_t)((double)samples * ad / (ad + an) + 0.5);
+    if (nd < 1) nd = 1;
+    nn = s->nmesh && samples > nd ? samples - nd : 0;
+    c = (geomlib_mcgp_bvc *)calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->scene = s;
+    c->problem = pb;
+    c->lam = sqrt((double)pb->screening);
+    c->pos = (geomlib_vec3 *)malloc((nd + nn) * sizeof(geomlib_vec3));
+    c->nrm = (geomlib_vec3 *)malloc((nd + nn) * sizeof(geomlib_vec3));
+    c->u = (float *)malloc((nd + nn) * sizeof(float));
+    c->q = (float *)malloc((nd + nn) * sizeof(float));
+    c->w = (double *)malloc((nd + nn) * sizeof(double));
+    c->dir = (uint8_t *)malloc(nd + nn);
+    probe = (geomlib_vec3 *)malloc((nd + nn) * sizeof(geomlib_vec3));
+    grad = (geomlib_vec3 *)malloc((nd + nn) * sizeof(geomlib_vec3));
+    uval = (float *)malloc((nd + nn) * sizeof(float));
+    if (!c->pos || !c->nrm || !c->u || !c->q || !c->w || !c->dir || !probe || !grad || !uval) {
+        ok = 0;
+        goto done;
+    }
+    /* Sample positions on a dedicated stream so the walk streams stay (seed, i). */
+    geomlib_pcg32_init(&rng, pr->seed ^ 0xB5C0FBCFEC4D3B2Full, 0x6A09E667F3BCC909ull);
+    bvc_sample_mesh(c, s->dmesh, 1, nd, offset, &rng);
+    if (nn) bvc_sample_mesh(c, s->nmesh, 0, nn, offset, &rng);
+
+    /* Dirichlet: u = g known, q from the gradient at y - δn. Neumann: q = h
+     * known, u(y) ≈ u(y - δn) + δ h from ordinary walks. */
+    for (i = 0; i < c->n; ++i) {
+        geomlib_vec3 pr_ = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], offset));
+        if (c->dir[i]) {
+            c->u[i] = pb->dirichlet(c->pos[i], pb->user);
+            probe[nprobe_d++] = pr_;
+        } else {
+            c->q[i] = pb->neumann ? pb->neumann(c->pos[i], c->nrm[i], pb->user) : 0.0f;
+        }
+    }
+    for (i = 0; i < c->n; ++i)
+        if (!c->dir[i]) probe[nprobe_d + nprobe_n++] = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], offset));
+    if (nprobe_d && geomlib_mcgp_solve_gradient(s, pb, pr, probe, nprobe_d, grad) != GEOMLIB_MCGP_SUCCESS) {
+        ok = 0;
+        goto done;
+    }
+    if (nprobe_n && geomlib_mcgp_solve(s, pb, pr, probe + nprobe_d, nprobe_n, uval, NULL) != GEOMLIB_MCGP_SUCCESS) {
+        ok = 0;
+        goto done;
+    }
+    if (nprobe_d) {
+        /* Richardson extrapolation q ≈ 2 q(δ) − q(2δ) removes the O(δ) bias of
+         * probing the gradient inside the domain (−2(1−δ) instead of −2 for
+         * u = 1 − |x|²). The second probe reuses the same streams, so the two
+         * are correlated. Skipped where a Neumann face cuts the gradient ball:
+         * there the ball is small, the probe noisy, and 2a − b amplifies it. */
+        geomlib_vec3 *p2 = (geomlib_vec3 *)malloc(nprobe_d * sizeof(geomlib_vec3));
+        geomlib_vec3 *g2 = (geomlib_vec3 *)malloc(nprobe_d * sizeof(geomlib_vec3));
+        size_t kd = 0;
+        for (i = 0; i < c->n; ++i)
+            if (c->dir[i]) { p2[kd++] = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], 2.0f * offset)); }
+        if (!p2 || !g2 || geomlib_mcgp_solve_gradient(s, pb, pr, p2, nprobe_d, g2) != GEOMLIB_MCGP_SUCCESS) {
+            free(p2);
+            free(g2);
+            ok = 0;
+            goto done;
+        }
+        kd = 0;
+        for (i = 0; i < c->n; ++i)
+            if (c->dir[i]) {
+                if (!s->nmesh || neumann_distance(s, p2[kd]) >= 2.0f * offset)
+                    grad[kd] = geomlib_vec3_sub(geomlib_vec3_mul(grad[kd], 2.0f), g2[kd]);
+                ++kd;
+            }
+        free(p2); free(g2);
+    }
+    {
+        size_t kd = 0, kn = 0;
+        for (i = 0; i < c->n; ++i) {
+            if (c->dir[i]) c->q[i] = geomlib_vec3_dot(grad[kd++], c->nrm[i]);
+            else c->u[i] = uval[kn++] + offset * c->q[i];
+        }
+    }
+
+    /* Source: jittered-grid quadrature of the interior (one stratum per
+     * cell, kept when inside). */
+    if (pb->source) {
+        geomlib_vec3 ext = geomlib_vec3_sub(s->bmax, s->bmin);
+        /* 4 x samples cells: interior points cost no walks, and 4x halves the
+         * volume-quadrature error of a Poisson test (16x gains nothing). */
+        double h = cbrt((double)ext.x * ext.y * ext.z / (4.0 * (double)samples));
+        int32_t nx = (int32_t)ceil(ext.x / h), ny = (int32_t)ceil(ext.y / h), nz = (int32_t)ceil(ext.z / h);
+        size_t cap = (size_t)nx * ny * nz, k = 0;
+        int32_t ix, iy, iz;
+        c->vpos = (geomlib_vec3 *)malloc(cap * sizeof(geomlib_vec3));
+        c->vwf = (double *)malloc(cap * sizeof(double));
+        if (!c->vpos || !c->vwf) { ok = 0; goto done; }
+        for (iz = 0; iz < nz; ++iz)
+            for (iy = 0; iy < ny; ++iy)
+                for (ix = 0; ix < nx; ++ix) {
+                    geomlib_vec3 p = geomlib_vec3_create(
+                        s->bmin.x + (float)((ix + geomlib_pcg32_nextd(&rng)) * h),
+                        s->bmin.y + (float)((iy + geomlib_pcg32_nextd(&rng)) * h),
+                        s->bmin.z + (float)((iz + geomlib_pcg32_nextd(&rng)) * h));
+                    if (!inside(s, p)) continue;
+                    c->vpos[k] = p;
+                    c->vwf[k] = h * h * h * pb->source(p, pb->user);
+                    ++k;
+                }
+        c->nv = k;
+    }
+done:
+    free(probe);
+    free(grad);
+    free(uval);
+    if (!ok) {
         geomlib_mcgp_bvc_free(c);
         return NULL;
     }
-    for (i = 0; i < kept; ++i) c->q[i] = geomlib_vec3_dot(grad[i], c->nrm[i]);
-    free(probe);
-    free(grad);
     return c;
 }
 
@@ -1032,25 +1141,41 @@ typedef struct bvc_job {
 static void bvc_range(size_t b, size_t e, unsigned tid, void *u) {
     const bvc_job *j = (const bvc_job *)u;
     const geomlib_mcgp_bvc *c = j->c;
-    const double k = 1.0 / (4.0 * MCGP_PI);
+    const geomlib_mcgp_scene *s = c->scene;
+    const double k = 1.0 / (4.0 * MCGP_PI), lam = c->lam;
     size_t i, m;
     (void)tid;
     for (i = b; i < e; ++i) {
         geomlib_vec3 x = j->pts[i], p = x;
-        double sum = 0.0, gp;
-        geomlib_bvh_closest_point(&c->scene->dbvh, x, &p, NULL, NULL);
-        gp = c->problem->dirichlet(p, c->problem->user);
+        double single = 0.0, dbl_u = 0.0, dbl_1 = 0.0, vol = 0.0, cval, best_n = DBL_MAX, un = 0.0;
+        float dD = FLT_MAX, dN;
+        geomlib_bvh_closest_point(&s->dbvh, x, &p, &dD, NULL);
+        dN = s->nmesh ? neumann_distance(s, x) : FLT_MAX;
         for (m = 0; m < c->n; ++m) {
             double dx = (double)x.x - c->pos[m].x, dy = (double)x.y - c->pos[m].y,
                    dz = (double)x.z - c->pos[m].z;
-            double r2 = dx * dx + dy * dy + dz * dz, r, dGdn;
+            double r2 = dx * dx + dy * dy + dz * dz, r, nd, d0, e;
             if (r2 <= 0.0) continue;
+            if (!c->dir[m] && r2 < best_n) { best_n = r2; un = c->u[m]; }
             r = sqrt(r2);
-            /* ∂G/∂n_y = n·(x − y) / (4π r³) */
-            dGdn = k * (c->nrm[m].x * dx + c->nrm[m].y * dy + c->nrm[m].z * dz) / (r2 * r);
-            sum += k / r * c->q[m] - ((double)c->g[m] - gp) * dGdn;
+            nd = c->nrm[m].x * dx + c->nrm[m].y * dy + c->nrm[m].z * dz;
+            d0 = k * nd / (r2 * r); /* ∂G0/∂n_y */
+            e = lam > 0.0 ? exp(-lam * r) : 1.0;
+            single += c->w[m] * k * e / r * c->q[m];
+            dbl_u += c->w[m] * c->u[m] * d0 * (1.0 + lam * r) * e;
+            dbl_1 += c->w[m] * d0;
         }
-        j->val[i] = (float)(gp + c->weight * sum);
+        for (m = 0; m < c->nv; ++m) {
+            double dx = (double)x.x - c->vpos[m].x, dy = (double)x.y - c->vpos[m].y,
+                   dz = (double)x.z - c->vpos[m].z;
+            double r = sqrt(dx * dx + dy * dy + dz * dz);
+            if (r <= 0.0) continue;
+            vol += c->vwf[m] * k * (lam > 0.0 ? exp(-lam * r) : 1.0) / r;
+        }
+        /* Subtract the constant c with the Laplace double layer (whose
+         * integral is −1), which cancels the strongest singularity. */
+        cval = dD <= dN ? c->problem->dirichlet(p, c->problem->user) : un;
+        j->val[i] = (float)(cval + single - dbl_u + cval * dbl_1 + vol);
     }
 }
 
@@ -1066,17 +1191,18 @@ int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *c, const geomlib_vec3 *pts, si
 }
 
 size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *c, const geomlib_vec3 **pos,
-                                const geomlib_vec3 **nrm, const float **g, const float **q) {
+                                const geomlib_vec3 **nrm, const float **u, const float **q) {
     if (!c) return 0;
     if (pos) *pos = c->pos;
     if (nrm) *nrm = c->nrm;
-    if (g) *g = c->g;
+    if (u) *u = c->u;
     if (q) *q = c->q;
     return c->n;
 }
 
 void geomlib_mcgp_bvc_free(geomlib_mcgp_bvc *c) {
     if (!c) return;
-    free(c->pos); free(c->nrm); free(c->g); free(c->q);
+    free(c->pos); free(c->nrm); free(c->u); free(c->q); free(c->w); free(c->dir);
+    free(c->vpos); free(c->vwf);
     free(c);
 }
