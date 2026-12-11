@@ -4766,6 +4766,116 @@ int predInSphere(double ax, double ay, double az, double bx, double by, double b
                                  ex, ey, ez);
 }
 
+
+// ---------------------------------------------------------------------------
+// Wave 4: Monte Carlo PDE solver, 3D Delaunay, convex hull, navmesh
+// ---------------------------------------------------------------------------
+
+static float mcgpJsDirichlet(geomlib_vec3 x, void *user) {
+    val &fn = *static_cast<val *>(user);
+    return fn(x.x, x.y, x.z).as<float>();
+}
+
+// Solve the Laplace equation inside `boundary` with Dirichlet values given by
+// the JS function g(x, y, z). `points` is a flat [x0, y0, z0, x1, ...] array.
+val mcgpSolveLaplace(const Mesh &boundary, val points_js, val g, uint32_t walks, uint32_t seed) {
+    val out = val::object();
+    unsigned n = points_js["length"].as<unsigned>() / 3;
+    std::vector<geomlib_vec3> pts(n);
+    for (unsigned i = 0; i < n; ++i)
+        pts[i] = geomlib_vec3_create(points_js[3 * i].as<float>(), points_js[3 * i + 1].as<float>(),
+                                     points_js[3 * i + 2].as<float>());
+    geomlib_mcgp_scene *scene = geomlib_mcgp_scene_create(&boundary.mesh, NULL);
+    if (!scene) { out.set("success", false); return out; }
+    geomlib_mcgp_problem pb = {mcgpJsDirichlet, NULL, NULL, 0.0f, &g};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    pr.walks = walks ? walks : 256;
+    pr.seed = seed;
+    pr.num_threads = 1;
+    std::vector<float> v(n), se(n);
+    int rc = geomlib_mcgp_solve(scene, &pb, &pr, pts.data(), n, v.data(), se.data());
+    geomlib_mcgp_scene_free(scene);
+    val values = val::array(), errs = val::array();
+    for (unsigned i = 0; i < n; ++i) { values.call<void>("push", v[i]); errs.call<void>("push", se[i]); }
+    out.set("success", rc == GEOMLIB_MCGP_SUCCESS);
+    out.set("values", values);
+    out.set("stderr", errs);
+    return out;
+}
+
+static std::vector<geomlib_vec3> flatToVec3(val a) {
+    unsigned n = a["length"].as<unsigned>() / 3;
+    std::vector<geomlib_vec3> p(n);
+    for (unsigned i = 0; i < n; ++i)
+        p[i] = geomlib_vec3_create(a[3 * i].as<float>(), a[3 * i + 1].as<float>(), a[3 * i + 2].as<float>());
+    return p;
+}
+
+val delaunay3d(val points_js, uint32_t seed) {
+    val out = val::object();
+    std::vector<geomlib_vec3> p = flatToVec3(points_js);
+    geomlib_delaunay3d dt;
+    geomlib_delaunay3d_init(&dt);
+    int rc = geomlib_delaunay3d_build(p.data(), p.size(), seed, &dt);
+    val tets = val::array();
+    for (size_t i = 0; rc == GEOMLIB_DELAUNAY3D_SUCCESS && i < 4 * dt.tet_count; ++i)
+        tets.call<void>("push", dt.tets[i]);
+    out.set("success", rc == GEOMLIB_DELAUNAY3D_SUCCESS);
+    out.set("tetCount", (double)dt.tet_count);
+    out.set("tets", tets);
+    geomlib_delaunay3d_free(&dt);
+    return out;
+}
+
+Mesh *convexHull3d(val points_js) {
+    std::vector<geomlib_vec3> p = flatToVec3(points_js);
+    geomlib_hull3d h;
+    geomlib_hull3d_init(&h);
+    Mesh *m = nullptr;
+    if (geomlib_hull3d_compute(p.data(), p.size(), &h) == GEOMLIB_HULL3D_SUCCESS) {
+        m = new Mesh();
+        for (size_t i = 0; i < h.mesh.vertex_count; ++i)
+            geomlib_trimesh_add_vertex(&m->mesh, h.mesh.vertices[i], NULL, NULL);
+        for (size_t i = 0; i < h.mesh.triangle_count; ++i)
+            geomlib_trimesh_add_triangle(&m->mesh, h.mesh.indices[3 * i], h.mesh.indices[3 * i + 1],
+                                         h.mesh.indices[3 * i + 2]);
+    }
+    geomlib_hull3d_free(&h);
+    return m;
+}
+
+// Build a navmesh (Z up) for `env` and find a path from start to end.
+val navmeshFindPath(const Mesh &env, float sx, float sy, float sz, float ex, float ey, float ez,
+                    float cell_size, float agent_radius) {
+    val out = val::object();
+    geomlib_navmesh_params np = geomlib_navmesh_params_default();
+    if (cell_size > 0.0f) np.cell_size = cell_size;
+    if (agent_radius >= 0.0f) np.agent_radius = agent_radius;
+    geomlib_navmesh nav;
+    geomlib_navmesh_init(&nav);
+    int rc = geomlib_navmesh_build(&env.mesh, &np, &nav);
+    out.set("built", rc == GEOMLIB_NAVMESH_SUCCESS);
+    if (rc == GEOMLIB_NAVMESH_SUCCESS) {
+        std::vector<geomlib_vec3> pts(1024);
+        size_t count = 0;
+        float len = 0.0f;
+        int prc = geomlib_navmesh_find_path(&nav, geomlib_vec3_create(sx, sy, sz),
+                                            geomlib_vec3_create(ex, ey, ez), pts.data(), pts.size(),
+                                            &count, &len);
+        val path = val::array();
+        for (size_t i = 0; prc == GEOMLIB_NAVMESH_SUCCESS && i < count; ++i) {
+            path.call<void>("push", pts[i].x);
+            path.call<void>("push", pts[i].y);
+            path.call<void>("push", pts[i].z);
+        }
+        out.set("found", prc == GEOMLIB_NAVMESH_SUCCESS);
+        out.set("length", len);
+        out.set("path", path);
+    }
+    geomlib_navmesh_free(&nav);
+    return out;
+}
+
 EMSCRIPTEN_BINDINGS(geomlib) {
     // Vec3
     class_<Vec3>("Vec3")
@@ -5040,6 +5150,10 @@ EMSCRIPTEN_BINDINGS(geomlib) {
 
     // Geodesic Distances
     function("computeGeodesicDistances", &computeGeodesicDistances);
+    function("mcgpSolveLaplace", &mcgpSolveLaplace);
+    function("delaunay3d", &delaunay3d);
+    function("convexHull3d", &convexHull3d, allow_raw_pointers());
+    function("navmeshFindPath", &navmeshFindPath);
     function("computeGeodesicDistancesMultiple", &computeGeodesicDistancesMultiple);
 
     // Decimation

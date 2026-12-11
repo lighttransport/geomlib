@@ -1008,6 +1008,27 @@ const loadedPly = m.loadMeshFromString(plyText, 'ply');
 check(loadedPly !== null && loadedPly.getTriangleCount() === box.getTriangleCount(),
       'PLY memory round-trip preserves triangle count');
 
+// Wave 4: Monte Carlo PDE solver, 3D Delaunay, robust hull, navmesh
+const ball = m.createSphere(1, 48, 24);
+const harmonic = (x, y, z) => x * x - y * y + z;
+const wos = m.mcgpSolveLaplace(ball, [0, 0, 0, 0.3, -0.2, 0.1], harmonic, 2000, 7);
+check(wos.success && wos.values.length === 2, 'Walk on Spheres returns one value per point');
+check(Math.abs(wos.values[1] - harmonic(0.3, -0.2, 0.1)) < 4 * wos.stderr[1] + 0.03,
+      'Walk on Spheres matches a harmonic function');
+const cube = [];
+for (let i = 0; i < 4; ++i) for (let j = 0; j < 4; ++j) for (let k = 0; k < 4; ++k) cube.push(i, j, k);
+const dt = m.delaunay3d(cube, 1);
+check(dt.success && dt.tetCount > 0 && dt.tets.length === 4 * dt.tetCount,
+      '3D Delaunay tetrahedralizes a cospherical grid');
+const hull3 = m.convexHull3d(cube);
+check(hull3 !== null && hull3.getVertexCount() === 8 && hull3.getTriangleCount() === 12,
+      'robust hull of a grid has 8 vertices and 12 triangles');
+const floorObj = 'v -10 -10 0\nv 10 -10 0\nv 10 10 0\nv -10 10 0\nf 1 2 3\nf 1 3 4\n';
+const floor = m.loadMeshFromString(floorObj, 'obj');
+const nav = m.navmeshFindPath(floor, -5, -5, 0, 5, 5, 0, 0.2, 0.4);
+check(nav.built && nav.found && Math.abs(nav.length - Math.hypot(10, 10)) < 0.5,
+      'navmesh path across an open floor is straight');
+
 if (failures) {
   console.error(`\n${failures} WebAssembly check(s) failed`);
   process.exit(1);
