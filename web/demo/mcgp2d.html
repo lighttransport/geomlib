@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>2D Monte Carlo PDE Solver — Geomlib</title>
+  <link rel="stylesheet" href="tangent.css">
+  <style>
+    #stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+    #plot { width: min(92vh, 92%); height: auto; aspect-ratio: 1; background: #0d0f12; border: 1px solid var(--line); cursor: crosshair; touch-action: none; }
+    .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+    .row label { color: var(--muted); min-width: 92px; }
+    .row input[type=range] { flex: 1; }
+    .row output { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+    button.tool { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; cursor: pointer; font: inherit; }
+    button.tool.active { border-color: var(--accent); color: var(--accent); }
+    button.tool:disabled { opacity: 0.45; cursor: default; }
+    .stat { color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.6; }
+    .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+    #edgeBox[hidden] { display: none; }
+    .legend { height: 10px; border-radius: 2px; margin-top: 4px; }
+    .legend-scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <aside id="panel">
+      <header class="panel-head">
+        <h1>Walk on Circles</h1>
+        <p class="sub">Grid-free Laplace / Poisson in 2D, solved progressively by Monte Carlo walks</p>
+        <a class="back" href="./index.html">&larr; Geomlib demo</a>
+      </header>
+
+      <section class="section">
+        <h2>Scene</h2>
+        <div class="row">
+          <button class="tool" data-preset="plate">Hot / cold plate</button>
+          <button class="tool" data-preset="annulus">Annulus</button>
+          <button class="tool" data-preset="notch">Insulated notch</button>
+        </div>
+        <div class="row">
+          <button class="tool" id="drawBtn">Draw loop</button>
+          <button class="tool" id="clearBtn">Clear</button>
+        </div>
+        <p class="hint" id="modeHint">Click an edge to edit it. "Draw loop": click to add vertices, then click the first vertex (or press Enter) to close the loop. A loop inside another loop becomes a hole.</p>
+      </section>
+
+      <section class="section" id="edgeBox" hidden>
+        <h2>Selected edge</h2>
+        <div class="row">
+          <button class="tool" id="typeD">Dirichlet (fixed u)</button>
+          <button class="tool" id="typeN">Neumann (flux)</button>
+        </div>
+        <div class="row">
+          <label for="edgeVal" id="edgeValLabel">Value u</label>
+          <input type="range" id="edgeVal" min="-1" max="1" step="0.05">
+          <output id="edgeValOut"></output>
+        </div>
+        <div class="row"><button class="tool" id="applyLoop">Apply to whole loop</button></div>
+      </section>
+
+      <section class="section">
+        <h2>Equation &nbsp;<span class="hint">−Δu = f</span></h2>
+        <div class="row">
+          <label for="source">Source f</label>
+          <input type="range" id="source" min="-20" max="20" step="0.5" value="0">
+          <output id="sourceOut">0</output>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Display</h2>
+        <div class="row">
+          <label for="res">Resolution</label>
+          <select id="res"><option value="64">64 × 64</option><option value="128" selected>128 × 128</option><option value="192">192 × 192</option></select>
+        </div>
+        <div class="row">
+          <label for="isoCount">Isolines</label>
+          <input type="range" id="isoCount" min="0" max="20" step="1" value="10">
+          <output id="isoOut">10</output>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="showErr"> Std. error</label>
+          <label><input type="checkbox" id="showGrad"> Gradient</label>
+        </div>
+        <div class="legend" id="legend"></div>
+        <div class="legend-scale"><span id="lo">–</span><span id="hi">–</span></div>
+      </section>
+
+      <section class="section">
+        <h2>Progress</h2>
+        <div class="row"><button class="tool" id="pauseBtn">Pause</button></div>
+        <div class="stat" id="stats">Loading WebAssembly…</div>
+      </section>
+    </aside>
+    <main id="stage"><canvas id="plot" width="1200" height="1200" aria-label="Domain and solution"></canvas></main>
+  </div>
+  <script type="module" src="./mcgp2d.js"></script>
+</body>
+</html>

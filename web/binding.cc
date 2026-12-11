@@ -4844,6 +4844,131 @@ val mcgp2dSolve(val vertices_js, val segments_js, val points_js, val g, val f, u
     return out;
 }
 
+// Polyline boundary data shared by the 2D demo bindings: per-vertex Dirichlet
+// values interpolated linearly along each segment, per-segment Neumann flux.
+struct Mcgp2dData {
+    std::vector<geomlib_vec2> v;
+    std::vector<uint32_t> dseg, nseg;
+    std::vector<float> vval, nflux;
+    float source;
+};
+
+static float mcgp2dNearestSeg(const std::vector<geomlib_vec2> &v, const std::vector<uint32_t> &seg,
+                              geomlib_vec2 x, size_t *best_s) {
+    float best = 3.4e38f, bt = 0.0f;
+    *best_s = 0;
+    for (size_t s = 0; s + 1 < seg.size(); s += 2) {
+        geomlib_vec2 a = v[seg[s]], b = v[seg[s + 1]];
+        float ex = b.x - a.x, ey = b.y - a.y, l2 = ex * ex + ey * ey;
+        float t = l2 > 0.0f ? ((x.x - a.x) * ex + (x.y - a.y) * ey) / l2 : 0.0f;
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        float dx = a.x + t * ex - x.x, dy = a.y + t * ey - x.y, d2 = dx * dx + dy * dy;
+        if (d2 < best) { best = d2; bt = t; *best_s = s / 2; }
+    }
+    return bt;
+}
+
+static float mcgp2dDataG(geomlib_vec2 x, void *u) {
+    const Mcgp2dData *d = static_cast<const Mcgp2dData *>(u);
+    size_t s;
+    float t = mcgp2dNearestSeg(d->v, d->dseg, x, &s);
+    return (1.0f - t) * d->vval[d->dseg[2 * s]] + t * d->vval[d->dseg[2 * s + 1]];
+}
+
+static float mcgp2dDataH(geomlib_vec2 x, geomlib_vec2 n, void *u) {
+    (void)n;
+    const Mcgp2dData *d = static_cast<const Mcgp2dData *>(u);
+    size_t s;
+    mcgp2dNearestSeg(d->v, d->nseg, x, &s);
+    return d->nflux.empty() ? 0.0f : d->nflux[s];
+}
+
+static float mcgp2dDataF(geomlib_vec2 x, void *u) {
+    (void)x;
+    return static_cast<const Mcgp2dData *>(u)->source;
+}
+
+template <typename T> static std::vector<T> jsArray(val a) {
+    std::vector<T> out;
+    if (a.isNull() || a.isUndefined()) return out;
+    unsigned n = a["length"].as<unsigned>();
+    out.resize(n);
+    for (unsigned i = 0; i < n; ++i) out[i] = a[i].as<T>();
+    return out;
+}
+
+// Mixed 2D solve for the browser demo, without JS callbacks per walk.
+// opts: { vertices: [x0,y0,...], dirichlet: [i,j,...], neumann: [i,j,...]
+//   (domain to the left), values: per-vertex g, flux: per-Neumann-segment h,
+//   source: constant f, points: [x0,y0,...], walks, seed, gradient: bool }.
+// Returns { success, values, stderr[, gradient: [gx0,gy0,...]] }.
+val mcgp2dSolveMixed(val opts) {
+    val out = val::object();
+    Mcgp2dData d;
+    std::vector<float> vf = jsArray<float>(opts["vertices"]), pf = jsArray<float>(opts["points"]);
+    d.v.resize(vf.size() / 2);
+    for (size_t i = 0; i < d.v.size(); ++i) d.v[i] = geomlib_vec2{vf[2 * i], vf[2 * i + 1]};
+    d.dseg = jsArray<uint32_t>(opts["dirichlet"]);
+    d.nseg = jsArray<uint32_t>(opts["neumann"]);
+    d.vval = jsArray<float>(opts["values"]);
+    d.nflux = jsArray<float>(opts["flux"]);
+    d.source = opts["source"].isUndefined() || opts["source"].isNull() ? 0.0f : opts["source"].as<float>();
+    bool bad = d.dseg.empty() || d.vval.size() < d.v.size() || (d.dseg.size() | d.nseg.size()) & 1;
+    for (uint32_t i : d.dseg) bad = bad || i >= d.v.size();
+    for (uint32_t i : d.nseg) bad = bad || i >= d.v.size();
+    if (!d.nflux.empty() && d.nflux.size() < d.nseg.size() / 2) bad = true;
+    if (bad) { out.set("success", false); return out; }
+    size_t n = pf.size() / 2;
+    std::vector<geomlib_vec2> pts(n);
+    for (size_t i = 0; i < n; ++i) pts[i] = geomlib_vec2{pf[2 * i], pf[2 * i + 1]};
+    geomlib_mcgp2d_scene *scene = geomlib_mcgp2d_scene_create(
+        d.v.data(), d.v.size(), d.dseg.data(), d.dseg.size() / 2, d.nseg.empty() ? NULL : d.v.data(),
+        d.nseg.empty() ? 0 : d.v.size(), d.nseg.empty() ? NULL : d.nseg.data(), d.nseg.size() / 2);
+    if (!scene) { out.set("success", false); return out; }
+    geomlib_mcgp2d_problem pb = {mcgp2dDataG, d.nseg.empty() || d.nflux.empty() ? NULL : mcgp2dDataH,
+                                 d.source != 0.0f ? mcgp2dDataF : NULL, 0.0f, &d};
+    geomlib_mcgp_params pr = geomlib_mcgp_params_default();
+    unsigned walks = opts["walks"].isUndefined() ? 64u : opts["walks"].as<unsigned>();
+    pr.walks = walks ? walks : 64;
+    pr.seed = opts["seed"].isUndefined() ? 1u : opts["seed"].as<uint32_t>();
+    pr.num_threads = 1;
+    std::vector<float> v(n), se(n);
+    int rc = geomlib_mcgp2d_solve(scene, &pb, &pr, pts.data(), n, v.data(), se.data());
+    bool want_grad = !opts["gradient"].isUndefined() && opts["gradient"].as<bool>();
+    std::vector<geomlib_vec2> gr;
+    if (rc == GEOMLIB_MCGP_SUCCESS && want_grad) {
+        gr.resize(n);
+        rc = geomlib_mcgp2d_solve_gradient(scene, &pb, &pr, pts.data(), n, gr.data());
+    }
+    geomlib_mcgp2d_scene_free(scene);
+    out.set("success", rc == GEOMLIB_MCGP_SUCCESS);
+    out.set("values", val(typed_memory_view(v.size(), v.data())).call<val>("slice"));
+    out.set("stderr", val(typed_memory_view(se.size(), se.data())).call<val>("slice"));
+    if (want_grad && rc == GEOMLIB_MCGP_SUCCESS)
+        out.set("gradient", val(typed_memory_view(2 * n, reinterpret_cast<float *>(gr.data()))).call<val>("slice"));
+    return out;
+}
+
+// Winding number of closed polylines: 1 per point inside (|w| > 1/2), else 0.
+// `segments` are index pairs into `vertices`; orientation does not matter.
+val mcgp2dInside(val vertices_js, val segments_js, val points_js) {
+    std::vector<float> vf = jsArray<float>(vertices_js), pf = jsArray<float>(points_js);
+    std::vector<uint32_t> seg = jsArray<uint32_t>(segments_js);
+    size_t n = pf.size() / 2, nv = vf.size() / 2;
+    std::vector<uint8_t> in(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        double px = pf[2 * i], py = pf[2 * i + 1], w = 0.0;
+        for (size_t s = 0; s + 1 < seg.size(); s += 2) {
+            if (seg[s] >= nv || seg[s + 1] >= nv) continue;
+            double ax = vf[2 * seg[s]] - px, ay = vf[2 * seg[s] + 1] - py;
+            double bx = vf[2 * seg[s + 1]] - px, by = vf[2 * seg[s + 1] + 1] - py;
+            w += atan2(ax * by - ay * bx, ax * bx + ay * by);
+        }
+        in[i] = fabs(w) > 3.14159265358979 ? 1 : 0;
+    }
+    return val(typed_memory_view(n, in.data())).call<val>("slice");
+}
+
 static std::vector<geomlib_vec3> flatToVec3(val a) {
     unsigned n = a["length"].as<unsigned>() / 3;
     std::vector<geomlib_vec3> p(n);
@@ -5193,6 +5318,8 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("computeGeodesicDistances", &computeGeodesicDistances);
     function("mcgpSolveLaplace", &mcgpSolveLaplace);
     function("mcgp2dSolve", &mcgp2dSolve);
+    function("mcgp2dSolveMixed", &mcgp2dSolveMixed);
+    function("mcgp2dInside", &mcgp2dInside);
     function("delaunay3d", &delaunay3d);
     function("convexHull3d", &convexHull3d, allow_raw_pointers());
     function("navmeshFindPath", &navmeshFindPath);

@@ -14,7 +14,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
-        tangent: resolve(__dirname, 'tangent.html')
+        tangent: resolve(__dirname, 'tangent.html'),
+        mcgp2d: resolve(__dirname, 'mcgp2d.html')
       }
     }
   },

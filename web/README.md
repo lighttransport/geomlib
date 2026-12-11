@@ -40,7 +40,45 @@ bun run dev    # Start development server
 
 # Main demo: http://localhost:3000/
 # Tangent comparison: http://localhost:3000/tangent.html
+# 2D Monte Carlo PDE solver: http://localhost:3000/mcgp2d.html
 ```
+
+## 2D Monte Carlo PDE Solver
+
+`web/demo/mcgp2d.html` solves −Δu = f in a domain you draw, using walk on
+circles (`geomlib_mcgp2d`). It needs no mesh and no grid.
+
+**Drawing the domain**
+- Click to place the vertices of a closed loop.
+- A loop drawn inside another loop becomes a hole.
+- Loops are oriented automatically, so Neumann normals point out of the
+  domain.
+
+**Edges**
+- Click an edge to edit it.
+- A **Dirichlet** edge fixes the value of u.
+- A **Neumann** edge prescribes the outward flux. Zero flux makes an
+  insulated wall, where isolines meet the wall at right angles.
+
+**Display**
+- Every frame adds 4 walks to a chunk of pixels. The colour map shows the
+  running mean, and the std. error view shows the remaining noise.
+- Isolines are drawn by marching squares on a lightly smoothed copy of the
+  field. They appear once each pixel has 64 walks.
+- Gradient arrows (−∇u) come from `geomlib_mcgp2d_solve_gradient`.
+
+**Speed.** The WebAssembly build is single-threaded. It runs about 210k
+walks/s on the Dirichlet-only plate and about 46k walks/s with insulated
+edges, which also cast rays. A 128 × 128 view therefore gains roughly
+2–20 walks per pixel each second.
+
+**Bindings**
+- `mcgp2dSolveMixed({vertices, dirichlet, neumann, values, flux, source,
+  points, walks, seed, gradient})` takes per-vertex Dirichlet values
+  (linear along each segment) and per-segment flux. The C++ side never
+  calls back into JS.
+- `mcgp2dInside(vertices, segments, points)` returns the winding-number
+  mask.
 
 ## Tangent Space Comparison
 

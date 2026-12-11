@@ -1026,6 +1026,31 @@ check(Math.abs(wos.values[1] - harmonic(0.3, -0.2, 0.1)) < 4 * wos.stderr[1] + 0
   const r2 = m.mcgp2dSolve(verts, segs, [0.3, 0.2], bowl, (x, y) => 4, 4000, 3);
   check(r2.success && Math.abs(r2.values[0] - bowl(0.3, 0.2)) < 4 * r2.stderr[0] + 0.02,
         '2D walk on circles matches a Poisson solution');
+  // Mixed: unit square, Dirichlet u = x on x = 0 / x = 1 (per-vertex values),
+  // insulated top and bottom (Neumann, domain on the left), so u = x.
+  const sq = [0, 0, 1, 0, 1, 1, 0, 1];
+  const mx = m.mcgp2dSolveMixed({
+    vertices: sq, dirichlet: [1, 2, 3, 0], neumann: [0, 1, 2, 3], values: [0, 1, 1, 0],
+    flux: [0, 0], points: [0.25, 0.5, 0.7, 0.3], walks: 4000, seed: 5, gradient: true,
+  });
+  check(mx.success && Math.abs(mx.values[0] - 0.25) < 4 * mx.stderr[0] + 0.02 &&
+        Math.abs(mx.values[1] - 0.7) < 4 * mx.stderr[1] + 0.02,
+        '2D mixed solve with insulated edges gives u = x');
+  check(mx.gradient && mx.gradient.length === 4 && Math.abs(mx.gradient[0] - 1) < 0.15 &&
+        Math.abs(mx.gradient[1]) < 0.15, '2D mixed gradient is (1, 0)');
+  // Flux on the bottom edge (outward normal -y): h = -1 there, top h = +1,
+  // with u = x + y on the Dirichlet sides.
+  const fx = m.mcgp2dSolveMixed({
+    vertices: sq, dirichlet: [1, 2, 3, 0], neumann: [0, 1, 2, 3], values: [0, 1, 2, 1],
+    flux: [-1, 1], points: [0.5, 0.5], walks: 8000, seed: 6,
+  });
+  check(fx.success && Math.abs(fx.values[0] - 1.0) < 4 * fx.stderr[0] + 0.03,
+        '2D mixed solve with Neumann flux matches u = x + y');
+  const ins = m.mcgp2dInside(sq, [0, 1, 1, 2, 2, 3, 3, 0], [0.5, 0.5, 1.5, 0.5, 0.1, 0.9]);
+  check(ins.length === 3 && ins[0] === 1 && ins[1] === 0 && ins[2] === 1,
+        '2D winding-number inside test');
+  check(m.mcgp2dSolveMixed({ vertices: sq, dirichlet: [0, 9], values: [0, 0, 0, 0], points: [] }).success === false,
+        '2D mixed solve rejects bad indices');
 }
 const cube = [];
 for (let i = 0; i < 4; ++i) for (let j = 0; j < 4; ++j) for (let k = 0; k < 4; ++k) cube.push(i, j, k);
