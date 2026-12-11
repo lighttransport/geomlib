@@ -79,6 +79,19 @@ int geomlib_mcgp2d_solve(const geomlib_mcgp2d_scene *scene, const geomlib_mcgp2d
                          const geomlib_mcgp_params *params, const geomlib_vec2 *points, size_t n,
                          float *values, float *stderr_out);
 
+/**
+ * Estimate ∇u at n interior points: antithetic first step on the largest
+ * disk free of any boundary, ∇u ≈ (c/2)(u(x+Rω) − u(x−Rω))ω with
+ * c = λ/I₁(λR) (2/R for σ = 0), plus the source gradient: |y − x| drawn with
+ * density ∝ 1 − (r/R)², weight 2R/3 times the screened/Laplace ratio of the
+ * kernel λ[K₁(λr) − K₁(λR)I₁(λr)/I₁(λR)] vs 1/r − r/R². params->walks
+ * antithetic pairs per point.
+ */
+int geomlib_mcgp2d_solve_gradient(const geomlib_mcgp2d_scene *scene,
+                                  const geomlib_mcgp2d_problem *problem,
+                                  const geomlib_mcgp_params *params, const geomlib_vec2 *points,
+                                  size_t n, geomlib_vec2 *gradients);
+
 /** Modified Bessel functions (A&S 9.8), exposed for testing. x > 0 for K. */
 double geomlib_bessel_i0(double x);
 double geomlib_bessel_i1(double x);

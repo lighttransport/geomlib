@@ -815,3 +815,96 @@ int geomlib_mcgp2d_solve(const geomlib_mcgp2d_scene *s, const geomlib_mcgp2d_pro
     geomlib_parallel_for(n, 1, pr->num_threads, solve2_range, &j);
     return GEOMLIB_MCGP_SUCCESS;
 }
+
+/* ---------------------------------------------------------------------------
+ * Gradient
+ * ------------------------------------------------------------------------- */
+
+/* Screened over Laplace ratio of the disk gradient kernel at the centre:
+ * λ[K1(λr) − K1(λR) I1(λr)/I1(λR)] / (1/r − r/R²). */
+static double grad_kernel_ratio2(double lam, double r, double R) {
+    double k0 = 1.0 / r - r / (R * R), zr = lam * R, zt = lam * r, ks;
+    if (zr < 1e-6 || !(k0 > 0.0)) return 1.0;
+    if (zr > 700.0) ks = lam * geomlib_bessel_k1(zt);
+    else ks = lam * (geomlib_bessel_k1(zt) -
+                     geomlib_bessel_k1(zr) * geomlib_bessel_i1(zt) / geomlib_bessel_i1(zr));
+    return ks / k0;
+}
+
+typedef struct grad2_job {
+    mc2_ctx c;
+    const geomlib_vec2 *pts;
+    geomlib_vec2 *grad;
+} grad2_job;
+
+static void grad2_range(size_t b, size_t e, unsigned tid, void *u) {
+    grad2_job *j = (grad2_job *)u;
+    const geomlib_mcgp2d_scene *s = j->c.s;
+    const geomlib_mcgp2d_problem *pb = j->c.pb;
+    const double lam = j->c.lam;
+    size_t i;
+    (void)tid;
+    for (i = b; i < e; ++i) {
+        geomlib_pcg32 rng;
+        geomlib_vec2 x = j->pts[i];
+        double g[2] = {0.0, 0.0}, cdisk;
+        float R = seg_closest(&s->dir, x, NULL);
+        uint32_t k;
+        if (s->neu.n) {
+            float dn = seg_closest(&s->neu, x, NULL);
+            if (dn < R) R = dn;
+        }
+        R *= 0.99f;
+        if (lam > 0.0 && lam * R > 600.0) R = (float)(600.0 / lam);
+        geomlib_pcg32_init(&rng, j->c.pr->seed, (uint64_t)i);
+        if (!(R > j->c.eps)) {
+            j->grad[i].x = j->grad[i].y = 0.0f;
+            continue;
+        }
+        cdisk = lam * R < 1e-6 ? 2.0 / R : lam / geomlib_bessel_i1(lam * R);
+        for (k = 0; k < j->c.pr->walks; ++k) {
+            geomlib_vec2 w = sample_dir2(&rng, NULL);
+            geomlib_vec2 xp = {x.x + R * w.x, x.y + R * w.y}, xm = {x.x - R * w.x, x.y - R * w.y};
+            double up = walk2(&j->c, xp, &rng), um = walk2(&j->c, xm, &rng);
+            double a = 0.5 * cdisk * (up - um);
+            g[0] += a * w.x;
+            g[1] += a * w.y;
+            if (pb->source) {
+                float t;
+                geomlib_vec2 d = sample_dir2(&rng, NULL);
+                double wt, f;
+                do {
+                    t = geomlib_pcg32_nextf(&rng);
+                } while (geomlib_pcg32_nextf(&rng) > 1.0f - t * t || t <= 0.0f);
+                wt = (2.0 / 3.0) * R * grad_kernel_ratio2(lam, (double)t * R, R);
+                {
+                    geomlib_vec2 y = {x.x + d.x * t * R, x.y + d.y * t * R};
+                    f = pb->source(y, pb->user);
+                }
+                g[0] += wt * f * d.x;
+                g[1] += wt * f * d.y;
+            }
+        }
+        j->grad[i].x = (float)(g[0] / j->c.pr->walks);
+        j->grad[i].y = (float)(g[1] / j->c.pr->walks);
+    }
+}
+
+int geomlib_mcgp2d_solve_gradient(const geomlib_mcgp2d_scene *s, const geomlib_mcgp2d_problem *pb,
+                                  const geomlib_mcgp_params *pr, const geomlib_vec2 *pts, size_t n,
+                                  geomlib_vec2 *grad) {
+    grad2_job j;
+    if (!s || !pb || !pr || !pb->dirichlet || !(pb->screening >= 0.0f) || !pr->walks ||
+        (n && (!pts || !grad)))
+        return GEOMLIB_MCGP_ERROR_INVALID;
+    j.c.s = s;
+    j.c.pb = pb;
+    j.c.pr = pr;
+    j.c.lam = sqrt((double)pb->screening);
+    j.c.eps = pr->epsilon > 0.0f ? pr->epsilon : 1e-3f * s->diag;
+    j.pts = pts;
+    j.grad = grad;
+    geomlib_parallel_for(n, 1, pr->num_threads, grad2_range, &j);
+    return GEOMLIB_MCGP_SUCCESS;
+}
+

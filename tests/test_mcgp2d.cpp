@@ -84,6 +84,41 @@ int main() {
         }
     }
 
+    /* Gradients against analytic values. */
+    {
+        geomlib_vec2 gq[3];
+        geomlib_mcgp_params pg = pr;
+        pg.walks = getenv("W") ? pr.walks : 2048;
+        struct GCase {
+            const char *name;
+            int idx; /* into cases[] */
+            void (*exact)(geomlib_vec2, float, double *);
+        } gc[] = {
+            {"grad x^2-y^2", 0, [](geomlib_vec2 p, float, double *o) { o[0] = 2 * p.x; o[1] = -2 * p.y; }},
+            {"grad poisson", 1, [](geomlib_vec2 p, float, double *o) { o[0] = -2 * p.x; o[1] = -2 * p.y; }},
+            {"grad screened", 2, [](geomlib_vec2 p, float l, double *o) { o[0] = l * exp((double)l * p.x); o[1] = 0; }},
+            {"grad scr. poisson", 3, [](geomlib_vec2 p, float, double *o) { o[0] = -2 * p.x; o[1] = -2 * p.y; }},
+        };
+        for (GCase &c : gc) {
+            CHECK(geomlib_mcgp2d_solve_gradient(sc, &cases[c.idx].pb, &pg, q, 3, gq) == GEOMLIB_MCGP_SUCCESS);
+            for (int i = 0; i < 3; ++i) {
+                double ex[2];
+                c.exact(q[i], lam, ex);
+                printf("%-18s x=(%5.2f,%5.2f) g=(%.3f %.3f) exact=(%.3f %.3f)\n", c.name, q[i].x, q[i].y,
+                       gq[i].x, gq[i].y, ex[0], ex[1]);
+                CHECK(fabs(gq[i].x - ex[0]) < 0.15 && fabs(gq[i].y - ex[1]) < 0.15);
+            }
+        }
+        geomlib_vec2 g1[3], g8[3];
+        geomlib_mcgp_params p1 = pg, p8 = pg;
+        p1.walks = p8.walks = 64;
+        p1.num_threads = 1;
+        p8.num_threads = 8;
+        geomlib_mcgp2d_solve_gradient(sc, &cases[1].pb, &p1, q, 3, g1);
+        geomlib_mcgp2d_solve_gradient(sc, &cases[1].pb, &p8, q, 3, g8);
+        for (int i = 0; i < 3; ++i) CHECK(g1[i].x == g8[i].x && g1[i].y == g8[i].y);
+    }
+
     /* Determinism across thread counts. */
     {
         float a[3], b[3];

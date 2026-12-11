@@ -34,6 +34,22 @@ left of each Neumann segment).
 - Termination: within ε (default 1e-3 × bounding diagonal) of the Dirichlet
   boundary, or at the step cap, where the nearest Dirichlet value is used.
 
+## Gradient
+
+`geomlib_mcgp2d_solve_gradient` uses an antithetic first step on the largest
+disk free of any boundary: ∇u ≈ (c/2)(u(x+Rω) − u(x−Rω))ω.
+
+- c = λ/I₁(λR). The circle mean of e^{λR cos θ}cos θ is I₁(λR), and c → 2/R
+  as λ → 0.
+- Source gradient: the gradient kernel of the disk Green's function at the
+  centre is k₀(r) = (1/r − r/R²)/(2π), the free-space term minus the image
+  term. Its screened version is k_σ = λ[K₁(λr) − K₁(λR)I₁(λr)/I₁(λR)]/(2π).
+  It vanishes on the circle and tends to k₀ as λ → 0.
+- r/R is drawn with density ∝ 1 − t² by rejection; the weight is
+  2R/3 · k_σ/k₀.
+- With 131k walks the four test problems converge to within 0.01 of the
+  analytic gradients.
+
 ## Geometry
 
 - Segment BVH: median split, at most 4 segments per leaf. Exact closest
