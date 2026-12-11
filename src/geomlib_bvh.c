@@ -918,3 +918,105 @@ size_t geomlib_bvh_radius_query(
 
     return found_count;
 }
+
+static float lb_box_dist2(const float *lo, const float *hi, geomlib_vec3 p) {
+    float d = 0.0f, q[3];
+    int k;
+    q[0] = p.x; q[1] = p.y; q[2] = p.z;
+    for (k = 0; k < 3; ++k) {
+        float t = 0.0f;
+        if (q[k] < lo[k]) t = lo[k] - q[k];
+        else if (q[k] > hi[k]) t = q[k] - hi[k];
+        d += t * t;
+    }
+    return d;
+}
+
+/* Conservative distance to the surface of a builtin BVH: best-first BVH search that
+ * stops once the smallest unexplored node distance (a lower bound on the true
+ * distance) reaches `ratio` times the best distance found. Any lower bound is a
+ * valid empty-ball radius for a walk step, and this avoids exhaustive search
+ * when many triangles are nearly equidistant (e.g. deep inside a sphere). */
+#define BVH_LB_HEAP_CAP 256
+float geomlib_bvh_distance_lower_bound(const geomlib_bvh *b, geomlib_vec3 x, float ratio) {
+    float hd[BVH_LB_HEAP_CAP];
+    uint32_t hn[BVH_LB_HEAP_CAP];
+    int size = 0;
+    float best2 = FLT_MAX, r2 = ratio * ratio;
+    float lo[3], hi[3];
+#define BVH_LB_NODE_D2(idx, out)                                                    \
+    do {                                                                          \
+        const geomlib_aabb *bb = &b->nodes[idx].bounds;                           \
+        lo[0] = bb->min.x; lo[1] = bb->min.y; lo[2] = bb->min.z;                  \
+        hi[0] = bb->max.x; hi[1] = bb->max.y; hi[2] = bb->max.z;                  \
+        out = lb_box_dist2(lo, hi, x);                                               \
+    } while (0)
+    if (b->node_count == 0) return FLT_MAX;
+    BVH_LB_NODE_D2(0, hd[0]);
+    hn[0] = 0;
+    size = 1;
+    while (size > 0) {
+        /* Pop min. */
+        float d2 = hd[0];
+        uint32_t ni = hn[0];
+        const geomlib_bvh_node *n;
+        int i = 0;
+        --size;
+        hd[0] = hd[size];
+        hn[0] = hn[size];
+        for (;;) {
+            int l = 2 * i + 1, r = l + 1, m = i;
+            if (l < size && hd[l] < hd[m]) m = l;
+            if (r < size && hd[r] < hd[m]) m = r;
+            if (m == i) break;
+            { float td = hd[i]; uint32_t tn = hn[i]; hd[i] = hd[m]; hn[i] = hn[m]; hd[m] = td; hn[m] = tn; }
+            i = m;
+        }
+        if (d2 >= best2) break;               /* exact */
+        if (d2 >= r2 * best2) return sqrtf(d2); /* good enough lower bound */
+        n = &b->nodes[ni];
+        if (n->is_leaf) {
+            uint32_t k;
+            for (k = 0; k < n->data.leaf.primitive_count; ++k) {
+                uint32_t p = b->primitive_indices[n->data.leaf.primitive_offset + k];
+                const uint32_t *t = &b->mesh->indices[3 * p];
+                geomlib_vec3 c = geomlib_closest_point_triangle(x, b->mesh->vertices[t[0]],
+                                                                b->mesh->vertices[t[1]],
+                                                                b->mesh->vertices[t[2]]);
+                geomlib_vec3 dv = geomlib_vec3_sub(c, x);
+                float e2 = geomlib_vec3_dot(dv, dv);
+                if (e2 < best2) best2 = e2;
+            }
+        } else {
+            uint32_t ch[2];
+            int c;
+            ch[0] = n->data.interior.left_child;
+            ch[1] = n->data.interior.right_child;
+            for (c = 0; c < 2; ++c) {
+                float cd;
+                BVH_LB_NODE_D2(ch[c], cd);
+                if (cd >= best2) continue;
+                if (size == BVH_LB_HEAP_CAP) {
+                    /* Heap full: fall back to the exact query so the ratio
+                     * guarantee still holds. */
+                    geomlib_vec3 cp;
+                    float d = FLT_MAX;
+                    geomlib_bvh_closest_point(b, x, &cp, &d, NULL);
+                    return d;
+                }
+                i = size++;
+                hd[i] = cd;
+                hn[i] = ch[c];
+                while (i > 0 && hd[(i - 1) / 2] > hd[i]) {
+                    int p = (i - 1) / 2;
+                    float td = hd[i]; uint32_t tn = hn[i];
+                    hd[i] = hd[p]; hn[i] = hn[p]; hd[p] = td; hn[p] = tn;
+                    i = p;
+                }
+            }
+        }
+    }
+#undef BVH_LB_NODE_D2
+    return best2 == FLT_MAX ? FLT_MAX : sqrtf(best2);
+}
+

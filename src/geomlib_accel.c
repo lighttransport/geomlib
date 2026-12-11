@@ -181,8 +181,32 @@ void geomlib_accel_occluded_batch(const geomlib_accel *a, const geomlib_ray *ray
     geomlib_parallel_for(n, 256, num_threads, occ_range, &bt);
 }
 
+float geomlib_accel_distance_lower_bound(const geomlib_accel *a, geomlib_vec3 q, float ratio) {
+    if (!a) return FLT_MAX;
+#if defined(GEOMLIB_HAVE_LIGHTRT)
+    if (a->lrt) {
+        const float p[3] = {q.x, q.y, q.z};
+        lrt_point_hit h;
+        if (!lrt_tri_closest_point_bound(a->lrt, p, ratio, &h)) return FLT_MAX;
+        return sqrtf(h.dist_sq);
+    }
+#endif
+    return geomlib_bvh_distance_lower_bound(&a->bvh, q, ratio);
+}
+
 bool geomlib_accel_closest_point(const geomlib_accel *a, geomlib_vec3 q,
                                  geomlib_vec3 *closest, float *dist, uint32_t *prim) {
     if (!a) return false;
+#if defined(GEOMLIB_HAVE_LIGHTRT)
+    if (a->lrt) {
+        const float p[3] = {q.x, q.y, q.z};
+        lrt_point_hit h;
+        if (!lrt_tri_closest_point(a->lrt, p, &h)) return false;
+        if (closest) *closest = geomlib_vec3_create(h.point[0], h.point[1], h.point[2]);
+        if (dist) *dist = sqrtf(h.dist_sq);
+        if (prim) *prim = h.prim_id;
+        return true;
+    }
+#endif
     return geomlib_bvh_closest_point(&a->bvh, q, closest, dist, prim);
 }

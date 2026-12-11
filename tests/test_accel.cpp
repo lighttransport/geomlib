@@ -79,6 +79,17 @@ static void test_parity() {
     CHECK(geomlib_accel_closest_point(aa, geomlib_vec3_create(0, 0, 2), &cp, &d, NULL));
     CHECK(fabsf(d - 1.0f) < 0.01f);
 
+    /* Closest-point parity between backends on random queries. */
+    size_t cp_bad = 0;
+    for (int i = 0; i < 5000; ++i) {
+        geomlib_vec3 q = geomlib_vec3_mul(geomlib_sample_sphere_volume(&rng), 2.5f), ca, cb;
+        float da = -1.0f, db = -2.0f;
+        CHECK(geomlib_accel_closest_point(aa, q, &ca, &da, NULL));
+        CHECK(geomlib_accel_closest_point(ab, q, &cb, &db, NULL));
+        if (fabsf(da - db) > 1e-5f) ++cp_bad;
+    }
+    CHECK(cp_bad == 0);
+
     printf("accel: backend=%s hits=%zu mismatches=%zu\n",
            geomlib_accel_get_backend(aa) == GEOMLIB_ACCEL_LIGHTRT ? "lightrt" : "builtin",
            hits, mismatch);

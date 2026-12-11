@@ -310,6 +310,15 @@ size_t geomlib_bvh_radius_query(
 geomlib_ray geomlib_ray_create(geomlib_vec3 origin, geomlib_vec3 direction);
 
 /**
+ * Conservative distance to the surface: returns d with
+ * ratio * d_true <= d <= d_true. A best-first search stops once the nearest
+ * unexplored node is at least ratio times as far as the best triangle found,
+ * which avoids exhaustive search when many triangles are nearly equidistant
+ * (e.g. deep inside a sphere). ratio >= 1 gives the exact distance.
+ */
+float geomlib_bvh_distance_lower_bound(const geomlib_bvh *bvh, geomlib_vec3 query, float ratio);
+
+/**
  * Evaluate point along ray at parameter t
  *
  * @param ray       Ray
