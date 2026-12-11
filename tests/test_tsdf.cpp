@@ -115,6 +115,68 @@ int main() {
         CHECK(max_err <= vs);
         CHECK(mean <= 0.25 * vs);
 
+        /* Sparse (tinyvdb) extraction: same accuracy, comparable size. */
+        geomlib_trimesh sm;
+        memset(&sm, 0, sizeof(sm));
+        int sr = geomlib_tsdf_extract_mesh_sparse(&t, 1.0f, &sm);
+#if defined(GEOMLIB_HAVE_TINYVDB)
+        CHECK(sr == GEOMLIB_TSDF_SUCCESS);
+        if (sr == GEOMLIB_TSDF_SUCCESS) {
+            float smax = 0.0f;
+            double smean = 0.0;
+            for (size_t i = 0; i < sm.vertex_count; i++) {
+                float e = fabsf(sqrtf(dot(sub(sm.vertices[i], C), sub(sm.vertices[i], C))) - R);
+                if (e > smax) smax = e;
+                smean += e;
+            }
+            smean /= sm.vertex_count ? (double)sm.vertex_count : 1.0;
+            double sa = 0, da = 0;
+            for (size_t f = 0; f < sm.triangle_count; f++) {
+                geomlib_vec3 a = sm.vertices[sm.indices[3*f]], b = sm.vertices[sm.indices[3*f+1]], c = sm.vertices[sm.indices[3*f+2]];
+                sa += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(sub(b, a), sub(c, a)));
+            }
+            for (size_t f = 0; f < mesh.triangle_count; f++) {
+                geomlib_vec3 a = mesh.vertices[mesh.indices[3*f]], b = mesh.vertices[mesh.indices[3*f+1]], c = mesh.vertices[mesh.indices[3*f+2]];
+                da += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(sub(b, a), sub(c, a)));
+            }
+            printf("mode %d sparse: verts=%zu tris=%zu max_err=%g mean_err=%g area=%g (dense %g)\n", mode,
+                   sm.vertex_count, sm.triangle_count, smax, smean, sa, da);
+            CHECK(smax <= vs);
+            CHECK(smean <= 0.25 * vs);
+            /* Triangulations differ between the MC implementations; the
+             * surface (area) must not. */
+            CHECK(fabs(sa / da - 1.0) < 0.02);
+        }
+#else
+        CHECK(sr == GEOMLIB_TSDF_ERROR_UNAVAILABLE);
+#endif
+
+#if defined(GEOMLIB_HAVE_TINYVDB)
+        if (mode == 0) {
+            /* A second observation 20 units away: the dense box (~1e9 voxels)
+             * is refused and extract_mesh falls back to the sparse path. */
+            geomlib_tsdf far;
+            CHECK(geomlib_tsdf_init(&far, &pm) == GEOMLIB_TSDF_SUCCESS);
+            std::vector<float> dimg;
+            for (int rep = 0; rep < 2; rep++)
+                for (const geomlib_mat4 &m0 : poses) {
+                    geomlib_mat4 m = m0;
+                    m.m[12] += 20.0f * rep; m.m[13] += 20.0f * rep; m.m[14] += 20.0f * rep;
+                    render(in, m0, dimg);
+                    CHECK(geomlib_tsdf_integrate(&far, &in, &m, dimg.data()) == GEOMLIB_TSDF_SUCCESS);
+                }
+            geomlib_sdf big;
+            CHECK(geomlib_tsdf_to_sdf(&far, 1.0f, &big, NULL) == GEOMLIB_TSDF_ERROR_MEMORY);
+            geomlib_trimesh fm;
+            CHECK(geomlib_tsdf_extract_mesh(&far, 1.0f, &fm) == GEOMLIB_TSDF_SUCCESS);
+            printf("far pair (sparse fallback): tris=%zu (one sphere %zu)\n", fm.triangle_count,
+                   sm.triangle_count);
+            CHECK(fm.triangle_count == 2 * sm.triangle_count);
+            geomlib_trimesh_free(&fm);
+            geomlib_tsdf_free(&far);
+        }
+#endif
+        if (sm.vertices) geomlib_trimesh_free(&sm);
         /* Ray cast from outside toward the center. */
         geomlib_vec3 o = {C.x + 1.5f, C.y + 0.1f, C.z - 0.05f};
         geomlib_vec3 d = sub(C, o);

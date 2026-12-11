@@ -112,6 +112,17 @@ int geomlib_tsdf_extract_mesh(const geomlib_tsdf *tsdf, float min_weight,
                               geomlib_trimesh *out);
 
 /**
+ * As geomlib_tsdf_extract_mesh, without densifying the bounding box: the
+ * observed voxels become a tinyvdb float tree (unobserved = +truncation)
+ * contoured by tvdb_grid_volume_to_mesh, with the same unobserved-cell
+ * filter. geomlib_tsdf_extract_mesh falls back to it when the dense box is
+ * too large. Returns GEOMLIB_TSDF_ERROR_UNAVAILABLE without
+ * GEOMLIB_HAVE_TINYVDB.
+ */
+int geomlib_tsdf_extract_mesh_sparse(const geomlib_tsdf *tsdf, float min_weight,
+                                     geomlib_trimesh *out);
+
+/**
  * Export voxels with weight >= min_weight into a tinyvdb tvdb_sparse_grid
  * (passed as void*, must be initialized; global voxel indices, origin 0).
  * Returns GEOMLIB_TSDF_ERROR_UNAVAILABLE when built without GEOMLIB_HAVE_TINYVDB.

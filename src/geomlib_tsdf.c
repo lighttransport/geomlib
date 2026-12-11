@@ -10,6 +10,7 @@
 
 #if defined(GEOMLIB_HAVE_TINYVDB)
 #include "tinyvdb_sparse.h"
+#include "tinyvdb_sparse_tools.h"
 #endif
 
 #define BD GEOMLIB_TSDF_BLOCK_DIM
@@ -461,6 +462,9 @@ int geomlib_tsdf_extract_mesh(const geomlib_tsdf *t, float min_weight, geomlib_t
     geomlib_sdf sdf;
     uint8_t *obs = NULL;
     int r = geomlib_tsdf_to_sdf(t, min_weight, &sdf, &obs);
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    if (r == GEOMLIB_TSDF_ERROR_MEMORY) return geomlib_tsdf_extract_mesh_sparse(t, min_weight, out);
+#endif
     if (r == GEOMLIB_TSDF_ERROR_EMPTY) {
         return geomlib_trimesh_init(out, 0, 0) == GEOMLIB_MESH_SUCCESS ? GEOMLIB_TSDF_SUCCESS
                                                                        : GEOMLIB_TSDF_ERROR_MEMORY;
@@ -526,6 +530,115 @@ int geomlib_tsdf_extract_mesh(const geomlib_tsdf *t, float min_weight, geomlib_t
     if (r != GEOMLIB_TSDF_SUCCESS) { geomlib_trimesh_free(&mesh); return r; }
     *out = mesh;
     return GEOMLIB_TSDF_SUCCESS;
+}
+
+#if defined(GEOMLIB_HAVE_TINYVDB)
+static bool voxel_observed(const geomlib_tsdf *t, int32_t i, int32_t j, int32_t k, float min_weight) {
+    float w = 0.0f;
+    if (!geomlib_tsdf_get_voxel(t, i, j, k, NULL, &w)) return false;
+    return w > 0.0f && w >= min_weight;
+}
+#endif
+
+int geomlib_tsdf_extract_mesh_sparse(const geomlib_tsdf *t, float min_weight, geomlib_trimesh *out) {
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    if (!t || !out) return GEOMLIB_TSDF_ERROR_INVALID;
+    const float vs = t->params.voxel_size, tr = t->params.truncation;
+    tvdb_sparse_grid sg;
+    tvdb_sparse_grid_init(&sg);
+    int r = geomlib_tsdf_to_vdb_sparse(t, min_weight, &sg);
+    if (r != GEOMLIB_TSDF_SUCCESS) { tvdb_sparse_grid_free(&sg); return r; }
+    if (sg.count == 0) {
+        tvdb_sparse_grid_free(&sg);
+        return geomlib_trimesh_init(out, 0, 0) == GEOMLIB_MESH_SUCCESS ? GEOMLIB_TSDF_SUCCESS
+                                                                       : GEOMLIB_TSDF_ERROR_MEMORY;
+    }
+    /* A standard float 5/4/3 tree with transform "index i at i * vs" to
+     * build the TSDF tree on: the level set of one small triangle. */
+    tvdb_triangle_mesh tri;
+    tvdb_vec3f tv[3] = {{0, 0, 0}, {vs, 0, 0}, {0, vs, 0}};
+    tvdb_triangle tf = {0, 1, 2};
+    tvdb_triangle_mesh_init(&tri);
+    tri.vertices = tv;
+    tri.vertex_count = 3;
+    tri.faces = &tf;
+    tri.face_count = 1;
+    tvdb_mesh_level_set_options_t opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.voxel_size = vs;
+    opt.exterior_width = vs;
+    opt.interior_width = vs;
+    tvdb_grid_t tmpl, g;
+    memset(&tmpl, 0, sizeof(tmpl));
+    memset(&g, 0, sizeof(g));
+    tvdb_error_t err;
+    memset(&err, 0, sizeof(err));
+    if (tvdb_mesh_to_level_set(&tri, &opt, NULL, &tmpl, NULL, &err) != TVDB_OK) {
+        tvdb_sparse_grid_free(&sg);
+        return GEOMLIB_TSDF_ERROR_MEMORY;
+    }
+    bool ok = tvdb_grid_from_sparse_using_template(&tmpl, &sg, "tsdf", tr, &g);
+    tvdb_grid_destroy_owned(&tmpl);
+    tvdb_sparse_grid_free(&sg);
+    if (!ok) return GEOMLIB_TSDF_ERROR_MEMORY;
+    tvdb_triangle_mesh tm;
+    tvdb_triangle_mesh_init(&tm);
+    tvdb_status_t st = tvdb_grid_volume_to_mesh(&g, 0.0f, 0.0, (size_t)1 << 31, &tm, &err);
+    tvdb_grid_destroy_owned(&g);
+    if (st != TVDB_OK) { tvdb_triangle_mesh_free(&tm); return GEOMLIB_TSDF_ERROR_MEMORY; }
+
+    /* tinyvdb places index i at i * vs; TSDF voxel i is centered at
+     * (i + 0.5) * vs. Drop triangles whose cell touches an unobserved voxel
+     * (unobserved space reads as +truncation and would invent surface). */
+    geomlib_trimesh mesh;
+    uint32_t *remap = (uint32_t *)malloc((tm.vertex_count ? tm.vertex_count : 1) * sizeof(uint32_t));
+    if (!remap || geomlib_trimesh_init(&mesh, tm.vertex_count, tm.face_count) != GEOMLIB_MESH_SUCCESS) {
+        free(remap);
+        tvdb_triangle_mesh_free(&tm);
+        return GEOMLIB_TSDF_ERROR_MEMORY;
+    }
+    for (size_t i = 0; i < tm.vertex_count; i++) remap[i] = UINT32_MAX;
+    for (size_t f = 0; f < tm.face_count; f++) {
+        const uint32_t vi[3] = {tm.faces[f].v0, tm.faces[f].v1, tm.faces[f].v2};
+        float c[3] = {0, 0, 0};
+        for (int k = 0; k < 3; k++) {
+            c[0] += tm.vertices[vi[k]].x;
+            c[1] += tm.vertices[vi[k]].y;
+            c[2] += tm.vertices[vi[k]].z;
+        }
+        int32_t cell[3];
+        for (int a = 0; a < 3; a++) cell[a] = (int32_t)floorf(c[a] / (3.0f * vs));
+        bool keep = true;
+        for (int q = 0; keep && q < 8; q++)
+            keep = voxel_observed(t, cell[0] + (q & 1), cell[1] + ((q >> 1) & 1), cell[2] + ((q >> 2) & 1),
+                                  min_weight);
+        if (!keep) continue;
+        uint32_t ni[3];
+        for (int k = 0; k < 3; k++) {
+            if (remap[vi[k]] == UINT32_MAX) {
+                remap[vi[k]] = (uint32_t)mesh.vertex_count;
+                mesh.vertices[mesh.vertex_count++] =
+                    v3(tm.vertices[vi[k]].x + 0.5f * vs, tm.vertices[vi[k]].y + 0.5f * vs,
+                       tm.vertices[vi[k]].z + 0.5f * vs);
+            }
+            ni[k] = remap[vi[k]];
+        }
+        mesh.indices[3 * mesh.triangle_count] = ni[0];
+        mesh.indices[3 * mesh.triangle_count + 1] = ni[1];
+        mesh.indices[3 * mesh.triangle_count + 2] = ni[2];
+        mesh.triangle_count++;
+    }
+    free(remap);
+    tvdb_triangle_mesh_free(&tm);
+    geomlib_trimesh_compute_normals(&mesh);
+    *out = mesh;
+    return GEOMLIB_TSDF_SUCCESS;
+#else
+    (void)t;
+    (void)min_weight;
+    (void)out;
+    return GEOMLIB_TSDF_ERROR_UNAVAILABLE;
+#endif
 }
 
 int geomlib_tsdf_to_vdb_sparse(const geomlib_tsdf *t, float min_weight, void *grid_out) {

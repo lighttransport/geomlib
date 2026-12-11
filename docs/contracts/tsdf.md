@@ -18,3 +18,18 @@
 5. **Acceptance** (`tests/test_tsdf.cpp`) — eight analytic depth maps (160×120) of a sphere R = 0.5; voxel 0.02, μ = 4 voxels: every extracted vertex within 1 voxel of the sphere, mean error < ¼ voxel, in both sparse and dense-bounded modes; sparse block count below the bounding-box count; ray cast hits within ½ voxel with normal·exact > 0.98; a missing ray reports no hit; tinyvdb export matches voxel lookups.
 6. **Lean target** — none (numerical fusion); the running average is a convex combination, bounded by ±μ.
 7. **WASM capability** — yes (serial `geomlib_parallel_for`); the tinyvdb export is native-only unless tinyvdb is built for WASM.
+
+## Sparse extraction (tinyvdb)
+
+`geomlib_tsdf_extract_mesh_sparse` builds a standard float 5/4/3 tinyvdb tree
+from the observed voxels, using the transform "index i at i * voxel_size",
+and contours it with `tvdb_grid_volume_to_mesh`. Unobserved space is the
++truncation background. Vertices are shifted by +0.5 voxel to the TSDF
+voxel-center convention. Triangles whose cell touches an unobserved voxel are
+dropped, as on the dense path.
+
+`geomlib_tsdf_extract_mesh` falls back to this path when the dense bounding
+box exceeds 4e8 voxels. Accuracy is the same as the dense path, but the
+triangulation differs between the two marching-cubes implementations, so
+triangle counts are not comparable; surface area agrees within 1%. Without
+`GEOMLIB_HAVE_TINYVDB` the function returns `GEOMLIB_TSDF_ERROR_UNAVAILABLE`.
