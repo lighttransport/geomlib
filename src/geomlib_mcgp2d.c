@@ -336,8 +336,128 @@ struct geomlib_mcgp2d_scene {
     geomlib_vec2 *e_in, *e_out; /* incoming / outgoing segment vectors */
     uint8_t *deg_in, *deg_out;
     size_t nvert_count;
+    /* Vertex BVH (zero-length segments; orig = vertex id) with, per node, a
+     * cone over the incident segments' normals: axis (2), half-angle; and a
+     * flag for always-silhouette vertices (endpoints, non-manifold). */
+    seg_set vset;
+    float *vcone;
+    uint8_t *vend;
     float diag;
 };
+
+static int vertex_used(const geomlib_mcgp2d_scene *s, size_t i) {
+    return s->deg_in[i] + s->deg_out[i] > 0;
+}
+
+static int vertex_always_sil(const geomlib_mcgp2d_scene *s, size_t i) {
+    return s->deg_in[i] != 1 || s->deg_out[i] != 1;
+}
+
+/* Angle between two directions; atan2 stays accurate near 0 and pi, where
+ * acos loses about sqrt(eps) and would make the cones too tight. */
+static float ang2(float ax, float ay, float bx, float by) {
+    double c = (double)ax * by - (double)ay * bx, d = (double)ax * bx + (double)ay * by;
+    return (float)atan2(fabs(c), d);
+}
+
+static int build_vertex_tree(geomlib_mcgp2d_scene *s) {
+    size_t i, used = 0, k;
+    uint32_t *pairs;
+    geomlib_vec2 *pts;
+    int ok;
+    for (i = 0; i < s->nvert_count; ++i) used += vertex_used(s, i) != 0;
+    if (!used) return 1;
+    pairs = (uint32_t *)malloc(2 * used * sizeof(uint32_t));
+    pts = (geomlib_vec2 *)malloc(used * sizeof(geomlib_vec2));
+    if (!pairs || !pts) { free(pairs); free(pts); return 0; }
+    for (i = 0, k = 0; i < s->nvert_count; ++i)
+        if (vertex_used(s, i)) {
+            pts[k] = s->nvert[i];
+            pairs[2 * k] = pairs[2 * k + 1] = (uint32_t)k;
+            ++k;
+        }
+    ok = seg_set_init(&s->vset, pts, used, pairs, used) == 1;
+    free(pairs);
+    free(pts);
+    if (!ok) return 0;
+    /* orig indexes the compacted list; map it back to vertex ids. */
+    {
+        uint32_t *map = (uint32_t *)malloc(used * sizeof(uint32_t));
+        if (!map) return 0;
+        for (i = 0, k = 0; i < s->nvert_count; ++i)
+            if (vertex_used(s, i)) map[k++] = (uint32_t)i;
+        for (i = 0; i < used; ++i) s->vset.orig[i] = map[s->vset.orig[i]];
+        free(map);
+    }
+    s->vcone = (float *)malloc(3 * s->vset.node_count * sizeof(float));
+    s->vend = (uint8_t *)malloc(s->vset.node_count);
+    if (!s->vcone || !s->vend) return 0;
+    /* Children always follow their parent, so a reverse sweep is bottom-up. */
+    for (k = s->vset.node_count; k-- > 0;) {
+        const seg_node *nd = &s->vset.nodes[k];
+        float *c = s->vcone + 3 * k, sx = 0.0f, sy = 0.0f, len, cone = 0.0f;
+        uint8_t end = 0;
+        if (nd->count) {
+            uint32_t j;
+            for (j = nd->left; j < nd->left + nd->count; ++j) {
+                uint32_t v = s->vset.orig[j];
+                if (vertex_always_sil(s, v)) { end = 1; continue; }
+                {
+                    geomlib_vec2 e[2];
+                    int q;
+                    e[0] = s->e_in[v];
+                    e[1] = s->e_out[v];
+                    for (q = 0; q < 2; ++q) {
+                        float l = sqrtf(e[q].x * e[q].x + e[q].y * e[q].y);
+                        if (l > 0.0f) { sx += e[q].y / l; sy += -e[q].x / l; }
+                    }
+                }
+            }
+            len = sqrtf(sx * sx + sy * sy);
+            if (len > 1e-6f) {
+                c[0] = sx / len;
+                c[1] = sy / len;
+                for (j = nd->left; j < nd->left + nd->count; ++j) {
+                    uint32_t v = s->vset.orig[j];
+                    geomlib_vec2 e[2];
+                    int q;
+                    if (vertex_always_sil(s, v)) continue;
+                    e[0] = s->e_in[v];
+                    e[1] = s->e_out[v];
+                    for (q = 0; q < 2; ++q) {
+                        float l = sqrtf(e[q].x * e[q].x + e[q].y * e[q].y), a;
+                        if (!(l > 0.0f)) { cone = 4.0f; continue; }
+                        a = ang2(c[0], c[1], e[q].y / l, -e[q].x / l);
+                        if (a > cone) cone = a;
+                    }
+                }
+            } else {
+                c[0] = 1.0f; c[1] = 0.0f;
+                cone = 4.0f;
+            }
+        } else {
+            const float *cl = s->vcone + 3 * nd->left, *cr = s->vcone + 3 * (nd->left + 1);
+            end = s->vend[nd->left] | s->vend[nd->left + 1];
+            sx = cl[0] + cr[0];
+            sy = cl[1] + cr[1];
+            len = sqrtf(sx * sx + sy * sy);
+            if (cl[2] > 3.14159f || cr[2] > 3.14159f || !(len > 1e-6f)) {
+                c[0] = 1.0f; c[1] = 0.0f;
+                cone = 4.0f;
+            } else {
+                float a, b;
+                c[0] = sx / len;
+                c[1] = sy / len;
+                a = ang2(c[0], c[1], cl[0], cl[1]) + cl[2];
+                b = ang2(c[0], c[1], cr[0], cr[1]) + cr[2];
+                cone = a > b ? a : b;
+            }
+        }
+        c[2] = cone;
+        s->vend[k] = end;
+    }
+    return 1;
+}
 
 geomlib_mcgp2d_scene *geomlib_mcgp2d_scene_create(const geomlib_vec2 *dv, size_t ndv,
                                                   const uint32_t *ds, size_t nds,
@@ -374,6 +494,10 @@ geomlib_mcgp2d_scene *geomlib_mcgp2d_scene_create(const geomlib_vec2 *dv, size_t
             if (s->deg_out[a] < 255) s->deg_out[a]++;
             if (s->deg_in[b] < 255) s->deg_in[b]++;
         }
+        if (!build_vertex_tree(s)) {
+            geomlib_mcgp2d_scene_free(s);
+            return NULL;
+        }
     }
     for (i = 0; i < s->dir.n; ++i) {
         geomlib_vec2 p[2] = {s->dir.a[i], s->dir.b[i]};
@@ -405,6 +529,8 @@ void geomlib_mcgp2d_scene_free(geomlib_mcgp2d_scene *s) {
     seg_set_free(&s->dir);
     seg_set_free(&s->neu);
     free(s->nvert); free(s->e_in); free(s->e_out); free(s->deg_in); free(s->deg_out);
+    seg_set_free(&s->vset);
+    free(s->vcone); free(s->vend);
     free(s);
 }
 
@@ -414,25 +540,83 @@ float geomlib_mcgp2d_dirichlet_distance(const geomlib_mcgp2d_scene *s, geomlib_v
 
 static float cross2(geomlib_vec2 a, geomlib_vec2 b) { return a.x * b.y - a.y * b.x; }
 
+static int vertex_is_sil(const geomlib_mcgp2d_scene *s, uint32_t v, geomlib_vec2 x) {
+    geomlib_vec2 r = {x.x - s->nvert[v].x, x.y - s->nvert[v].y};
+    float si, so;
+    if (vertex_always_sil(s, v)) return 1;
+    si = cross2(s->e_in[v], r);
+    so = cross2(s->e_out[v], r);
+    return (si > 0.0f) != (so > 0.0f);
+}
+
+/* No vertex under node k can be a silhouette from x: all incident segment
+ * normals see x strictly from one side. */
+static int vcone_prunes(const geomlib_mcgp2d_scene *s, uint32_t k, geomlib_vec2 x, float d2box) {
+    const seg_node *nd = &s->vset.nodes[k];
+    const float *c = s->vcone + 3 * k;
+    float cx, cy, hx, hy, rb, vx, vy, vl, phi, alpha, margin;
+    if (s->vend[k] || c[2] >= 1.5707963f || d2box <= 0.0f) return 0;
+    hx = 0.5f * (nd->hi[0] - nd->lo[0]);
+    hy = 0.5f * (nd->hi[1] - nd->lo[1]);
+    cx = nd->lo[0] + hx;
+    cy = nd->lo[1] + hy;
+    rb = sqrtf(hx * hx + hy * hy);
+    vx = x.x - cx;
+    vy = x.y - cy;
+    vl = sqrtf(vx * vx + vy * vy);
+    if (vl <= rb) return 0;
+    phi = asinf(rb / vl);
+    alpha = ang2(c[0], c[1], vx / vl, vy / vl);
+    if (alpha + c[2] + phi < 1.5707963f) margin = 1.5707963f - (alpha + c[2] + phi);
+    else if (alpha - c[2] - phi > 1.5707963f) margin = alpha - c[2] - phi - 1.5707963f;
+    else return 0;
+    /* Slack for float rounding in the cone, view-cone and sign tests. */
+    return margin > 1e-3f && sqrtf(d2box) * sinf(margin) > 1e-6f * s->diag;
+}
+
+static void sil_from(const geomlib_mcgp2d_scene *s, uint32_t root, geomlib_vec2 x, float *best) {
+    uint32_t stack[SEG_STACK];
+    int sp = 0;
+    stack[sp++] = root;
+    while (sp) {
+        uint32_t k = stack[--sp];
+        const seg_node *nd = &s->vset.nodes[k];
+        float d2 = box_d2(nd, x);
+        if (d2 >= *best || vcone_prunes(s, k, x, d2)) continue;
+        if (nd->count) {
+            uint32_t j;
+            for (j = nd->left; j < nd->left + nd->count; ++j) {
+                float dx = x.x - s->vset.a[j].x, dy = x.y - s->vset.a[j].y, e2 = dx * dx + dy * dy;
+                if (e2 < *best && vertex_is_sil(s, s->vset.orig[j], x)) *best = e2;
+            }
+        } else {
+            uint32_t l = nd->left, r = nd->left + 1;
+            float dl = box_d2(&s->vset.nodes[l], x), dr = box_d2(&s->vset.nodes[r], x);
+            uint32_t nearc = dl <= dr ? l : r, farc = dl <= dr ? r : l;
+            if (sp + 2 > SEG_STACK) {
+                sil_from(s, nearc, x, best);
+                sil_from(s, farc, x, best);
+                continue;
+            }
+            stack[sp++] = farc;
+            stack[sp++] = nearc;
+        }
+    }
+}
+
 float geomlib_mcgp2d_silhouette_distance(const geomlib_mcgp2d_scene *s, geomlib_vec2 x) {
     float best = FLT_MAX;
-    size_t i;
-    if (!s || !s->nvert_count) return FLT_MAX;
-    for (i = 0; i < s->nvert_count; ++i) {
-        geomlib_vec2 v = s->nvert[i], r = {x.x - v.x, x.y - v.y};
-        int sil;
-        float d2 = r.x * r.x + r.y * r.y;
-        if (d2 >= best) continue;
-        if (s->deg_in[i] + s->deg_out[i] == 0) continue;
-        if (s->deg_in[i] != 1 || s->deg_out[i] != 1) {
-            sil = 1; /* polyline endpoint or non-manifold vertex */
-        } else {
-            /* Side of x relative to each incident segment's supporting line. */
-            float si = cross2(s->e_in[i], r), so = cross2(s->e_out[i], r);
-            sil = (si > 0.0f) != (so > 0.0f);
+    if (!s || !s->vset.n) return FLT_MAX;
+    if (s->vset.n <= 1024) {
+        /* Small polylines: a linear scan beats the tree. */
+        size_t j;
+        for (j = 0; j < s->vset.n; ++j) {
+            float dx = x.x - s->vset.a[j].x, dy = x.y - s->vset.a[j].y, e2 = dx * dx + dy * dy;
+            if (e2 < best && vertex_is_sil(s, s->vset.orig[j], x)) best = e2;
         }
-        if (sil) best = d2;
+        return best < FLT_MAX ? sqrtf(best) : FLT_MAX;
     }
+    sil_from(s, 0, x, &best);
     return best < FLT_MAX ? sqrtf(best) : FLT_MAX;
 }
 

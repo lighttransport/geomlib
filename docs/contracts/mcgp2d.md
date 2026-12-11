@@ -39,8 +39,16 @@ left of each Neumann segment).
 - Segment BVH: median split, at most 4 segments per leaf. Exact closest
   point, first ray hit.
 - Silhouette points: polyline endpoints and non-manifold vertices, plus
-  vertices whose two segments see x from opposite sides. The search is a
-  linear scan over the Neumann vertices.
+  vertices whose two segments see x from opposite sides.
+  - Up to 1024 vertices, the search is a linear scan.
+  - Beyond that, a vertex BVH is searched nearest-first. Each node carries a
+    cone of its incident segment normals. A node is skipped when the view
+    cone from x and the normal cone prove every segment sees x from the same
+    side, with a 1e-3 rad slack.
+  - Angles are computed with atan2, which stays accurate near 0, unlike acos.
+  - Results equal the linear scan; this is regression-tested on a
+    20k-vertex wavy curve. At 100k vertices, queries go from 1.6k to about
+    20k per second.
 
 ## Error and bias
 

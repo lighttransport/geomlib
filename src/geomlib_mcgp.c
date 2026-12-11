@@ -135,9 +135,13 @@ static int cmp_keyed(const void *pa, const void *pb) {
     return (x > y) - (x < y);
 }
 
+/* Angle between unit vectors; atan2(|a x b|, a.b) stays accurate near 0
+ * and pi, where acos loses about sqrt(eps) and would make cones too tight. */
 static float angle_between(const float *a, const float *b) {
-    float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    return acosf(d > 1.0f ? 1.0f : (d < -1.0f ? -1.0f : d));
+    double cx = (double)a[1] * b[2] - (double)a[2] * b[1], cy = (double)a[2] * b[0] - (double)a[0] * b[2],
+           cz = (double)a[0] * b[1] - (double)a[1] * b[0];
+    double d = (double)a[0] * b[0] + (double)a[1] * b[1] + (double)a[2] * b[2];
+    return (float)atan2(sqrt(cx * cx + cy * cy + cz * cz), d);
 }
 
 static void leaf_cone(const geomlib_mcgp_scene *s, mcgp_enode *n) {
@@ -315,8 +319,9 @@ static int cone_prunes(const geomlib_mcgp_scene *s, const mcgp_enode *n, geomlib
     if (alpha + n->cone + phi < 1.5707963f) margin = 1.5707963f - (alpha + n->cone + phi);
     else if (alpha - n->cone - phi > 1.5707963f) margin = alpha - n->cone - phi - 1.5707963f;
     else return 0;
-    /* |n . (x - p)| >= |x - p| sin(margin) >= sqrt(d2box) sin(margin). */
-    return sqrtf(d2box) * sinf(margin) > 2.0f * s->plane_tol;
+    /* |n . (x - p)| >= |x - p| sin(margin) >= sqrt(d2box) sin(margin); the
+     * 1e-3 rad slack covers float rounding in the cones. */
+    return margin > 1e-3f && sqrtf(d2box) * sinf(margin) > 2.0f * s->plane_tol;
 }
 
 static void silhouette_from(const geomlib_mcgp_scene *s, uint32_t root, geomlib_vec3 x, float *best2) {

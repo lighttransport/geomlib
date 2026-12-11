@@ -1,6 +1,7 @@
 // 2D walk on circles / Walk on Stars against analytic solutions.
 #include <geomlib/geomlib.h>
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,6 +128,48 @@ int main() {
             CHECK(fabs(val[i] - ex) < 4 * se[i] + 0.02);
         }
         geomlib_mcgp2d_scene_free(ms);
+    }
+
+    /* Silhouette query (vertex tree + normal cones) against a brute-force
+     * scan on a finely sampled wavy curve, where many vertices are nearly
+     * edge-on to the query points. */
+    {
+        const int N = 20000;
+        std::vector<geomlib_vec2> nv, dv;
+        std::vector<uint32_t> ns, ds;
+        for (int i = 0; i < N; ++i) {
+            double t = 2 * PI * i / N, r = 1 + 0.05 * sin(40 * t);
+            nv.push_back(geomlib_vec2{(float)(r * cos(t)), (float)(r * sin(t))});
+            ns.push_back((uint32_t)i); ns.push_back((uint32_t)((i + 1) % N));
+        }
+        for (int i = 0; i < 32; ++i) {
+            double t = -2 * PI * i / 32;
+            dv.push_back(geomlib_vec2{(float)(0.1 * cos(t)), (float)(0.1 * sin(t))});
+            ds.push_back((uint32_t)i); ds.push_back((uint32_t)((i + 1) % 32));
+        }
+        geomlib_mcgp2d_scene *ws = geomlib_mcgp2d_scene_create(dv.data(), dv.size(), ds.data(), ds.size() / 2,
+                                                               nv.data(), nv.size(), ns.data(), ns.size() / 2);
+        CHECK(ws != NULL);
+        geomlib_pcg32 r;
+        geomlib_pcg32_init(&r, 1, 1);
+        int bad = 0, found = 0;
+        for (int q = 0; q < 2000; ++q) {
+            float a = 6.2831853f * geomlib_pcg32_nextf(&r), rr = 0.15f + 0.75f * geomlib_pcg32_nextf(&r);
+            geomlib_vec2 x = {rr * cosf(a), rr * sinf(a)};
+            float d = geomlib_mcgp2d_silhouette_distance(ws, x), best = FLT_MAX;
+            for (int v = 0; v < N; ++v) {
+                const geomlib_vec2 &p = nv[v], &pp = nv[(v + N - 1) % N], &pn = nv[(v + 1) % N];
+                geomlib_vec2 ei = {p.x - pp.x, p.y - pp.y}, eo = {pn.x - p.x, pn.y - p.y},
+                             rv = {x.x - p.x, x.y - p.y};
+                float si = ei.x * rv.y - ei.y * rv.x, so = eo.x * rv.y - eo.y * rv.x;
+                if ((si > 0.0f) != (so > 0.0f)) best = fminf(best, sqrtf(rv.x * rv.x + rv.y * rv.y));
+            }
+            found += best < FLT_MAX;
+            if (d != best) ++bad;
+        }
+        printf("silhouette tree vs brute force: %d mismatches / 2000 (%d with a silhouette)\n", bad, found);
+        CHECK(bad == 0 && found > 500);
+        geomlib_mcgp2d_scene_free(ws);
     }
 
     /* Invalid input. */
