@@ -161,6 +161,27 @@ required.
   expansion was checked against its exact sum: single layers agree to
   about 0.1%, double layers to 3–6% at ρ/D ≈ 0.35.
 
+## Performance: batched walks (evaluated, not adopted)
+
+A wavefront rewrite was benchmarked: each thread would advance 64 walks
+together and issue their distance queries as a batch. The keep-or-drop bar
+was 1.5x. Setup: unit sphere with 261k triangles, lightrt backend.
+
+- **Profile.** 94.6% of solve time is in `lrt_tri_closest_point_bound`.
+  Throughput is 5.0k walks/s on one thread and 97k walks/s on 32 threads,
+  at about 18 steps per walk.
+- **Query order.** The same 346k recorded walk queries were replayed in
+  per-walk order and in 64-wide wavefront order: 11.4 µs vs 11.2 µs per
+  query, a 1.01x difference. Batching only reorders queries, and lightrt
+  has no SIMD point-query batch, so there is nothing for it to gain.
+- **Lower-bound ratio.** End-to-end walk time for ratios 0.95, 0.9, 0.7,
+  0.5 and 0.3 was 4.24, 4.13, 3.94, 3.67 and 3.50 s. Cheaper queries mean
+  more steps (18 → 43), so the best case is 1.2x. The default stays at 0.9.
+- **Conclusion.** The cost is the query itself. Seen from inside a closed
+  surface, every BVH node is at a similar distance and little is pruned.
+  Faster walks would need a better closest-point query, for example
+  caching nearby triangles across steps, not a different walk schedule.
+
 ## tinyvdb export
 
 This needs `GEOMLIB_HAVE_TINYVDB`. Without it, the functions return
