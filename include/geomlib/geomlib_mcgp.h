@@ -170,7 +170,8 @@ void geomlib_mcgp_grid_free(geomlib_mcgp_grid *grid);
  * with no clear interior side are dropped); Neumann normals must point out
  * of the domain, as for the solver. `offset` δ = 0 selects 0.02 × bounding
  * diagonal and must stay below the local feature size. params->walks is the
- * walk count per probe (Dirichlet samples use two gradient probes). Evaluation costs O(samples) per point and is
+ * walk count per probe (Dirichlet samples use two gradient probes).
+ * Evaluation uses a Barnes-Hut tree (O(log N) per point for θ > 0) and is
  * deterministic.
  */
 typedef struct geomlib_mcgp_bvc geomlib_mcgp_bvc;
@@ -181,6 +182,17 @@ geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *scene,
                                          size_t samples, float offset);
 int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *cache, const geomlib_vec3 *points, size_t n,
                           float *values, unsigned num_threads);
+
+/**
+ * As geomlib_mcgp_bvc_eval with an explicit Barnes-Hut opening angle: a tree
+ * node of radius ρ whose centroid is at distance D from x is summed through
+ * a second-order Taylor expansion of its moments when ρ < θ D. The error
+ * falls about as θ²: on the unit sphere, 1.7% relative at θ = 0.5, 0.5% at
+ * θ = 0.25 and 0.2% at θ = 0.15. θ = 0 gives the exact sum.
+ * geomlib_mcgp_bvc_eval uses θ = 0.25.
+ */
+int geomlib_mcgp_bvc_eval_ex(const geomlib_mcgp_bvc *c, const geomlib_vec3 *pts, size_t n, float *values,
+                             unsigned num_threads, float theta);
 /** Cached boundary samples (positions, outward normals, u, ∂u/∂n); count returned. */
 size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *cache, const geomlib_vec3 **positions,
                                 const geomlib_vec3 **normals, const float **dirichlet,

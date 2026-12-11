@@ -900,7 +900,30 @@ struct geomlib_mcgp_bvc {
     size_t nv;
     geomlib_vec3 *vpos;
     double *vwf;
+    /* Barnes-Hut tree over all items (boundary then volume samples). Items
+     * are reordered into tree order in the it_* arrays. */
+    size_t nit;
+    double *it_p;     /* 3 per item: position */
+    double *it_s;     /* single-layer charge: w q (boundary) or h³ f (volume) */
+    double *it_du;    /* 3: w u n */
+    double *it_dn;    /* 3: w n */
+    uint8_t *it_neu;  /* 1 for Neumann boundary samples */
+    float *it_u;      /* cached u (for the nearest-Neumann value) */
+    struct bh_node *nodes;
+    size_t nnodes;
 };
+
+typedef struct bh_node {
+    double c[3], rad;     /* expansion centre (geometric centroid), radius */
+    double lo[3], hi[3];  /* bounds */
+    double s, ps[3];      /* Σ s, Σ s (y - c) */
+    double du[3], dn[3];  /* Σ w u n, Σ w n */
+    double mdu[9], mdn[9], qs[9]; /* Σ w u n δᵀ, Σ w n δᵀ, Σ s δ δᵀ (δ = y − c, row-major) */
+    uint32_t first, count, left, right; /* leaf if count > 0 */
+    uint8_t has_neu;
+} bh_node;
+
+static int bh_build_tree(geomlib_mcgp_bvc *c);
 
 /* Area CDF over triangles in Morton order, for stratified surface sampling. */
 typedef struct strat_cdf {
@@ -1121,6 +1144,7 @@ geomlib_mcgp_bvc *geomlib_mcgp_bvc_build(const geomlib_mcgp_scene *s, const geom
                 }
         c->nv = k;
     }
+    if (ok && bh_build_tree(c) != 0) ok = 0;
 done:
     free(probe);
     free(grad);
@@ -1132,62 +1156,307 @@ done:
     return c;
 }
 
+#define BH_LEAF 8
+
+typedef struct bh_build {
+    geomlib_mcgp_bvc *c;
+    uint32_t *idx; /* item permutation */
+    const double *p; /* unordered positions */
+    size_t cap;
+} bh_build;
+
+static uint32_t bh_split(bh_build *b, uint32_t first, uint32_t count, int axis, double mid) {
+    uint32_t i = first, j = first + count;
+    while (i < j) {
+        if (b->p[3 * b->idx[i] + axis] < mid) ++i;
+        else { uint32_t t = b->idx[i]; b->idx[i] = b->idx[--j]; b->idx[j] = t; }
+    }
+    return i - first;
+}
+
+static uint32_t bh_node_build(bh_build *b, uint32_t first, uint32_t count) {
+    geomlib_mcgp_bvc *c = b->c;
+    uint32_t id = (uint32_t)c->nnodes++, i, nl;
+    bh_node *nd = &c->nodes[id];
+    int k, axis = 0;
+    memset(nd, 0, sizeof(*nd));
+    for (k = 0; k < 3; ++k) { nd->lo[k] = DBL_MAX; nd->hi[k] = -DBL_MAX; }
+    for (i = first; i < first + count; ++i)
+        for (k = 0; k < 3; ++k) {
+            double v = b->p[3 * b->idx[i] + k];
+            nd->c[k] += v;
+            if (v < nd->lo[k]) nd->lo[k] = v;
+            if (v > nd->hi[k]) nd->hi[k] = v;
+        }
+    for (k = 0; k < 3; ++k) nd->c[k] /= count;
+    nd->first = first;
+    if (count <= BH_LEAF) { nd->count = count; return id; }
+    for (k = 1; k < 3; ++k)
+        if (nd->hi[k] - nd->lo[k] > nd->hi[axis] - nd->lo[axis]) axis = k;
+    nl = bh_split(b, first, count, axis, 0.5 * (nd->lo[axis] + nd->hi[axis]));
+    if (nl == 0 || nl == count) nl = count / 2; /* coincident points */
+    {
+        uint32_t l = bh_node_build(b, first, nl), r = bh_node_build(b, first + nl, count - nl);
+        c->nodes[id].left = l;
+        c->nodes[id].right = r;
+    }
+    return id;
+}
+
+/* Moments after the items are in tree order. */
+static void bh_moments(geomlib_mcgp_bvc *c, uint32_t id) {
+    bh_node *nd = &c->nodes[id];
+    uint32_t i, end;
+    int k;
+    if (!nd->count) {
+        bh_moments(c, nd->left);
+        bh_moments(c, nd->right);
+    }
+    end = nd->count ? nd->first + nd->count : 0;
+    if (nd->count) {
+        for (i = nd->first; i < end; ++i) {
+            double r2 = 0.0;
+            nd->s += c->it_s[i];
+            double dl[3];
+            int l;
+            for (k = 0; k < 3; ++k) {
+                double d = c->it_p[3 * i + k] - nd->c[k];
+                dl[k] = d;
+                nd->ps[k] += c->it_s[i] * d;
+                nd->du[k] += c->it_du[3 * i + k];
+                nd->dn[k] += c->it_dn[3 * i + k];
+                r2 += d * d;
+            }
+            for (k = 0; k < 3; ++k)
+                for (l = 0; l < 3; ++l) {
+                    nd->mdu[3 * k + l] += c->it_du[3 * i + k] * dl[l];
+                    nd->mdn[3 * k + l] += c->it_dn[3 * i + k] * dl[l];
+                    nd->qs[3 * k + l] += c->it_s[i] * dl[k] * dl[l];
+                }
+            if (r2 > nd->rad * nd->rad) nd->rad = sqrt(r2);
+            nd->has_neu |= c->it_neu[i];
+        }
+    } else {
+        const bh_node *ch[2];
+        int q;
+        ch[0] = &c->nodes[nd->left];
+        ch[1] = &c->nodes[nd->right];
+        for (q = 0; q < 2; ++q) {
+            double off2 = 0.0, o[3];
+            int l;
+            for (k = 0; k < 3; ++k) o[k] = ch[q]->c[k] - nd->c[k];
+            /* δ = δ_child + o */
+            for (k = 0; k < 3; ++k)
+                for (l = 0; l < 3; ++l) {
+                    nd->mdu[3 * k + l] += ch[q]->mdu[3 * k + l] + ch[q]->du[k] * o[l];
+                    nd->mdn[3 * k + l] += ch[q]->mdn[3 * k + l] + ch[q]->dn[k] * o[l];
+                    nd->qs[3 * k + l] += ch[q]->qs[3 * k + l] + ch[q]->ps[k] * o[l] + o[k] * ch[q]->ps[l] +
+                                         ch[q]->s * o[k] * o[l];
+                }
+            nd->s += ch[q]->s;
+            for (k = 0; k < 3; ++k) {
+                double d = ch[q]->c[k] - nd->c[k];
+                /* Σ s (y - c) = Σ s (y - c_child) + (c_child - c) Σ s */
+                nd->ps[k] += ch[q]->ps[k] + d * ch[q]->s;
+                nd->du[k] += ch[q]->du[k];
+                nd->dn[k] += ch[q]->dn[k];
+                off2 += d * d;
+            }
+            if (sqrt(off2) + ch[q]->rad > nd->rad) nd->rad = sqrt(off2) + ch[q]->rad;
+            nd->has_neu |= ch[q]->has_neu;
+        }
+    }
+}
+
+/* Gather boundary and volume items and build the tree. */
+static int bh_build_tree(geomlib_mcgp_bvc *c) {
+    size_t n = c->n + c->nv, i;
+    bh_build b;
+    double *p = NULL;
+    int k;
+    c->nit = n;
+    if (!n) return 0;
+    p = (double *)malloc(3 * n * sizeof(double));
+    b.idx = (uint32_t *)malloc(n * sizeof(uint32_t));
+    c->it_p = (double *)malloc(3 * n * sizeof(double));
+    c->it_s = (double *)malloc(n * sizeof(double));
+    c->it_du = (double *)malloc(3 * n * sizeof(double));
+    c->it_dn = (double *)malloc(3 * n * sizeof(double));
+    c->it_neu = (uint8_t *)malloc(n);
+    c->it_u = (float *)malloc(n * sizeof(float));
+    c->nodes = (bh_node *)malloc(2 * n * sizeof(bh_node));
+    if (!p || !b.idx || !c->it_p || !c->it_s || !c->it_du || !c->it_dn || !c->it_neu || !c->it_u || !c->nodes) {
+        free(p);
+        free(b.idx);
+        return -1;
+    }
+    for (i = 0; i < n; ++i) {
+        geomlib_vec3 y = i < c->n ? c->pos[i] : c->vpos[i - c->n];
+        p[3 * i] = y.x; p[3 * i + 1] = y.y; p[3 * i + 2] = y.z;
+        b.idx[i] = (uint32_t)i;
+    }
+    b.c = c;
+    b.p = p;
+    c->nnodes = 0;
+    bh_node_build(&b, 0, (uint32_t)n);
+    for (i = 0; i < n; ++i) {
+        size_t m = b.idx[i];
+        for (k = 0; k < 3; ++k) c->it_p[3 * i + k] = p[3 * m + k];
+        if (m < c->n) {
+            double w = c->w[m], nn[3];
+            nn[0] = c->nrm[m].x; nn[1] = c->nrm[m].y; nn[2] = c->nrm[m].z;
+            c->it_s[i] = w * c->q[m];
+            for (k = 0; k < 3; ++k) {
+                c->it_du[3 * i + k] = w * c->u[m] * nn[k];
+                c->it_dn[3 * i + k] = w * nn[k];
+            }
+            c->it_neu[i] = (uint8_t)!c->dir[m];
+            c->it_u[i] = c->u[m];
+        } else {
+            c->it_s[i] = c->vwf[m - c->n];
+            for (k = 0; k < 3; ++k) c->it_du[3 * i + k] = c->it_dn[3 * i + k] = 0.0;
+            c->it_neu[i] = 0;
+            c->it_u[i] = 0.0f;
+        }
+    }
+    bh_moments(c, 0);
+    free(p);
+    free(b.idx);
+    return 0;
+}
+
+typedef struct bh_acc {
+    double single, dbl_u, dbl_1;
+} bh_acc;
+
+/* Kernel pieces at offset d = x − y (r = |d|): G = k e/r and the factor
+ * F = k (1 + λr) e / r³, so ∂G_λ/∂n_y = (n·d) F and ∇_y G = d F. */
+static void bh_eval_node(const geomlib_mcgp_bvc *c, uint32_t id, const double x[3], double theta2,
+                         double lam, bh_acc *a) {
+    const double k = 1.0 / (4.0 * MCGP_PI);
+    const bh_node *nd = &c->nodes[id];
+    double d[3], r2;
+    d[0] = x[0] - nd->c[0]; d[1] = x[1] - nd->c[1]; d[2] = x[2] - nd->c[2];
+    r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if (nd->rad * nd->rad < theta2 * r2) {
+        /* Taylor expansion in y about the centre to second order. With
+         * ∇_y G = d F and Hess_y G = −F I + H2 d dᵀ:
+         *  Σ s G       ≈ G s + F (ps·d) + ½ (−F tr Q + H2 dᵀQd)
+         *  Σ m·∇_y G   ≈ F (m·d) + (−F tr M + H2 dᵀ M d)  (M = Σ m δᵀ) */
+        double r = sqrt(r2), e = lam > 0.0 ? exp(-lam * r) : 1.0, r3 = r2 * r, r5 = r3 * r2;
+        double F = k * (1.0 + lam * r) * e / r3, F0 = k / r3;
+        double H2 = k * e * (lam * lam * r2 + 3.0 * lam * r + 3.0) / r5, H20 = 3.0 * k / r5;
+        double dQd = 0.0, dMd = 0.0, dNd = 0.0;
+        int u_, v_;
+        for (u_ = 0; u_ < 3; ++u_)
+            for (v_ = 0; v_ < 3; ++v_) {
+                dQd += d[u_] * nd->qs[3 * u_ + v_] * d[v_];
+                dMd += d[u_] * nd->mdu[3 * u_ + v_] * d[v_];
+                dNd += d[u_] * nd->mdn[3 * u_ + v_] * d[v_];
+            }
+        a->single += k * e / r * nd->s + F * (nd->ps[0] * d[0] + nd->ps[1] * d[1] + nd->ps[2] * d[2]) +
+                     0.5 * (-F * (nd->qs[0] + nd->qs[4] + nd->qs[8]) + H2 * dQd);
+        a->dbl_u += F * (nd->du[0] * d[0] + nd->du[1] * d[1] + nd->du[2] * d[2]) -
+                    F * (nd->mdu[0] + nd->mdu[4] + nd->mdu[8]) + H2 * dMd;
+        a->dbl_1 += F0 * (nd->dn[0] * d[0] + nd->dn[1] * d[1] + nd->dn[2] * d[2]) -
+                    F0 * (nd->mdn[0] + nd->mdn[4] + nd->mdn[8]) + H20 * dNd;
+        return;
+    }
+    if (nd->count) {
+        uint32_t i;
+        for (i = nd->first; i < nd->first + nd->count; ++i) {
+            double dx = x[0] - c->it_p[3 * i], dy = x[1] - c->it_p[3 * i + 1], dz = x[2] - c->it_p[3 * i + 2];
+            double q2 = dx * dx + dy * dy + dz * dz, r, e, r3;
+            if (q2 <= 0.0) continue;
+            r = sqrt(q2);
+            e = lam > 0.0 ? exp(-lam * r) : 1.0;
+            r3 = q2 * r;
+            a->single += k * e / r * c->it_s[i];
+            a->dbl_u += k * (1.0 + lam * r) * e / r3 *
+                        (c->it_du[3 * i] * dx + c->it_du[3 * i + 1] * dy + c->it_du[3 * i + 2] * dz);
+            a->dbl_1 += k / r3 * (c->it_dn[3 * i] * dx + c->it_dn[3 * i + 1] * dy + c->it_dn[3 * i + 2] * dz);
+        }
+        return;
+    }
+    bh_eval_node(c, nd->left, x, theta2, lam, a);
+    bh_eval_node(c, nd->right, x, theta2, lam, a);
+}
+
+/* Nearest Neumann sample (branch and bound on node bounds). */
+static void bh_nearest_neu(const geomlib_mcgp_bvc *c, uint32_t id, const double x[3], double *best, float *u) {
+    const bh_node *nd = &c->nodes[id];
+    double d2 = 0.0;
+    int k;
+    if (!nd->has_neu) return;
+    for (k = 0; k < 3; ++k) {
+        double t = x[k] < nd->lo[k] ? nd->lo[k] - x[k] : (x[k] > nd->hi[k] ? x[k] - nd->hi[k] : 0.0);
+        d2 += t * t;
+    }
+    if (d2 >= *best) return;
+    if (nd->count) {
+        uint32_t i;
+        for (i = nd->first; i < nd->first + nd->count; ++i) {
+            double dx = x[0] - c->it_p[3 * i], dy = x[1] - c->it_p[3 * i + 1], dz = x[2] - c->it_p[3 * i + 2];
+            double q2 = dx * dx + dy * dy + dz * dz;
+            if (c->it_neu[i] && q2 < *best) { *best = q2; *u = c->it_u[i]; }
+        }
+        return;
+    }
+    bh_nearest_neu(c, nd->left, x, best, u);
+    bh_nearest_neu(c, nd->right, x, best, u);
+}
+
 typedef struct bvc_job {
     const geomlib_mcgp_bvc *c;
     const geomlib_vec3 *pts;
     float *val;
+    double theta2;
 } bvc_job;
 
 static void bvc_range(size_t b, size_t e, unsigned tid, void *u) {
     const bvc_job *j = (const bvc_job *)u;
     const geomlib_mcgp_bvc *c = j->c;
     const geomlib_mcgp_scene *s = c->scene;
-    const double k = 1.0 / (4.0 * MCGP_PI), lam = c->lam;
-    size_t i, m;
+    size_t i;
     (void)tid;
     for (i = b; i < e; ++i) {
         geomlib_vec3 x = j->pts[i], p = x;
-        double single = 0.0, dbl_u = 0.0, dbl_1 = 0.0, vol = 0.0, cval, best_n = DBL_MAX, un = 0.0;
+        double xd[3], cval;
+        bh_acc a = {0.0, 0.0, 0.0};
         float dD = FLT_MAX, dN;
+        xd[0] = x.x; xd[1] = x.y; xd[2] = x.z;
         geomlib_bvh_closest_point(&s->dbvh, x, &p, &dD, NULL);
         dN = s->nmesh ? neumann_distance(s, x) : FLT_MAX;
-        for (m = 0; m < c->n; ++m) {
-            double dx = (double)x.x - c->pos[m].x, dy = (double)x.y - c->pos[m].y,
-                   dz = (double)x.z - c->pos[m].z;
-            double r2 = dx * dx + dy * dy + dz * dz, r, nd, d0, e;
-            if (r2 <= 0.0) continue;
-            if (!c->dir[m] && r2 < best_n) { best_n = r2; un = c->u[m]; }
-            r = sqrt(r2);
-            nd = c->nrm[m].x * dx + c->nrm[m].y * dy + c->nrm[m].z * dz;
-            d0 = k * nd / (r2 * r); /* ∂G0/∂n_y */
-            e = lam > 0.0 ? exp(-lam * r) : 1.0;
-            single += c->w[m] * k * e / r * c->q[m];
-            dbl_u += c->w[m] * c->u[m] * d0 * (1.0 + lam * r) * e;
-            dbl_1 += c->w[m] * d0;
-        }
-        for (m = 0; m < c->nv; ++m) {
-            double dx = (double)x.x - c->vpos[m].x, dy = (double)x.y - c->vpos[m].y,
-                   dz = (double)x.z - c->vpos[m].z;
-            double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r <= 0.0) continue;
-            vol += c->vwf[m] * k * (lam > 0.0 ? exp(-lam * r) : 1.0) / r;
+        if (c->nit) bh_eval_node(c, 0, xd, j->theta2, c->lam, &a);
+        if (dD <= dN) {
+            cval = c->problem->dirichlet(p, c->problem->user);
+        } else {
+            double best = DBL_MAX;
+            float un = 0.0f;
+            bh_nearest_neu(c, 0, xd, &best, &un);
+            cval = un;
         }
         /* Subtract the constant c with the Laplace double layer (whose
          * integral is −1), which cancels the strongest singularity. */
-        cval = dD <= dN ? c->problem->dirichlet(p, c->problem->user) : un;
-        j->val[i] = (float)(cval + single - dbl_u + cval * dbl_1 + vol);
+        j->val[i] = (float)(cval + a.single - a.dbl_u + cval * a.dbl_1);
     }
+}
+
+int geomlib_mcgp_bvc_eval_ex(const geomlib_mcgp_bvc *c, const geomlib_vec3 *pts, size_t n, float *values,
+                             unsigned num_threads, float theta) {
+    bvc_job j;
+    if (!c || (n && (!pts || !values)) || !(theta >= 0.0f)) return GEOMLIB_MCGP_ERROR_INVALID;
+    j.c = c;
+    j.pts = pts;
+    j.val = values;
+    j.theta2 = (double)theta * theta;
+    geomlib_parallel_for(n, 16, num_threads, bvc_range, &j);
+    return GEOMLIB_MCGP_SUCCESS;
 }
 
 int geomlib_mcgp_bvc_eval(const geomlib_mcgp_bvc *c, const geomlib_vec3 *pts, size_t n, float *values,
                           unsigned num_threads) {
-    bvc_job j;
-    if (!c || (n && (!pts || !values))) return GEOMLIB_MCGP_ERROR_INVALID;
-    j.c = c;
-    j.pts = pts;
-    j.val = values;
-    geomlib_parallel_for(n, 16, num_threads, bvc_range, &j);
-    return GEOMLIB_MCGP_SUCCESS;
+    return geomlib_mcgp_bvc_eval_ex(c, pts, n, values, num_threads, 0.25f);
 }
 
 size_t geomlib_mcgp_bvc_samples(const geomlib_mcgp_bvc *c, const geomlib_vec3 **pos,
@@ -1204,5 +1473,7 @@ void geomlib_mcgp_bvc_free(geomlib_mcgp_bvc *c) {
     if (!c) return;
     free(c->pos); free(c->nrm); free(c->u); free(c->q); free(c->w); free(c->dir);
     free(c->vpos); free(c->vwf);
+    free(c->it_p); free(c->it_s); free(c->it_du); free(c->it_dn); free(c->it_neu); free(c->it_u);
+    free(c->nodes);
     free(c);
 }

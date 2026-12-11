@@ -233,6 +233,22 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     std::vector<float> v1(pts.size());
     geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), v1.data(), 1);
     CHECK(v1 == val);
+    /* Barnes-Hut (theta = 0.25, the default) against the exact sum. */
+    {
+        std::vector<float> ex(pts.size()), t3(pts.size());
+        CHECK(geomlib_mcgp_bvc_eval_ex(c, pts.data(), pts.size(), ex.data(), 0, 0.0f) == GEOMLIB_MCGP_SUCCESS);
+        geomlib_mcgp_bvc_eval_ex(c, pts.data(), pts.size(), t3.data(), 0, 0.15f);
+        double d5 = 0, d3 = 0, sc = 0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+            d5 += (val[i] - ex[i]) * (val[i] - ex[i]);
+            d3 += (t3[i] - ex[i]) * (t3[i] - ex[i]);
+            sc += ex[i] * ex[i];
+        }
+        printf("  bvc tree vs exact: rel rms theta=0.25 %g, theta=0.15 %g\n", sqrt(d5 / sc), sqrt(d3 / sc));
+        CHECK(sqrt(d5 / sc) < 8e-3);
+        CHECK(sqrt(d3 / sc) <= sqrt(d5 / sc) + 1e-7);
+        CHECK(geomlib_mcgp_bvc_eval_ex(c, pts.data(), 1, ex.data(), 0, -1.0f) == GEOMLIB_MCGP_ERROR_INVALID);
+    }
     geomlib_mcgp_bvc_free(c);
 
     /* Screened and Poisson problems on the same sphere. */

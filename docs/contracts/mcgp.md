@@ -134,8 +134,32 @@ required.
   - A robust estimator, such as median-of-means over walk groups, is the
     likely fix.
 - **Cost.** Each Dirichlet sample needs two gradient probes, and each
-  Neumann sample one value probe. Evaluation is O(N + volume points) per
-  point and is deterministic.
+  Neumann sample one value probe.
+- **Evaluation (Barnes–Hut).** Boundary and volume samples go into one
+  binary tree, split at the midpoint of the longest axis with 8 items per
+  leaf.
+  - Each node stores second-order moments about its centroid: Σ s,
+    Σ s δ, Σ s δδᵀ, Σ wun, Σ wun δᵀ, Σ wn and Σ wn δᵀ, with δ = y − c.
+  - A node of radius ρ at distance D is expanded when ρ < θD, using
+    ∇_y G = dF and Hess_y G = −F I + H₂ ddᵀ, where
+    F = k(1 + λr)e^{−λr}/r³ and H₂ = k e^{−λr}(λ²r² + 3λr + 3)/r⁵.
+  - `geomlib_mcgp_bvc_eval` uses θ = 0.25. `geomlib_mcgp_bvc_eval_ex`
+    takes θ, and θ = 0 gives the exact sum.
+  - The neighbouring Neumann value c is found by a branch-and-bound
+    nearest-neighbour search on the same tree.
+- **Measured** on the unit sphere, 100k points, 32 threads:
+
+  | θ | Time, N = 8192 | Time, N = 65536 | Error vs exact sum |
+  |---|---|---|---|
+  | 0 (exact) | 1.48 s | 10.3 s | 0 |
+  | 0.5 | 0.18 s | 0.17 s | 1.7–1.8% |
+  | 0.25 | 0.30 s | 0.36 s | 0.44–0.52% |
+  | 0.15 | 0.53 s | 0.81 s | 0.17–0.23% |
+
+  The error falls about as θ², not θ³. The double-layer remainders of a
+  curved surface all have the same sign and accumulate. Each node's
+  expansion was checked against its exact sum: single layers agree to
+  about 0.1%, double layers to 3–6% at ρ/D ≈ 0.35.
 
 ## Silhouette query
 
