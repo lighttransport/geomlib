@@ -6,7 +6,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vector>
+#if defined(GEOMLIB_HAVE_TINYVDB)
+#include "tinyvdb_sparse.h"
+#include "tinyvdb_sparse_tree.h"
+#include "tinyvdb_tree.h"
+#endif
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
@@ -140,6 +146,46 @@ static void test_grid(const geomlib_mcgp_scene *s) {
     }
     printf("  grid samples=%zu refined=%zu outliers=%zu\n", g.count, fine, bad);
     CHECK(g.count > 20 && fine > 0 && bad <= g.count / 50 + 1);
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    /* tinyvdb export: per level, read the tree back and compare voxel by
+     * voxel with the grid samples (bit-identical values). solve_grid_vdb at
+     * the same seed must give the same trees. */
+    {
+        tvdb_grid_t trees[3];
+        CHECK(geomlib_mcgp_solve_grid_vdb(s, &pb, &pr, 0.5f, 2, 1.0f, 0.0f, trees) == GEOMLIB_MCGP_SUCCESS);
+        size_t matched = 0;
+        for (uint32_t l = 0; l <= 2; ++l) {
+            tvdb_sparse_grid back;
+            tvdb_sparse_grid_init(&back);
+            tvdb_error_t err;
+            memset(&err, 0, sizeof(err));
+            CHECK(tvdb_grid_to_sparse_ex(&trees[l], &back, &err) == TVDB_OK);
+            size_t want = 0;
+            for (size_t i = 0; i < g.count; ++i) want += g.level[i] == l;
+            CHECK(back.count == want);
+            for (size_t k = 0; k < back.count; ++k)
+                for (size_t i = 0; i < g.count; ++i)
+                    if (g.level[i] == l && g.ijk[3 * i] == back.coords[k].x && g.ijk[3 * i + 1] == back.coords[k].y &&
+                        g.ijk[3 * i + 2] == back.coords[k].z) {
+                        CHECK(back.values[k] == g.value[i]);
+                        ++matched;
+                        break;
+                    }
+            tvdb_sparse_grid_free(&back);
+            tvdb_grid_destroy_owned(&trees[l]);
+        }
+        CHECK(matched == g.count);
+        /* Sparse export carries voxel size and the voxel-0 centre. */
+        tvdb_sparse_grid sg;
+        tvdb_sparse_grid_init(&sg);
+        CHECK(geomlib_mcgp_grid_to_vdb_sparse(&g, 1, &sg) == GEOMLIB_MCGP_SUCCESS);
+        CHECK(fabsf(sg.voxel_size - 0.25f) < 1e-7f && fabsf(sg.ox - (g.origin.x + 0.125f)) < 1e-6f);
+        tvdb_sparse_grid_free(&sg);
+        printf("  vdb export: %zu voxels over 3 trees match\n", matched);
+    }
+#else
+    CHECK(geomlib_mcgp_grid_to_vdb_sparse(&g, 0, &g) == GEOMLIB_MCGP_ERROR_UNAVAILABLE);
+#endif
     geomlib_mcgp_grid_free(&g);
 }
 

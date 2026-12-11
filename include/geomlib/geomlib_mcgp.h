@@ -55,6 +55,7 @@ extern "C" {
 #define GEOMLIB_MCGP_SUCCESS 0
 #define GEOMLIB_MCGP_ERROR_INVALID (-1)
 #define GEOMLIB_MCGP_ERROR_MEMORY (-2)
+#define GEOMLIB_MCGP_ERROR_UNAVAILABLE (-3) /* built without the needed backend */
 
 /** Boundary geometry with its acceleration structures. Opaque. */
 typedef struct geomlib_mcgp_scene geomlib_mcgp_scene;
@@ -146,6 +147,27 @@ int geomlib_mcgp_solve_grid(const geomlib_mcgp_scene *scene,
                             float cell, uint32_t levels, float refine_band,
                             geomlib_mcgp_grid *out);
 void geomlib_mcgp_grid_free(geomlib_mcgp_grid *grid);
+
+/**
+ * tinyvdb export (needs GEOMLIB_HAVE_TINYVDB, else ERROR_UNAVAILABLE).
+ * Level l of a grid has cell size h = cell / 2^l and its samples have integer
+ * coordinates ijk at that level; the world position of voxel ijk is
+ * origin + (ijk + 0.5) h. One tree per level keeps the data lossless (levels
+ * overlap: a refined cell's parent is also stored at the coarser level).
+ *
+ * grid_to_vdb_sparse appends level l to a tvdb_sparse_grid (initialized by
+ * the caller), setting voxel_size = h and ox/oy/oz to the voxel-0 centre.
+ * grid_to_vdb builds a float 5/4/3 tvdb_grid_t (free it with
+ * tvdb_grid_destroy_owned) whose transform maps index i to i·h; add
+ * origin + h/2 for world positions. solve_grid_vdb runs solve_grid and fills
+ * grids_out[0..levels] (levels + 1 trees, which the caller frees).
+ */
+int geomlib_mcgp_grid_to_vdb_sparse(const geomlib_mcgp_grid *grid, uint32_t level, void *tvdb_sparse_grid_out);
+int geomlib_mcgp_grid_to_vdb(const geomlib_mcgp_grid *grid, uint32_t level, float background,
+                             void *tvdb_grid_out);
+int geomlib_mcgp_solve_grid_vdb(const geomlib_mcgp_scene *scene, const geomlib_mcgp_problem *problem,
+                                const geomlib_mcgp_params *params, float cell, uint32_t levels,
+                                float refine_band, float background, void *tvdb_grids_out);
 
 /**
  * Boundary value caching (after Miller, Sawhney, Crane, Gkioulekas,

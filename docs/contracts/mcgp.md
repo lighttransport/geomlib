@@ -161,6 +161,31 @@ required.
   expansion was checked against its exact sum: single layers agree to
   about 0.1%, double layers to 3–6% at ρ/D ≈ 0.35.
 
+## tinyvdb export
+
+This needs `GEOMLIB_HAVE_TINYVDB`. Without it, the functions return
+`GEOMLIB_MCGP_ERROR_UNAVAILABLE`.
+
+- **One tree per refinement level.** Level l has cell size h = cell/2^l.
+  Levels overlap, because a refined cell's parent stays at the coarser
+  level, so separate trees keep the data lossless. Resampling into the
+  finest tree would not.
+- **Coordinates.** A voxel's index ijk is the sample's integer coordinate at
+  its level. Its world position is origin + (ijk + 0.5)h.
+- **`geomlib_mcgp_grid_to_vdb_sparse`** appends one level to a
+  `tvdb_sparse_grid`. It sets the voxel size to h and the origin to the
+  voxel-0 centre.
+- **`geomlib_mcgp_grid_to_vdb`** builds a float 5/4/3 `tvdb_grid_t`. Free it
+  with `tvdb_grid_destroy_owned`. The template is the level set of one
+  small triangle, the same approach as the TSDF exporter. Its transform
+  maps index i to i·h, so add origin + h/2 to get world positions.
+- **`geomlib_mcgp_solve_grid_vdb`** runs `solve_grid` and fills
+  `levels + 1` trees.
+  - `solve_grid` already produces a sparse sample list, so no dense array
+    is materialized at any point.
+  - Values read back with `tvdb_grid_to_sparse_ex` are bit-identical to
+    the grid samples (tested).
+
 ## Silhouette query
 
 The edge BVH stores, per node, a normal cone over the faces adjacent to its

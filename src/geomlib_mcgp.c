@@ -15,6 +15,12 @@
 #include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_random.h"
 
+#if defined(GEOMLIB_HAVE_TINYVDB)
+#include "tinyvdb_sparse.h"
+#include "tinyvdb_sparse_tools.h"
+#include "tinyvdb_sparse_tree.h"
+#endif
+
 #define MCGP_PI 3.14159265358979323846
 #define MCGP_EDGE_LEAF 4
 
@@ -1476,4 +1482,112 @@ void geomlib_mcgp_bvc_free(geomlib_mcgp_bvc *c) {
     free(c->it_p); free(c->it_s); free(c->it_du); free(c->it_dn); free(c->it_neu); free(c->it_u);
     free(c->nodes);
     free(c);
+}
+
+/* ---------------------------------------------------------------------------
+ * tinyvdb export
+ * ------------------------------------------------------------------------- */
+
+int geomlib_mcgp_grid_to_vdb_sparse(const geomlib_mcgp_grid *grid, uint32_t level, void *out) {
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    tvdb_sparse_grid *sg = (tvdb_sparse_grid *)out;
+    size_t i, n = 0;
+    float h;
+    if (!grid || !sg || level > 30) return GEOMLIB_MCGP_ERROR_INVALID;
+    for (i = 0; i < grid->count; ++i) n += grid->level[i] == level;
+    if (!tvdb_sparse_grid_reserve(sg, sg->count + n)) return GEOMLIB_MCGP_ERROR_MEMORY;
+    for (i = 0; i < grid->count; ++i) {
+        if (grid->level[i] != level) continue;
+        sg->coords[sg->count].x = grid->ijk[3 * i];
+        sg->coords[sg->count].y = grid->ijk[3 * i + 1];
+        sg->coords[sg->count].z = grid->ijk[3 * i + 2];
+        sg->values[sg->count] = grid->value[i];
+        sg->count++;
+    }
+    h = grid->cell / (float)(1u << level);
+    sg->voxel_size = h;
+    sg->ox = grid->origin.x + 0.5f * h;
+    sg->oy = grid->origin.y + 0.5f * h;
+    sg->oz = grid->origin.z + 0.5f * h;
+    return GEOMLIB_MCGP_SUCCESS;
+#else
+    (void)grid; (void)level; (void)out;
+    return GEOMLIB_MCGP_ERROR_UNAVAILABLE;
+#endif
+}
+
+int geomlib_mcgp_grid_to_vdb(const geomlib_mcgp_grid *grid, uint32_t level, float background, void *out) {
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    tvdb_sparse_grid sg;
+    tvdb_triangle_mesh tri;
+    tvdb_vec3f tv[3];
+    tvdb_triangle tf = {0, 1, 2};
+    tvdb_mesh_level_set_options_t opt;
+    tvdb_grid_t tmpl;
+    tvdb_error_t err;
+    float h;
+    int r;
+    bool ok;
+    if (!grid || !out || level > 30) return GEOMLIB_MCGP_ERROR_INVALID;
+    h = grid->cell / (float)(1u << level);
+    if (!(h > 0.0f)) return GEOMLIB_MCGP_ERROR_INVALID;
+    tvdb_sparse_grid_init(&sg);
+    r = geomlib_mcgp_grid_to_vdb_sparse(grid, level, &sg);
+    if (r != GEOMLIB_MCGP_SUCCESS) { tvdb_sparse_grid_free(&sg); return r; }
+    /* A float 5/4/3 tree with transform "index i at i h": the level set of
+     * one small triangle serves as the template. */
+    tv[0].x = 0; tv[0].y = 0; tv[0].z = 0;
+    tv[1].x = h; tv[1].y = 0; tv[1].z = 0;
+    tv[2].x = 0; tv[2].y = h; tv[2].z = 0;
+    tvdb_triangle_mesh_init(&tri);
+    tri.vertices = tv;
+    tri.vertex_count = 3;
+    tri.faces = &tf;
+    tri.face_count = 1;
+    memset(&opt, 0, sizeof(opt));
+    opt.voxel_size = h;
+    opt.exterior_width = h;
+    opt.interior_width = h;
+    memset(&tmpl, 0, sizeof(tmpl));
+    memset(&err, 0, sizeof(err));
+    memset(out, 0, sizeof(tvdb_grid_t));
+    if (tvdb_mesh_to_level_set(&tri, &opt, NULL, &tmpl, NULL, &err) != TVDB_OK) {
+        tvdb_sparse_grid_free(&sg);
+        return GEOMLIB_MCGP_ERROR_MEMORY;
+    }
+    ok = tvdb_grid_from_sparse_using_template(&tmpl, &sg, "mcgp", background, (tvdb_grid_t *)out);
+    tvdb_grid_destroy_owned(&tmpl);
+    tvdb_sparse_grid_free(&sg);
+    return ok ? GEOMLIB_MCGP_SUCCESS : GEOMLIB_MCGP_ERROR_MEMORY;
+#else
+    (void)grid; (void)level; (void)background; (void)out;
+    return GEOMLIB_MCGP_ERROR_UNAVAILABLE;
+#endif
+}
+
+int geomlib_mcgp_solve_grid_vdb(const geomlib_mcgp_scene *scene, const geomlib_mcgp_problem *problem,
+                                const geomlib_mcgp_params *params, float cell, uint32_t levels,
+                                float refine_band, float background, void *grids_out) {
+#if defined(GEOMLIB_HAVE_TINYVDB)
+    geomlib_mcgp_grid g;
+    tvdb_grid_t *outs = (tvdb_grid_t *)grids_out;
+    uint32_t l;
+    int r;
+    if (!grids_out) return GEOMLIB_MCGP_ERROR_INVALID;
+    r = geomlib_mcgp_solve_grid(scene, problem, params, cell, levels, refine_band, &g);
+    if (r != GEOMLIB_MCGP_SUCCESS) return r;
+    for (l = 0; l <= levels; ++l) {
+        r = geomlib_mcgp_grid_to_vdb(&g, l, background, &outs[l]);
+        if (r != GEOMLIB_MCGP_SUCCESS) {
+            while (l--) tvdb_grid_destroy_owned(&outs[l]);
+            break;
+        }
+    }
+    geomlib_mcgp_grid_free(&g);
+    return r;
+#else
+    (void)scene; (void)problem; (void)params; (void)cell; (void)levels; (void)refine_band; (void)background;
+    (void)grids_out;
+    return GEOMLIB_MCGP_ERROR_UNAVAILABLE;
+#endif
 }

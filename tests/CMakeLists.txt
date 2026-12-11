@@ -888,7 +888,7 @@ add_test(NAME test_delaunay3d COMMAND test_delaunay3d)
 
 # Exercise the tinyvdb export paths when the backend is built in.
 if(GEOMLIB_WITH_TINYVDB)
-    foreach(_t test_tsdf test_swept_volume)
+    foreach(_t test_tsdf test_swept_volume test_mcgp)
         target_compile_definitions(${_t} PRIVATE GEOMLIB_HAVE_TINYVDB=1)
         target_link_libraries(${_t} PRIVATE tinyvdb_mesh_ops)
     endforeach()
