@@ -34,6 +34,18 @@ struct geomlib_winding_tree {
     size_t node_count;
 };
 
+typedef struct wn_key {
+    float key;
+    uint32_t index;
+} wn_key;
+
+static int wn_key_cmp(const void *pa, const void *pb)
+{
+    const wn_key *x = (const wn_key *)pa, *y = (const wn_key *)pb;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index); /* stable order */
+}
+
 geomlib_winding_tree *geomlib_winding_tree_build(const geomlib_trimesh *mesh,
                                                  size_t leaf_size)
 {
@@ -87,21 +99,20 @@ geomlib_winding_tree *geomlib_winding_tree_build(const geomlib_trimesh *mesh,
             size = geomlib_vec3_create(hi.x-lo.x, hi.y-lo.y, hi.z-lo.z);
             axis = size.x > size.y ? (size.x > size.z ? 0 : 2)
                                    : (size.y > size.z ? 1 : 2);
-            /* Insertion sort by the chosen axis. */
-            for (j = n->begin+1; j < n->end; ++j) {
-                uint32_t cur = t->indices[j];
-                geomlib_vec3 pc = mesh->vertices[mesh->indices[cur*3]];
-                float key = axis == 0 ? pc.x : (axis == 1 ? pc.y : pc.z);
-                size_t p = j;
-                while (p > n->begin) {
-                    uint32_t prev = t->indices[p-1];
-                    geomlib_vec3 pp = mesh->vertices[mesh->indices[prev*3]];
-                    float pk = axis == 0 ? pp.x : (axis == 1 ? pp.y : pp.z);
-                    if (pk <= key) break;
-                    t->indices[p] = prev;
-                    --p;
+            /* Sort by the chosen axis (O(n log n); keyed copy for qsort). */
+            {
+                wn_key *keys = (wn_key *)malloc(len * sizeof(wn_key));
+                if (keys) {
+                    for (j = 0; j < len; ++j) {
+                        uint32_t cur = t->indices[n->begin + j];
+                        geomlib_vec3 pc = mesh->vertices[mesh->indices[cur*3]];
+                        keys[j].key = axis == 0 ? pc.x : (axis == 1 ? pc.y : pc.z);
+                        keys[j].index = cur;
+                    }
+                    qsort(keys, len, sizeof(wn_key), wn_key_cmp);
+                    for (j = 0; j < len; ++j) t->indices[n->begin + j] = keys[j].index;
+                    free(keys);
                 }
-                t->indices[p] = cur;
             }
             t->nodes[cl].begin = n->begin;
             t->nodes[cl].end = (uint32_t)mid;
