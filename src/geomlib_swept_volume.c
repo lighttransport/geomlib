@@ -269,6 +269,10 @@ int geomlib_swept_volume_sdf(const geomlib_trimesh *mesh, const geomlib_mat4 *po
     sp.padding = p.padding + 3.0f;
     sp.compute_sign = true;
     sp.use_bvh = true;
+    /* Exact distances in a narrow band, eikonal fast sweeping elsewhere: the
+     * isosurface only depends on the band, and this avoids an exact query
+     * per voxel of the padded local grid. */
+    sp.algorithm = GEOMLIB_SDF_ALGORITHM_FAST_SWEEPING;
     geomlib_sdf local = geomlib_mesh_to_sdf(mesh, &sp);
     if (!local.values && !local.band) { free(ep); return GEOMLIB_SWEPT_ERROR_MEMORY; }
 
