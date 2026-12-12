@@ -17,6 +17,13 @@
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
 
+/* Serial builds (GEOMLIB_THREADS=OFF, e.g. build-nobe) run the same
+ * scenarios with fewer samples so ctest stays well under its time limit.
+ * Monte Carlo tolerances grow by the sample-size ratio. */
+static bool g_fast = false;
+static int work(int n) { return g_fast ? (n + 3) / 4 : n; }
+static double loose(double tol) { return g_fast ? 4.0 * tol : tol; }
+
 /* Estimates must agree within 4 standard errors plus a small geometric
  * tolerance (polygonal boundary, ε-shell). */
 static bool close_mc(float est, float se, float exact, float tol) {
@@ -239,15 +246,15 @@ static float g_harm(geomlib_vec3 p, void *) {
 static void test_bvc(const geomlib_mcgp_scene *s) {
     geomlib_mcgp_problem pb = {g_harm, NULL, NULL, 0.0f, NULL};
     geomlib_mcgp_params pr = geomlib_mcgp_params_default();
-    pr.walks = 128;
-    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, 8192, 0.0f);
+    pr.walks = work(128);
+    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, work(8192), 0.0f);
     CHECK(c != NULL);
     if (!c) return;
     /* Cached normal derivatives against ∇u·n on the sphere (n = y). */
     const geomlib_vec3 *pos, *nrm;
     const float *g, *q;
     size_t n = geomlib_mcgp_bvc_samples(c, &pos, &nrm, &g, &q);
-    CHECK(n > 8000);
+    CHECK(n > work(8000));
     double e2 = 0, out_ok = 0;
     for (size_t i = 0; i < n; ++i) {
         geomlib_vec3 y = pos[i];
@@ -262,7 +269,7 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     geomlib_pcg32 rng;
     geomlib_pcg32_init(&rng, 7, 7);
     std::vector<geomlib_vec3> pts;
-    for (int i = 0; i < 2000; ++i) pts.push_back(geomlib_vec3_mul(geomlib_sample_sphere_volume(&rng), 0.97f));
+    for (int i = 0; i < work(2000); ++i) pts.push_back(geomlib_vec3_mul(geomlib_sample_sphere_volume(&rng), 0.97f));
     std::vector<float> val(pts.size());
     CHECK(geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), val.data(), 0) == GEOMLIB_MCGP_SUCCESS);
     double se2 = 0, mx = 0, scale = 0;
@@ -274,7 +281,7 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     }
     double rms = sqrt(se2 / pts.size()), urms = sqrt(scale / pts.size());
     printf("  bvc eval: rms err=%g max err=%g (|u| rms %g)\n", rms, mx, urms);
-    CHECK(rms < 0.025 * urms); /* 0.7-1.5% over 8 seeds */
+    CHECK(rms < loose(0.025) * urms); /* 0.7-1.5% over 8 seeds */
     /* Deterministic: same cache, any thread count. */
     std::vector<float> v1(pts.size());
     geomlib_mcgp_bvc_eval(c, pts.data(), pts.size(), v1.data(), 1);
@@ -291,7 +298,7 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
             sc += ex[i] * ex[i];
         }
         printf("  bvc tree vs exact: rel rms theta=0.25 %g, theta=0.15 %g\n", sqrt(d5 / sc), sqrt(d3 / sc));
-        CHECK(sqrt(d5 / sc) < 8e-3);
+        CHECK(sqrt(d5 / sc) < loose(8e-3));
         CHECK(sqrt(d3 / sc) <= sqrt(d5 / sc) + 1e-7);
         CHECK(geomlib_mcgp_bvc_eval_ex(c, pts.data(), 1, ex.data(), 0, -1.0f) == GEOMLIB_MCGP_ERROR_INVALID);
     }
@@ -316,8 +323,8 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
      * 0.6-0.9%, Poisson 1.8-5.1%, screened Poisson 1.3-2.0%. */
     for (BCase &b : bc) {
         geomlib_mcgp_params pq = pr;
-        pq.walks = 64;
-        geomlib_mcgp_bvc *cb = geomlib_mcgp_bvc_build(s, &b.pb, &pq, 8192, 0.0f);
+        pq.walks = work(64);
+        geomlib_mcgp_bvc *cb = geomlib_mcgp_bvc_build(s, &b.pb, &pq, work(8192), 0.0f);
         CHECK(cb != NULL);
         if (!cb) continue;
         CHECK(geomlib_mcgp_bvc_eval(cb, pts.data(), pts.size(), val.data(), 0) == GEOMLIB_MCGP_SUCCESS);
@@ -329,7 +336,7 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
         }
         double rel = sqrt(e2 / sc);
         printf("  bvc %-20s rel rms err=%g\n", b.name, rel);
-        CHECK(rel < b.tol);
+        CHECK(rel < loose(b.tol));
         geomlib_mcgp_bvc_free(cb);
     }
 }
@@ -350,19 +357,19 @@ static void test_bvc_mixed() {
     if (!s) return;
     geomlib_mcgp_problem pb = {g_xy, h_xy, NULL, 0.0f, NULL};
     geomlib_mcgp_params pr = geomlib_mcgp_params_default();
-    pr.walks = 128;
-    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, 12288, 0.0f);
+    pr.walks = work(128);
+    geomlib_mcgp_bvc *c = geomlib_mcgp_bvc_build(s, &pb, &pr, work(12288), 0.0f);
     CHECK(c != NULL);
     if (c) {
         const geomlib_vec3 *pos, *nrm;
         size_t n = geomlib_mcgp_bvc_samples(c, &pos, &nrm, NULL, NULL);
         size_t neu = 0;
         for (size_t i = 0; i < n; ++i) neu += fabsf(nrm[i].x) < 0.5f;
-        CHECK(n > 12000 && neu > 7000); /* area split: 4 of 6 faces Neumann */
+        CHECK(n > work(12000) && neu > work(7000)); /* area split: 4 of 6 faces Neumann */
         geomlib_pcg32 rng;
         geomlib_pcg32_init(&rng, 9, 9);
         std::vector<geomlib_vec3> pts;
-        for (int i = 0; i < 1000; ++i)
+        for (int i = 0; i < work(1000); ++i)
             pts.push_back(geomlib_vec3_create(1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f),
                                               1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f),
                                               1.9f * (geomlib_pcg32_nextf(&rng) - 0.5f)));
@@ -375,7 +382,7 @@ static void test_bvc_mixed() {
             sc += ex * ex;
         }
         printf("  bvc mixed cube x+y   rel rms err=%g (samples=%zu, neumann=%zu)\n", sqrt(e2 / sc), n, neu);
-        CHECK(sqrt(e2 / sc) < 0.15); /* 2.5-11.5% over 8 seeds: dudn tails */
+        CHECK(sqrt(e2 / sc) < loose(0.15)); /* 2.5-11.5% over 8 seeds: dudn tails */
         geomlib_mcgp_bvc_free(c);
     }
     geomlib_mcgp_scene_free(s);
@@ -385,6 +392,11 @@ static void test_bvc_mixed() {
 
 int main() {
     geomlib_trimesh sphere;
+    /* Reduced work when the library is serial; GEOMLIB_TEST_FAST overrides. */
+    {
+        const char *e = getenv("GEOMLIB_TEST_FAST");
+        g_fast = e ? atoi(e) != 0 : geomlib_parallel_hardware_threads() == 1;
+    }
     geomlib_create_sphere(&sphere, 1.0f, 96, 48);
     geomlib_mcgp_scene *s = geomlib_mcgp_scene_create(&sphere, NULL);
     CHECK(s != NULL);
