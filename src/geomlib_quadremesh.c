@@ -1497,10 +1497,18 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
     qm_match_greedy(&mt, cands, cand_count);
     if (p->match_mode == GEOMLIB_QUAD_MATCH_MAX_CARDINALITY &&
         T <= (p->max_matching_triangles ? p->max_matching_triangles : 20000)) {
-        rc = qm_refine_matching(&mt, &graph, T, 3);
-        if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+        /* Alternate augmentation and 2-opt: a 2-opt swap can expose an
+         * augmenting path that the previous BFS did not see, so repeat a
+         * bounded number of rounds. */
+        int outer;
+        for (outer = 0; outer < 2; ++outer) {
+            rc = qm_refine_matching(&mt, &graph, T, 3);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+            qm_match_two_opt(&mt, cands, cand_count, &graph, &cmap, T, 2);
+        }
+    } else {
+        qm_match_two_opt(&mt, cands, cand_count, &graph, &cmap, T, 2);
     }
-    qm_match_two_opt(&mt, cands, cand_count, &graph, &cmap, T, 2);
 
     /* Rebuild candidate indices (2-opt may have changed pairings) and demote
      * any pair that no longer passes the geometric checks, so every triangle
