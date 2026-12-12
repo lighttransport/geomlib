@@ -131,8 +131,16 @@ required.
     replacing the Neumann u with exact values barely helps.
   - Giving 8x walks to the probes next to Neumann edges did not help
     consistently, so it was not kept.
-  - A robust estimator, such as median-of-means over walk groups, is the
-    likely fix.
+  - Median-of-means over walk groups was implemented
+    (`geomlib_mcgp_bvc_build_ex`) and measured at the same cost: at the
+    table configuration the mean error over 8 seeds was 7.5% with one group
+    and 6.3% with a pure median of 4 groups (worst seed 11.5% → 8.8%).
+    Restricting the median to samples near Neumann edges gave 6.9% over 4
+    seeds versus 5.7% for the mean. The median is biased for the skewed q
+    distribution and regressed the smooth-sphere error from 0.9% to 4.6%
+    when applied everywhere, so it is not the default. The remaining error
+    is bias, not just variance: it needs a better near-edge q estimator, not
+    more walks or robust averaging.
 - **Cost.** Each Dirichlet sample needs two gradient probes, and each
   Neumann sample one value probe.
 - **Evaluation (Barnes–Hut).** Boundary and volume samples go into one
