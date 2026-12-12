@@ -57,6 +57,14 @@ resulting meshes numerically.
    triangles. Original vertex positions are unchanged before optional surface
    projection. This raises the face count; it does not remove the mixed output
    from the pipeline.
+8. **Local subdivision (optional).** Splits only residual triangles into quads
+   (3 per triangle) using edge midpoints and triangle centres. Quads adjacent to
+   triangles are split into 4 sub-quads using edge midpoints and quad centres to
+   avoid T-junctions with triangle edges. Quads not adjacent to triangles pass
+   through unchanged. Produces fewer faces than linear subdivision when the input
+   has many quads (e.g., 288 vs 480 for a sphere with 96 quads and 32 triangles).
+   The output may have T-junctions where split quads meet unsplit quads, making
+   it non-manifold.
 
 ## Invariants
 
@@ -85,6 +93,8 @@ int geomlib_quadmesh_to_trimesh(const geomlib_quadmesh *m,
                                 geomlib_trimesh *out);
 int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
                                       geomlib_quadmesh *out);
+int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
+                                     geomlib_quadmesh *out);
 ```
 
 Defaults: maximum-cardinality matching, mixed output, feature and boundary
@@ -102,6 +112,8 @@ no external dependencies.
 - welded cube: 6 quads, `chi = 2`, closed;
 - UV sphere: valid manifold output, closed, `chi = 2`, low sampled Hausdorff
   distance, all-quad mode and direct linear subdivision produce only quads;
+  local subdivision produces only quads with fewer faces than linear when the
+  input has mixed quads and triangles;
 - parametric torus: closed, `chi = 0`;
 - odd triangle count (3-triangle fan): mixed element conservation and all-quad
   mode output;
@@ -118,12 +130,10 @@ no external dependencies.
 - A full minimum-cost perfect matching (Blossom-Quad) is future work.
 - Field-aligned resampling (Instant Meshes / QuadriFlow-style) is a separate
   experimental phase and is not part of this contract.
-- The all-quad split (`geomlib_quadmesh_linear_subdivide`) increases resolution
-  globally rather than resolving local residual triangles. A local subdivision
-  function (`geomlib_quadmesh_local_subdivide`) is declared but not yet
-  implemented. It would split only triangles into quads with T-junction
-  propagation to adjacent quads, producing fewer faces than the global split
-  when the input has many quads.
+- The local subdivision (`geomlib_quadmesh_local_subdivide`) creates T-junctions
+  where split quads meet unsplit quads, so the output is not edge-manifold. This
+  is acceptable for visualization and further processing but does not satisfy
+  `geomlib_quadmesh_validate`.
 
 ## Baseline Comparisons
 
