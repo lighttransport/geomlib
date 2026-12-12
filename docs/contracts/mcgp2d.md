@@ -102,14 +102,14 @@ functions. The API is declared in `geomlib_mcgp2d.h`:
 The implementation includes:
 - Stratified boundary sampling with arc-length CDF on segments
 - Adaptive offset for q estimation near Neumann edges (mirrors Phase 1 3D approach)
-- Gradient estimation for Dirichlet q values
+- Gradient estimation for Dirichlet q values with Richardson extrapolation
+  (q ≈ 2*q(δ) - q(2δ) to remove O(δ) bias, with NaN guards)
 - Barnes-Hut tree with second-order moments and error bounds
 - Evaluation with 2D representation formula using K₀(λr)/(2π) and K₁(λr) Bessel kernels
 - Source quadrature via 2D jittered grid
 
-The current implementation provides the API structure and produces finite values,
-but the accuracy of the representation formula needs further tuning. The gradient
-estimation uses a simplified approach without Richardson extrapolation. Future
-work will improve the quadrature weights and the double-layer potential
-computation to achieve accuracy comparable to the 3D BVC.
+The current implementation provides the API structure and produces finite values.
+Richardson extrapolation improves gradient estimation accuracy. Further work on
+the representation formula quadrature weights and double-layer potential
+computation is needed to achieve accuracy comparable to the 3D BVC.
 
