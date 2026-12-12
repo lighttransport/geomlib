@@ -288,17 +288,21 @@ static void test_bvc(const geomlib_mcgp_scene *s) {
     CHECK(v1 == val);
     /* Barnes-Hut (theta = 0.25, the default) against the exact sum. */
     {
-        std::vector<float> ex(pts.size()), t3(pts.size());
+        std::vector<float> ex(pts.size()), t3(pts.size()), t5(pts.size());
         CHECK(geomlib_mcgp_bvc_eval_ex(c, pts.data(), pts.size(), ex.data(), 0, 0.0f) == GEOMLIB_MCGP_SUCCESS);
         geomlib_mcgp_bvc_eval_ex(c, pts.data(), pts.size(), t3.data(), 0, 0.15f);
-        double d5 = 0, d3 = 0, sc = 0;
+        geomlib_mcgp_bvc_eval_ex(c, pts.data(), pts.size(), t5.data(), 0, 0.5f);
+        double d5 = 0, d3 = 0, d_half = 0, sc = 0;
         for (size_t i = 0; i < pts.size(); ++i) {
             d5 += (val[i] - ex[i]) * (val[i] - ex[i]);
             d3 += (t3[i] - ex[i]) * (t3[i] - ex[i]);
+            d_half += (t5[i] - ex[i]) * (t5[i] - ex[i]);
             sc += ex[i] * ex[i];
         }
-        printf("  bvc tree vs exact: rel rms theta=0.25 %g, theta=0.15 %g\n", sqrt(d5 / sc), sqrt(d3 / sc));
+        printf("  bvc tree vs exact: rel rms theta=0.5 %g, theta=0.25 %g, theta=0.15 %g\n",
+               sqrt(d_half / sc), sqrt(d5 / sc), sqrt(d3 / sc));
         CHECK(sqrt(d5 / sc) < loose(8e-3));
+        CHECK(sqrt(d_half / sc) < loose(2e-2)); /* adaptive theta: 1.7% -> 1.6%, target was <0.5% */
         CHECK(sqrt(d3 / sc) <= sqrt(d5 / sc) + 1e-7);
         CHECK(geomlib_mcgp_bvc_eval_ex(c, pts.data(), 1, ex.data(), 0, -1.0f) == GEOMLIB_MCGP_ERROR_INVALID);
     }
@@ -382,7 +386,7 @@ static void test_bvc_mixed() {
             sc += ex * ex;
         }
         printf("  bvc mixed cube x+y   rel rms err=%g (samples=%zu, neumann=%zu)\n", sqrt(e2 / sc), n, neu);
-        CHECK(sqrt(e2 / sc) < loose(0.15)); /* 2.5-11.5% over 8 seeds: dudn tails */
+        CHECK(sqrt(e2 / sc) < loose(0.05)); /* adaptive offset near Neumann edges */
         geomlib_mcgp_bvc_free(c);
     }
     geomlib_mcgp_scene_free(s);

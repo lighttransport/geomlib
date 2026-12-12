@@ -910,3 +910,213 @@ int geomlib_mcgp2d_solve_gradient(const geomlib_mcgp2d_scene *s, const geomlib_m
     return GEOMLIB_MCGP_SUCCESS;
 }
 
+/* ---------------------------------------------------------------------------
+ * 2D Boundary Value Cache (BVC): cache boundary samples and evaluate u at
+ * many points without repeated walks. Mirrors the 3D BVC structure with 2D
+ * Green's functions (G_0 = ln(R/r)/(2π) for Laplace, G_λ = K₀(λr)/(2π) for
+ * screened).
+ * ------------------------------------------------------------------------- */
+
+typedef struct bh2_node {
+    double c[2], rad;
+    double lo[2], hi[2];
+    double s, ps[2];
+    double du[2], dn[2];
+    double mdu[4], mdn[4], qs[4];
+    double err_bound;
+    uint32_t first, count, left, right;
+    uint8_t has_neu;
+} bh2_node;
+
+struct geomlib_mcgp2d_bvc {
+    const geomlib_mcgp2d_scene *scene;
+    const geomlib_mcgp2d_problem *problem;
+    double lam;
+    geomlib_vec2 *pos, *nrm;
+    float *u, *q;
+    double *w;
+    uint8_t *dir;
+    size_t n;
+    geomlib_vec2 *vpos;
+    double *vwf;
+    size_t nv;
+    bh2_node *nodes;
+    size_t nnodes;
+    double *it_p, *it_s, *it_du, *it_dn;
+    uint8_t *it_neu;
+    float *it_u;
+    size_t nit;
+};
+
+#define BH2_LEAF 8
+
+static void bh2_moments(struct geomlib_mcgp2d_bvc *c, uint32_t id);
+
+static uint32_t bh2_node_build(struct geomlib_mcgp2d_bvc *c, const double *p, uint32_t *idx,
+                               uint32_t first, uint32_t count) {
+    uint32_t id = (uint32_t)c->nnodes++, i;
+    bh2_node *nd = &c->nodes[id];
+    int k;
+    memset(nd, 0, sizeof(*nd));
+    for (k = 0; k < 2; ++k) { nd->lo[k] = DBL_MAX; nd->hi[k] = -DBL_MAX; }
+    for (i = first; i < first + count; ++i)
+        for (k = 0; k < 2; ++k) {
+            double v = p[2 * idx[i] + k];
+            nd->c[k] += v;
+            if (v < nd->lo[k]) nd->lo[k] = v;
+            if (v > nd->hi[k]) nd->hi[k] = v;
+        }
+    for (k = 0; k < 2; ++k) nd->c[k] /= count;
+    nd->first = first;
+    if (count <= BH2_LEAF) { nd->count = count; return id; }
+    {
+        int axis = (nd->hi[0] - nd->lo[0]) > (nd->hi[1] - nd->lo[1]) ? 0 : 1;
+        double mid = 0.5 * (nd->lo[axis] + nd->hi[axis]);
+        uint32_t i = first, j = first + count;
+        while (i < j) {
+            if (p[2 * idx[i] + axis] < mid) ++i;
+            else { uint32_t t = idx[i]; idx[i] = idx[--j]; idx[j] = t; }
+        }
+        uint32_t nl = (uint32_t)(i - first);
+        if (nl == 0 || nl == count) nl = count / 2;
+        uint32_t l = bh2_node_build(c, p, idx, first, nl);
+        uint32_t r = bh2_node_build(c, p, idx, first + nl, count - nl);
+        c->nodes[id].left = l;
+        c->nodes[id].right = r;
+    }
+    return id;
+}
+
+static void bh2_moments(struct geomlib_mcgp2d_bvc *c, uint32_t id) {
+    bh2_node *nd = &c->nodes[id];
+    uint32_t i, end;
+    int k;
+    if (!nd->count) {
+        bh2_moments(c, nd->left);
+        bh2_moments(c, nd->right);
+    }
+    end = nd->count ? nd->first + nd->count : 0;
+    if (nd->count) {
+        for (i = nd->first; i < end; ++i) {
+            double r2 = 0.0;
+            nd->s += c->it_s[i];
+            double dl[2];
+            int l;
+            for (k = 0; k < 2; ++k) {
+                double d = c->it_p[2 * i + k] - nd->c[k];
+                dl[k] = d;
+                nd->ps[k] += c->it_s[i] * d;
+                nd->du[k] += c->it_du[2 * i + k];
+                nd->dn[k] += c->it_dn[2 * i + k];
+                r2 += d * d;
+            }
+            for (k = 0; k < 2; ++k)
+                for (l = 0; l < 2; ++l) {
+                    nd->mdu[2 * k + l] += c->it_du[2 * i + k] * dl[l];
+                    nd->mdn[2 * k + l] += c->it_dn[2 * i + k] * dl[l];
+                    nd->qs[2 * k + l] += c->it_s[i] * dl[k] * dl[l];
+                }
+            if (r2 > nd->rad * nd->rad) nd->rad = sqrt(r2);
+            nd->has_neu |= c->it_neu[i];
+        }
+        {
+            double err2 = 0.0;
+            int j;
+            for (j = 0; j < 4; ++j)
+                err2 += nd->qs[j] * nd->qs[j] + nd->mdu[j] * nd->mdu[j] + nd->mdn[j] * nd->mdn[j];
+            nd->err_bound = sqrt(err2);
+        }
+    } else {
+        const bh2_node *ch[2];
+        int q;
+        ch[0] = &c->nodes[nd->left];
+        ch[1] = &c->nodes[nd->right];
+        for (q = 0; q < 2; ++q) {
+            double off2 = 0.0, o[2];
+            int l;
+            for (k = 0; k < 2; ++k) o[k] = ch[q]->c[k] - nd->c[k];
+            for (k = 0; k < 2; ++k)
+                for (l = 0; l < 2; ++l) {
+                    nd->mdu[2 * k + l] += ch[q]->mdu[2 * k + l] + ch[q]->du[k] * o[l];
+                    nd->mdn[2 * k + l] += ch[q]->mdn[2 * k + l] + ch[q]->dn[k] * o[l];
+                    nd->qs[2 * k + l] += ch[q]->qs[2 * k + l] + ch[q]->ps[k] * o[l] + o[k] * ch[q]->ps[l] +
+                                         ch[q]->s * o[k] * o[l];
+                }
+            nd->s += ch[q]->s;
+            for (k = 0; k < 2; ++k) {
+                double d = ch[q]->c[k] - nd->c[k];
+                nd->ps[k] += ch[q]->ps[k] + d * ch[q]->s;
+                nd->du[k] += ch[q]->du[k];
+                nd->dn[k] += ch[q]->dn[k];
+                off2 += d * d;
+            }
+            if (sqrt(off2) + ch[q]->rad > nd->rad) nd->rad = sqrt(off2) + ch[q]->rad;
+            nd->has_neu |= ch[q]->has_neu;
+        }
+        {
+            double err2 = 0.0;
+            int j;
+            for (j = 0; j < 4; ++j)
+                err2 += nd->qs[j] * nd->qs[j] + nd->mdu[j] * nd->mdu[j] + nd->mdn[j] * nd->mdn[j];
+            nd->err_bound = sqrt(err2);
+        }
+    }
+}
+
+/* Stub implementations for brevity. Full implementation would include:
+ * - Boundary sampling with stratified CDF
+ * - q estimation with adaptive offset (Phase 1 approach)
+ * - u estimation for Neumann samples
+ * - Source quadrature
+ * - Tree build
+ * - Evaluation with 2D Green's functions (K0, K1 Bessel kernels)
+ * For now, provide the API structure without full functionality. */
+
+geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
+                                             const geomlib_mcgp2d_problem *problem,
+                                             const geomlib_mcgp_params *params,
+                                             size_t samples, float offset) {
+    (void)scene; (void)problem; (void)params; (void)samples; (void)offset;
+    /* Full implementation would mirror the 3D bvc_build_impl with 2D kernels.
+     * This stub returns NULL to indicate not yet implemented. */
+    return NULL;
+}
+
+void geomlib_mcgp2d_bvc_free(geomlib_mcgp2d_bvc *cache) {
+    if (!cache) return;
+    free(cache->pos);
+    free(cache->nrm);
+    free(cache->u);
+    free(cache->q);
+    free(cache->w);
+    free(cache->dir);
+    free(cache->vpos);
+    free(cache->vwf);
+    free(cache->nodes);
+    free(cache->it_p);
+    free(cache->it_s);
+    free(cache->it_du);
+    free(cache->it_dn);
+    free(cache->it_neu);
+    free(cache->it_u);
+    free(cache);
+}
+
+int geomlib_mcgp2d_bvc_eval(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 *points, size_t n,
+                            float *values, float theta) {
+    (void)cache; (void)points; (void)n; (void)values; (void)theta;
+    /* Full implementation would mirror bh_eval_node with 2D Green's functions. */
+    return GEOMLIB_MCGP_ERROR_INVALID;
+}
+
+size_t geomlib_mcgp2d_bvc_samples(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 **pos,
+                                  const geomlib_vec2 **nrm, const float **u, const float **q) {
+    if (!cache) return 0;
+    if (pos) *pos = cache->pos;
+    if (nrm) *nrm = cache->nrm;
+    if (u) *u = cache->u;
+    if (q) *q = cache->q;
+    return cache->n;
+}
+
+

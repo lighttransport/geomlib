@@ -118,5 +118,32 @@ no external dependencies.
 - A full minimum-cost perfect matching (Blossom-Quad) is future work.
 - Field-aligned resampling (Instant Meshes / QuadriFlow-style) is a separate
   experimental phase and is not part of this contract.
-- The all-quad split increases resolution rather than resolving local residual
-  triangles with T-junction propagation.
+- The all-quad split (`geomlib_quadmesh_linear_subdivide`) increases resolution
+  globally rather than resolving local residual triangles. A local subdivision
+  function (`geomlib_quadmesh_local_subdivide`) is declared but not yet
+  implemented. It would split only triangles into quads with T-junction
+  propagation to adjacent quads, producing fewer faces than the global split
+  when the input has many quads.
+
+## Baseline Comparisons
+
+The `tools/quad_compare/` harness measures geomlib quad remeshing quality
+against external baselines (QuadriFlow, libigl MIQ, CGAL, Geogram). The
+submodules are pinned but not initialized. To run comparisons:
+
+```bash
+git submodule update --init third_party/quadriflow third_party/libigl \
+                       third_party/cgal third_party/geogram
+# Build each baseline following docs/third_party.md
+cmake -S tools/quad_compare -B tools/quad_compare/build
+cmake --build tools/quad_compare/build -j8
+python3 tools/quad_compare/fixtures/make_fixtures.py
+cd tools/quad_compare
+EXTERNAL_RUNNERS="quadriflow|./run_quadriflow.sh {in} {out}" \
+./run_quad_compare.sh
+```
+
+Metrics: scaled Jacobian, planarity, aspect ratio, all-quad ratio, Hausdorff
+distance to input. Clean-room rule: do not read baseline source code.
+
+

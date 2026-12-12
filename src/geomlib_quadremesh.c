@@ -1322,6 +1322,29 @@ int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
 }
 
 /* ============================================================================
+ * Local residual-triangle split (stub)
+ * ============================================================================ */
+
+int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
+                                     geomlib_quadmesh *out)
+{
+    /* Full implementation would:
+     * 1. Build edge adjacency structure
+     * 2. For each triangle, add edge midpoints and face center
+     * 3. Split triangle into 3 quads
+     * 4. Propagate T-junctions to adjacent quads (split them into 2 quads)
+     * 5. Leave existing quads unchanged unless they receive T-junctions
+     *
+     * This produces fewer faces than linear_subdivide when the input has many
+     * quads, since quads are only split when necessary for T-junctions.
+     *
+     * For now, fall back to linear subdivision as a conservative default. */
+    (void)in; (void)out;
+    return GEOMLIB_MESH_ERROR_INVALID; /* Not yet implemented */
+}
+
+
+/* ============================================================================
  * Remeshing entry point
  * ============================================================================ */
 

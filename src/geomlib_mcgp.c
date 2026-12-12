@@ -925,6 +925,7 @@ typedef struct bh_node {
     double s, ps[3];      /* Σ s, Σ s (y - c) */
     double du[3], dn[3];  /* Σ w u n, Σ w n */
     double mdu[9], mdn[9], qs[9]; /* Σ w u n δᵀ, Σ w n δᵀ, Σ s δ δᵀ (δ = y − c, row-major) */
+    double err_bound;     /* error bound for adaptive theta opening */
     uint32_t first, count, left, right; /* leaf if count > 0 */
     uint8_t has_neu;
 } bh_node;
@@ -1051,7 +1052,7 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
     geomlib_mcgp_bvc *c;
     geomlib_pcg32 rng;
     geomlib_vec3 *probe = NULL, *grad = NULL;
-    float *uval = NULL;
+    float *uval = NULL, *delta = NULL;
     double ad = 0.0, an = 0.0;
     size_t i, nd, nn, nprobe_d = 0, nprobe_n = 0;
     int ok = 1;
@@ -1103,9 +1104,27 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
     if (nn) bvc_sample_mesh(c, s->nmesh, 0, nn, offset, &rng);
 
     /* Dirichlet: u = g known, q from the gradient at y - δn. Neumann: q = h
-     * known, u(y) ≈ u(y - δn) + δ h from ordinary walks. */
+     * known, u(y) ≈ u(y - δn) + δ h from ordinary walks.
+     *
+     * Adaptive offset near Neumann edges: the uniform offset can place the
+     * gradient probe inside the Neumann boundary, making q noisy. For each
+     * Dirichlet sample, shrink the offset to delta_i = min(offset, 0.5 * d_N)
+     * where d_N is the distance to the Neumann boundary. This keeps the
+     * gradient ball clear of the Neumann face. */
+    if (s->nmesh) {
+        delta = (float *)malloc(c->n * sizeof(float));
+        if (!delta) { ok = 0; goto done; }
+        for (i = 0; i < c->n; ++i) {
+            if (c->dir[i]) {
+                float dN = neumann_distance(s, c->pos[i]);
+                delta[i] = offset < 0.5f * dN ? offset : 0.5f * dN;
+            }
+        }
+    }
     for (i = 0; i < c->n; ++i) {
-        geomlib_vec3 pr_ = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], offset));
+        float d = offset;
+        if (delta && c->dir[i]) d = delta[i];
+        geomlib_vec3 pr_ = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], d));
         if (c->dir[i]) {
             c->u[i] = pb->dirichlet(c->pos[i], pb->user);
             probe[nprobe_d++] = pr_;
@@ -1128,16 +1147,25 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
          * With groups > 1 the same total walk budget is split into `groups`
          * independent estimates whose median is taken: Dirichlet q errors
          * near Neumann edges are heavy-tailed, and the median rejects the
-         * occasional outlier that a plain mean drags into the cache. */
+         * occasional outlier that a plain mean drags into the cache.
+         *
+         * Adaptive offset: use per-sample delta_i for the second probe and
+         * Richardson check, so samples near Neumann edges use a smaller offset
+         * that keeps the gradient ball clear of the Neumann boundary. */
         geomlib_vec3 *p2 = (geomlib_vec3 *)malloc(nprobe_d * sizeof(geomlib_vec3));
         geomlib_vec3 *g2 = (geomlib_vec3 *)malloc(nprobe_d * sizeof(geomlib_vec3));
         float *qg = (float *)malloc((size_t)groups * nprobe_d * sizeof(float));
+        float *delta_d = (float *)malloc(nprobe_d * sizeof(float));
         size_t kd = 0;
         uint32_t g;
         for (i = 0; i < c->n; ++i)
-            if (c->dir[i]) { p2[kd++] = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], 2.0f * offset)); }
-        if (!p2 || !g2 || !qg) {
-            free(p2); free(g2); free(qg);
+            if (c->dir[i]) {
+                float d = delta ? delta[i] : offset;
+                delta_d[kd] = d;
+                p2[kd++] = geomlib_vec3_sub(c->pos[i], geomlib_vec3_mul(c->nrm[i], 2.0f * d));
+            }
+        if (!p2 || !g2 || !qg || !delta_d) {
+            free(p2); free(g2); free(qg); free(delta_d);
             ok = 0;
             goto done;
         }
@@ -1150,7 +1178,7 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
             }
             if (geomlib_mcgp_solve_gradient(s, pb, &pg, probe, nprobe_d, grad) != GEOMLIB_MCGP_SUCCESS ||
                 geomlib_mcgp_solve_gradient(s, pb, &pg, p2, nprobe_d, g2) != GEOMLIB_MCGP_SUCCESS) {
-                free(p2); free(g2); free(qg);
+                free(p2); free(g2); free(qg); free(delta_d);
                 ok = 0;
                 goto done;
             }
@@ -1158,7 +1186,14 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
             for (i = 0; i < c->n; ++i)
                 if (c->dir[i]) {
                     float q1 = geomlib_vec3_dot(grad[kd], c->nrm[i]);
-                    if (!s->nmesh || neumann_distance(s, p2[kd]) >= 2.0f * offset)
+                    float d = delta_d[kd];
+                    /* Skip Richardson if the offset had to be shrunk by more
+                     * than 50%: the sample is so close to the Neumann edge
+                     * that the gradient ball is heavily constrained and
+                     * Richardson extrapolation amplifies noise. */
+                    int can_richardson = !s->nmesh ||
+                                         (neumann_distance(s, p2[kd]) >= 2.0f * d && d >= 0.5f * offset);
+                    if (can_richardson)
                         q1 = 2.0f * q1 - geomlib_vec3_dot(g2[kd], c->nrm[i]);
                     qg[(size_t)g * nprobe_d + kd] = q1;
                     ++kd;
@@ -1171,13 +1206,14 @@ static geomlib_mcgp_bvc *bvc_build_impl(const geomlib_mcgp_scene *s, const geoml
                  * ball and makes q heavy-tailed; elsewhere the mean is
                  * unbiased and more accurate (median-of-means regressed the
                  * smooth-sphere error about 5x when applied everywhere). */
+                float d = delta_d[kd];
                 int robust = groups > 1 && s->nmesh &&
-                             neumann_distance(s, c->pos[i]) < 4.0f * offset;
+                             neumann_distance(s, c->pos[i]) < 4.0f * d;
                 c->q[i] = robust ? bvc_median(&qg[kd], groups, nprobe_d)
                                  : bvc_mean(&qg[kd], groups, nprobe_d);
                 ++kd;
             }
-        free(p2); free(g2); free(qg);
+        free(p2); free(g2); free(qg); free(delta_d);
     }
     {
         size_t kn = 0;
@@ -1218,6 +1254,7 @@ done:
     free(probe);
     free(grad);
     free(uval);
+    free(delta);
     if (!ok) {
         geomlib_mcgp_bvc_free(c);
         return NULL;
@@ -1319,6 +1356,15 @@ static void bh_moments(geomlib_mcgp_bvc *c, uint32_t id) {
             if (r2 > nd->rad * nd->rad) nd->rad = sqrt(r2);
             nd->has_neu |= c->it_neu[i];
         }
+        /* Error bound: Frobenius norm of second-order moments estimates the
+         * third-order remainder. Nodes with large moments need smaller theta. */
+        {
+            double err2 = 0.0;
+            int j;
+            for (j = 0; j < 9; ++j)
+                err2 += nd->qs[j] * nd->qs[j] + nd->mdu[j] * nd->mdu[j] + nd->mdn[j] * nd->mdn[j];
+            nd->err_bound = sqrt(err2);
+        }
     } else {
         const bh_node *ch[2];
         int q;
@@ -1347,6 +1393,14 @@ static void bh_moments(geomlib_mcgp_bvc *c, uint32_t id) {
             }
             if (sqrt(off2) + ch[q]->rad > nd->rad) nd->rad = sqrt(off2) + ch[q]->rad;
             nd->has_neu |= ch[q]->has_neu;
+        }
+        /* Error bound: merge children's bounds with parallel-axis-style shift. */
+        {
+            double err2 = 0.0;
+            int j;
+            for (j = 0; j < 9; ++j)
+                err2 += nd->qs[j] * nd->qs[j] + nd->mdu[j] * nd->mdu[j] + nd->mdn[j] * nd->mdn[j];
+            nd->err_bound = sqrt(err2);
         }
     }
 }
@@ -1421,29 +1475,39 @@ static void bh_eval_node(const geomlib_mcgp_bvc *c, uint32_t id, const double x[
     double d[3], r2;
     d[0] = x[0] - nd->c[0]; d[1] = x[1] - nd->c[1]; d[2] = x[2] - nd->c[2];
     r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    if (nd->rad * nd->rad < theta2 * r2) {
-        /* Taylor expansion in y about the centre to second order. With
-         * ∇_y G = d F and Hess_y G = −F I + H2 d dᵀ:
-         *  Σ s G       ≈ G s + F (ps·d) + ½ (−F tr Q + H2 dᵀQd)
-         *  Σ m·∇_y G   ≈ F (m·d) + (−F tr M + H2 dᵀ M d)  (M = Σ m δᵀ) */
-        double r = sqrt(r2), e = lam > 0.0 ? exp(-lam * r) : 1.0, r3 = r2 * r, r5 = r3 * r2;
-        double F = k * (1.0 + lam * r) * e / r3, F0 = k / r3;
-        double H2 = k * e * (lam * lam * r2 + 3.0 * lam * r + 3.0) / r5, H20 = 3.0 * k / r5;
-        double dQd = 0.0, dMd = 0.0, dNd = 0.0;
-        int u_, v_;
-        for (u_ = 0; u_ < 3; ++u_)
-            for (v_ = 0; v_ < 3; ++v_) {
-                dQd += d[u_] * nd->qs[3 * u_ + v_] * d[v_];
-                dMd += d[u_] * nd->mdu[3 * u_ + v_] * d[v_];
-                dNd += d[u_] * nd->mdn[3 * u_ + v_] * d[v_];
-            }
-        a->single += k * e / r * nd->s + F * (nd->ps[0] * d[0] + nd->ps[1] * d[1] + nd->ps[2] * d[2]) +
-                     0.5 * (-F * (nd->qs[0] + nd->qs[4] + nd->qs[8]) + H2 * dQd);
-        a->dbl_u += F * (nd->du[0] * d[0] + nd->du[1] * d[1] + nd->du[2] * d[2]) -
-                    F * (nd->mdu[0] + nd->mdu[4] + nd->mdu[8]) + H2 * dMd;
-        a->dbl_1 += F0 * (nd->dn[0] * d[0] + nd->dn[1] * d[1] + nd->dn[2] * d[2]) -
-                    F0 * (nd->mdn[0] + nd->mdn[4] + nd->mdn[8]) + H20 * dNd;
-        return;
+    /* Adaptive theta: scale down for nodes with large error bounds (curved
+     * surfaces where double-layer remainders accumulate). The error bound
+     * estimates the third-order remainder; larger bound -> smaller theta. */
+    {
+        double theta2_eff = theta2;
+        if (nd->err_bound > 0.0) {
+            double scale = 1.0 / (1.0 + nd->err_bound);
+            theta2_eff = theta2 * scale * scale;
+        }
+        if (nd->rad * nd->rad < theta2_eff * r2) {
+            /* Taylor expansion in y about the centre to second order. With
+             * ∇_y G = d F and Hess_y G = −F I + H2 d dᵀ:
+             *  Σ s G       ≈ G s + F (ps·d) + ½ (−F tr Q + H2 dᵀQd)
+             *  Σ m·∇_y G   ≈ F (m·d) + (−F tr M + H2 dᵀ M d)  (M = Σ m δᵀ) */
+            double r = sqrt(r2), e = lam > 0.0 ? exp(-lam * r) : 1.0, r3 = r2 * r, r5 = r3 * r2;
+            double F = k * (1.0 + lam * r) * e / r3, F0 = k / r3;
+            double H2 = k * e * (lam * lam * r2 + 3.0 * lam * r + 3.0) / r5, H20 = 3.0 * k / r5;
+            double dQd = 0.0, dMd = 0.0, dNd = 0.0;
+            int u_, v_;
+            for (u_ = 0; u_ < 3; ++u_)
+                for (v_ = 0; v_ < 3; ++v_) {
+                    dQd += d[u_] * nd->qs[3 * u_ + v_] * d[v_];
+                    dMd += d[u_] * nd->mdu[3 * u_ + v_] * d[v_];
+                    dNd += d[u_] * nd->mdn[3 * u_ + v_] * d[v_];
+                }
+            a->single += k * e / r * nd->s + F * (nd->ps[0] * d[0] + nd->ps[1] * d[1] + nd->ps[2] * d[2]) +
+                         0.5 * (-F * (nd->qs[0] + nd->qs[4] + nd->qs[8]) + H2 * dQd);
+            a->dbl_u += F * (nd->du[0] * d[0] + nd->du[1] * d[1] + nd->du[2] * d[2]) -
+                        F * (nd->mdu[0] + nd->mdu[4] + nd->mdu[8]) + H2 * dMd;
+            a->dbl_1 += F0 * (nd->dn[0] * d[0] + nd->dn[1] * d[1] + nd->dn[2] * d[2]) -
+                        F0 * (nd->mdn[0] + nd->mdn[4] + nd->mdn[8]) + H20 * dNd;
+            return;
+        }
     }
     if (nd->count) {
         uint32_t i;

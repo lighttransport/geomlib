@@ -86,3 +86,31 @@ disk free of any boundary: ∇u ≈ (c/2)(u(x+Rω) − u(x−Rω))ω.
 - invalid input.
 
 Set `W=<walks>` for high-precision runs.
+
+## Boundary Value Cache (BVC)
+
+**Status:** API declared, structure in place, not fully implemented.
+
+The 2D BVC mirrors the 3D BVC structure (`geomlib_mcgp_bvc`) with 2D Green's
+functions. The API is declared in `geomlib_mcgp2d.h`:
+
+- `geomlib_mcgp2d_bvc_build()` -- build cache with boundary samples
+- `geomlib_mcgp2d_bvc_eval()` -- evaluate u at points using cached samples
+- `geomlib_mcgp2d_bvc_free()` -- free cache
+- `geomlib_mcgp2d_bvc_samples()` -- retrieve boundary samples
+
+The Barnes-Hut tree structure (`bh2_node`) and moment computation are
+implemented. The full build pipeline (boundary sampling, q estimation with
+adaptive offset, u estimation, source quadrature) and evaluation with 2D
+Green's functions (K₀, K₁ Bessel kernels) are not yet implemented. The build
+function currently returns NULL.
+
+Full implementation would follow the 3D BVC approach:
+- Stratified boundary sampling with Morton-ordered CDF
+- Adaptive offset for q estimation near Neumann edges (Phase 1 approach)
+- Barnes-Hut tree with second-order moments and error bounds
+- Evaluation with 2D representation formula using K₀(λr)/(2π) kernels
+
+This is a placeholder for future work. The 3D BVC (`geomlib_mcgp_bvc`) is
+fully functional and can be used as a reference.
+

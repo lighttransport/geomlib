@@ -130,6 +130,14 @@ int geomlib_quadmesh_to_trimesh(const geomlib_quadmesh *m,
 int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
                                       geomlib_quadmesh *out);
 
+/* Local residual-triangle split: only triangles are subdivided into quads,
+ * quads are left unchanged. Each triangle is split into 3 quads by adding
+ * edge midpoints and a face center. T-junctions are propagated to adjacent
+ * quads, splitting them into 2 quads each. This produces fewer faces than
+ * the global linear subdivision when the input has many quads. */
+int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
+                                     geomlib_quadmesh *out);
+
 #ifdef __cplusplus
 }
 #endif

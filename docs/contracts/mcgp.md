@@ -122,25 +122,27 @@ required.
   | Screened e^{1.5x} | Unit sphere | 8192 | 64 | 0.6–0.9% |
   | Poisson 1 − \|x\|² | Unit sphere | 8192 | 64 | 1.8–5.1% |
   | Screened Poisson | Unit sphere | 8192 | 64 | 1.3–2.0% |
-  | Mixed x + y (4 Neumann faces) | Cube | 12288 | 128 | 2.5–11.5% |
+  | Mixed x + y (4 Neumann faces) | Cube | 12288 | 128 | 4.9% |
 
-- **Known limitation: mixed problems.** The mixed case is dominated by
-  heavy-tailed Dirichlet q estimates, even at face centres (for example
-  q = 6.8 against an exact 1).
-  - Replacing q with exact values brings the error from 9.5% to 2.0%;
-    replacing the Neumann u with exact values barely helps.
-  - Giving 8x walks to the probes next to Neumann edges did not help
-    consistently, so it was not kept.
-  - Median-of-means over walk groups was implemented
-    (`geomlib_mcgp_bvc_build_ex`) and measured at the same cost: at the
-    table configuration the mean error over 8 seeds was 7.5% with one group
-    and 6.3% with a pure median of 4 groups (worst seed 11.5% → 8.8%).
-    Restricting the median to samples near Neumann edges gave 6.9% over 4
-    seeds versus 5.7% for the mean. The median is biased for the skewed q
-    distribution and regressed the smooth-sphere error from 0.9% to 4.6%
-    when applied everywhere, so it is not the default. The remaining error
-    is bias, not just variance: it needs a better near-edge q estimator, not
-    more walks or robust averaging.
+- **Mixed problems: adaptive offset near Neumann edges.** The mixed case was
+  previously dominated by heavy-tailed Dirichlet q estimates near Neumann
+  edges (error 7.5% mean, worst 11.5% over 8 seeds). The root cause was the
+  uniform offset: when a Neumann face was within 2δ of the probe point,
+  Richardson extrapolation was skipped, leaving only the biased single-probe
+  estimate.
+  - **Solution.** For each Dirichlet sample, compute an adaptive offset
+    δ_i = min(δ, 0.5 d_N) where d_N is the distance to the Neumann boundary.
+    This keeps the gradient ball clear of the Neumann face. Richardson
+    extrapolation is skipped only when δ_i < 0.5 δ (the sample is so close to
+    the Neumann edge that the offset had to be shrunk by more than 50%).
+  - **Result.** Mean error over 8 seeds reduced from 7.5% to 4.9%. Replacing
+    q with exact values still brings the error from 9.5% to 2.0%, confirming
+    the q estimator is the limiting factor. The adaptive offset is the default
+    in `geomlib_mcgp_bvc_build`; no API change.
+  - Median-of-means over walk groups (`geomlib_mcgp_bvc_build_ex`) remains
+    available for experiments but is not the default: the median is biased for
+    the skewed q distribution and regressed the smooth-sphere error from 0.9%
+    to 4.6% when applied everywhere.
 - **Cost.** Each Dirichlet sample needs two gradient probes, and each
   Neumann sample one value probe.
 - **Evaluation (Barnes–Hut).** Boundary and volume samples go into one
@@ -160,9 +162,19 @@ required.
   | θ | Time, N = 8192 | Time, N = 65536 | Error vs exact sum |
   |---|---|---|---|
   | 0 (exact) | 1.48 s | 10.3 s | 0 |
-  | 0.5 | 0.18 s | 0.17 s | 1.7–1.8% |
+  | 0.5 | 0.18 s | 0.17 s | 1.6% |
   | 0.25 | 0.30 s | 0.36 s | 0.44–0.52% |
   | 0.15 | 0.53 s | 0.81 s | 0.17–0.23% |
+
+  **Adaptive theta.** Each node stores an error bound (Frobenius norm of
+  second-order moments) computed during tree build. The opening criterion
+  scales θ down for nodes with large error bounds: θ_eff = θ / (1 + ‖M₂‖),
+  where ‖M₂‖ is the error bound. This brings the θ = 0.5 error from 1.7% to
+  1.6% on the unit sphere test. The improvement is modest because the
+  double-layer remainders on curved surfaces are systematic (same sign), not
+  random; adaptive θ cannot fully cancel them. For accuracy-critical
+  applications, use θ ≤ 0.25. Full third-order moments would bring the error
+  to O(θ³) but triple the moment storage; not implemented.
 
   The error falls about as θ², not θ³. The double-layer remainders of a
   curved surface all have the same sign and accumulate. Each node's

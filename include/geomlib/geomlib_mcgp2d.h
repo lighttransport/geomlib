@@ -98,6 +98,40 @@ double geomlib_bessel_i1(double x);
 double geomlib_bessel_k0(double x);
 double geomlib_bessel_k1(double x);
 
+/* -------------------------------------------------------------------------
+ * Boundary value cache (BVC) in 2D: cache boundary samples and evaluate u at
+ * many points without repeated walks. The 2D counterpart of geomlib_mcgp_bvc.
+ * ------------------------------------------------------------------------- */
+
+typedef struct geomlib_mcgp2d_bvc geomlib_mcgp2d_bvc;
+
+/**
+ * Build a BVC: sample the boundary, estimate u and q (normal derivative) at
+ * each sample, and build a Barnes-Hut tree for fast evaluation. samples is
+ * the total number of boundary samples (split between Dirichlet and Neumann
+ * proportional to arc length). offset is the probe distance for gradient
+ * estimation (0 = 2% of bounding box diagonal).
+ */
+geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
+                                             const geomlib_mcgp2d_problem *problem,
+                                             const geomlib_mcgp_params *params,
+                                             size_t samples, float offset);
+
+/** Free a BVC. */
+void geomlib_mcgp2d_bvc_free(geomlib_mcgp2d_bvc *cache);
+
+/**
+ * Evaluate u at n points using the cached boundary samples and Barnes-Hut
+ * tree. theta is the opening angle (0 = exact sum, 0.25 = default). Returns
+ * GEOMLIB_MCGP_SUCCESS or an error code.
+ */
+int geomlib_mcgp2d_bvc_eval(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 *points, size_t n,
+                            float *values, float theta);
+
+/** Retrieve the boundary samples (positions, normals, optional u and q). */
+size_t geomlib_mcgp2d_bvc_samples(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 **pos,
+                                  const geomlib_vec2 **nrm, const float **u, const float **q);
+
 #ifdef __cplusplus
 }
 #endif
