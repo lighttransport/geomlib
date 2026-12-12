@@ -1288,13 +1288,14 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
         }
         for (i = 0; i < c->n; ++i) {
             size_t src = idx[i];
+            double w = c->w[src];
             c->it_p[2 * i] = c->pos[src].x;
             c->it_p[2 * i + 1] = c->pos[src].y;
-            c->it_s[i] = c->q[src];
-            c->it_du[2 * i] = c->q[src] * c->nrm[src].x;
-            c->it_du[2 * i + 1] = c->q[src] * c->nrm[src].y;
-            c->it_dn[2 * i] = c->dir[src] ? 0.0 : c->q[src] * c->nrm[src].x;
-            c->it_dn[2 * i + 1] = c->dir[src] ? 0.0 : c->q[src] * c->nrm[src].y;
+            c->it_s[i] = w * c->q[src];
+            c->it_du[2 * i] = w * c->u[src] * c->nrm[src].x;
+            c->it_du[2 * i + 1] = w * c->u[src] * c->nrm[src].y;
+            c->it_dn[2 * i] = c->dir[src] ? 0.0 : w * c->nrm[src].x;
+            c->it_dn[2 * i + 1] = c->dir[src] ? 0.0 : w * c->nrm[src].y;
             c->it_neu[i] = c->dir[src] ? 0 : 1;
             c->it_u[i] = c->u[src];
         }
@@ -1464,10 +1465,28 @@ int geomlib_mcgp2d_bvc_eval(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 
         bh2_acc a = {0.0, 0.0, 0.0};
         double best = DBL_MAX;
         float u_near = 0.0f;
+        double cval;
         bh2_eval_node(cache, 0, x, theta2, cache->lam, &a);
         bh2_nearest_neu(cache, 0, x, &best, &u_near);
-        /* Representation formula: u(x) = ∫ G s dy + ∫ ∂G/∂n u dy - ∫ G ∂u/∂n dy + source */
-        values[i] = (float)(a.single + a.dbl_u - a.dbl_1);
+        /* Get boundary value for regularization. */
+        {
+            geomlib_vec2 p = {points[i].x, points[i].y};
+            float dD = FLT_MAX;
+            geomlib_vec2 cp;
+            if (cache->scene->dir.n) {
+                seg_closest(&cache->scene->dir, p, &cp);
+                dD = sqrtf((p.x-cp.x)*(p.x-cp.x) + (p.y-cp.y)*(p.y-cp.y));
+            }
+            float dN = neumann2d_distance(cache->scene, p);
+            if (dD <= dN) {
+                cval = cache->problem->dirichlet(cp, cache->problem->user);
+            } else {
+                cval = u_near;
+            }
+        }
+        /* Representation formula: u(x) = c + ∫ G q dy - ∫ ∂G/∂n u dy + c ∫ ∂G/∂n_n dy + source
+         * The double layer integral of the normal is -1 for interior points, so c*dbl_1 compensates. */
+        values[i] = (float)(cval + a.single - a.dbl_u + cval * a.dbl_1);
         /* Add source contribution. */
         if (cache->nv && cache->vpos && cache->vwf) {
             size_t k;
