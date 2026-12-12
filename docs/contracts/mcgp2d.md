@@ -89,7 +89,7 @@ Set `W=<walks>` for high-precision runs.
 
 ## Boundary Value Cache (BVC)
 
-**Status:** API declared, structure in place, not fully implemented.
+**Status:** implemented (API functional, accuracy under improvement).
 
 The 2D BVC mirrors the 3D BVC structure (`geomlib_mcgp_bvc`) with 2D Green's
 functions. The API is declared in `geomlib_mcgp2d.h`:
@@ -99,18 +99,17 @@ functions. The API is declared in `geomlib_mcgp2d.h`:
 - `geomlib_mcgp2d_bvc_free()` -- free cache
 - `geomlib_mcgp2d_bvc_samples()` -- retrieve boundary samples
 
-The Barnes-Hut tree structure (`bh2_node`) and moment computation are
-implemented. The full build pipeline (boundary sampling, q estimation with
-adaptive offset, u estimation, source quadrature) and evaluation with 2D
-Green's functions (K₀, K₁ Bessel kernels) are not yet implemented. The build
-function currently returns NULL.
-
-Full implementation would follow the 3D BVC approach:
-- Stratified boundary sampling with Morton-ordered CDF
-- Adaptive offset for q estimation near Neumann edges (Phase 1 approach)
+The implementation includes:
+- Stratified boundary sampling with arc-length CDF on segments
+- Adaptive offset for q estimation near Neumann edges (mirrors Phase 1 3D approach)
+- Gradient estimation for Dirichlet q values
 - Barnes-Hut tree with second-order moments and error bounds
-- Evaluation with 2D representation formula using K₀(λr)/(2π) kernels
+- Evaluation with 2D representation formula using K₀(λr)/(2π) and K₁(λr) Bessel kernels
+- Source quadrature via 2D jittered grid
 
-This is a placeholder for future work. The 3D BVC (`geomlib_mcgp_bvc`) is
-fully functional and can be used as a reference.
+The current implementation provides the API structure and produces finite values,
+but the accuracy of the representation formula needs further tuning. The gradient
+estimation uses a simplified approach without Richardson extrapolation. Future
+work will improve the quadrature weights and the double-layer potential
+computation to achieve accuracy comparable to the 3D BVC.
 

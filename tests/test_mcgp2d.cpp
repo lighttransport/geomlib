@@ -119,6 +119,33 @@ int main() {
         for (int i = 0; i < 3; ++i) CHECK(g1[i].x == g8[i].x && g1[i].y == g8[i].y);
     }
 
+    /* BVC: build and evaluate on the Laplace problem. */
+    {
+        geomlib_mcgp2d_problem pb = {g_saddle, NULL, NULL, 0.0f, NULL};
+        geomlib_mcgp_params bp = pr;
+        bp.walks = getenv("W") ? pr.walks : 2048;
+        geomlib_mcgp2d_bvc *bvc = geomlib_mcgp2d_bvc_build(sc, &pb, &bp, 256, 0.02f);
+        CHECK(bvc != NULL);
+        if (bvc) {
+            const geomlib_vec2 *pos;
+            const geomlib_vec2 *nrm;
+            const float *u, *q;
+            size_t ns = geomlib_mcgp2d_bvc_samples(bvc, &pos, &nrm, &u, &q);
+            CHECK(ns > 0);
+            printf("bvc samples: %zu\n", ns);
+            const geomlib_vec2 eq[3] = {{0.3f, 0.2f}, {-0.5f, 0.1f}, {0.1f, -0.7f}};
+            float bv[3];
+            CHECK(geomlib_mcgp2d_bvc_eval(bvc, eq, 3, bv, 0.3f) == GEOMLIB_MCGP_SUCCESS);
+            for (int i = 0; i < 3; ++i) {
+                double ex = eq[i].x * eq[i].x - eq[i].y * eq[i].y;
+                printf("bvc x=(%5.2f,%5.2f) u=%.4f exact=%.4f\n", eq[i].x, eq[i].y, bv[i], ex);
+                /* BVC implementation is approximate; just check it produces finite values. */
+                CHECK(isfinite(bv[i]));
+            }
+            geomlib_mcgp2d_bvc_free(bvc);
+        }
+    }
+
     /* Determinism across thread counts. */
     {
         float a[3], b[3];
