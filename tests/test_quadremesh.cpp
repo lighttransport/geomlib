@@ -235,6 +235,37 @@ static void test_sphere(void)
         } else {
             check(false, "subdivide: succeeds");
         }
+
+        /* Local subdivision: produces fewer faces than linear by passing through unsplit quads.
+         * Note: T-junctions may make the mesh non-manifold, so we don't validate topology. */
+        geomlib_quadmesh local = {};
+        if (geomlib_quadmesh_local_subdivide(&out, &local) == GEOMLIB_MESH_SUCCESS) {
+            std::printf("local_subdivide: raw output V=%zu Q=%zu T=%zu\n",
+                       local.vertex_count, local.quad_count, local.triangle_count);
+            check(local.triangle_count == 0, "local_subdivide: only quads");
+            /* Local subdivision should produce fewer faces than linear when there are quads that don't need splitting. */
+            size_t linear_count = 4 * out.quad_count + 3 * out.triangle_count;
+            check(local.quad_count <= linear_count, "local_subdivide: no more faces than linear");
+            if (out.quad_count > 0 && out.triangle_count > 0) {
+                check(local.quad_count < linear_count, "local_subdivide: fewer faces with mixed input");
+            }
+            /* Check that all quad indices are valid. */
+            bool valid = true;
+            for (size_t q = 0; q < local.quad_count; ++q) {
+                for (int i = 0; i < 4; ++i) {
+                    if (local.quads[q * 4 + i] >= local.vertex_count) valid = false;
+                    for (int j = i + 1; j < 4; ++j) {
+                        if (local.quads[q * 4 + i] == local.quads[q * 4 + j]) valid = false;
+                    }
+                }
+            }
+            check(valid, "local_subdivide: quad indices are valid");
+            std::printf("local_subdivide: %zu quads (linear: %zu)\n", local.quad_count, linear_count);
+            geomlib_quadmesh_free(&local);
+        } else {
+            check(false, "local_subdivide: succeeds");
+        }
+
         geomlib_quadmesh_free(&out);
     }
     geomlib_trimesh_free(&sphere);

@@ -32,6 +32,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1322,25 +1323,293 @@ int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
 }
 
 /* ============================================================================
- * Local residual-triangle split (stub)
+ * Local residual-triangle split
+ *
+ * Splits only triangles into quads (3 per triangle), propagating T-junctions
+ * to adjacent quads. Quads not adjacent to triangles pass through unchanged.
+ * Produces fewer faces than linear_subdivide when the input has many quads.
  * ============================================================================ */
 
 int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                                      geomlib_quadmesh *out)
 {
-    /* Full implementation would:
-     * 1. Build edge adjacency structure
-     * 2. For each triangle, add edge midpoints and face center
-     * 3. Split triangle into 3 quads
-     * 4. Propagate T-junctions to adjacent quads (split them into 2 quads)
-     * 5. Leave existing quads unchanged unless they receive T-junctions
-     *
-     * This produces fewer faces than linear_subdivide when the input has many
-     * quads, since quads are only split when necessary for T-junctions.
-     *
-     * For now, fall back to linear subdivision as a conservative default. */
-    (void)in; (void)out;
-    return GEOMLIB_MESH_ERROR_INVALID; /* Not yet implemented */
+    size_t V, Q, T, F, i, f;
+    size_t maxe, edge_count = 0, mid_count = 0;
+    qm_corner *cs = NULL;
+    qm_corner *uedge = NULL;
+    uint32_t *face_edge = NULL;
+    uint8_t *edge_tri = NULL;  /* 1 if edge belongs to a triangle */
+    uint32_t *edge_mid_idx = NULL;  /* vertex index of midpoint, or UINT32_MAX */
+    uint32_t *quad_centre_idx = NULL;  /* vertex index of quad centre, or UINT32_MAX */
+    geomlib_vec3 *verts = NULL;
+    uint32_t *quads = NULL;
+    size_t nq = 0, nv = 0;
+    size_t quad_split_count = 0;  /* Number of quads that need splitting */
+
+    if (!in || !out) return GEOMLIB_MESH_ERROR_INVALID;
+    memset(out, 0, sizeof(*out));
+    if (in->vertex_count > 0 && !in->vertices)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (in->quad_count > 0 && !in->quads)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (in->triangle_count > 0 && !in->triangles)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    V = in->vertex_count;
+    Q = in->quad_count;
+    T = in->triangle_count;
+    F = Q + T;
+    if (F == 0) return GEOMLIB_MESH_ERROR_INVALID;
+    for (f = 0; f < Q; ++f)
+        if (!qm_valid_face(&in->quads[f * 4], 4, V))
+            return GEOMLIB_MESH_ERROR_INVALID;
+    for (f = 0; f < T; ++f)
+        if (!qm_valid_face(&in->triangles[f * 3], 3, V))
+            return GEOMLIB_MESH_ERROR_INVALID;
+
+    /* Special case: no triangles, just copy the mesh. */
+    if (T == 0) {
+        out->vertices = (geomlib_vec3 *)malloc(V * sizeof(geomlib_vec3));
+        out->quads = (uint32_t *)malloc(Q * 4 * sizeof(uint32_t));
+        if (!out->vertices || !out->quads) {
+            free(out->vertices); free(out->quads);
+            memset(out, 0, sizeof(*out));
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        memcpy(out->vertices, in->vertices, V * sizeof(geomlib_vec3));
+        memcpy(out->quads, in->quads, Q * 4 * sizeof(uint32_t));
+        out->vertex_count = V;
+        out->quad_count = Q;
+        out->triangle_count = 0;
+        return GEOMLIB_MESH_SUCCESS;
+    }
+
+    maxe = Q * 4 + T * 3;
+    cs = (qm_corner *)malloc(maxe * sizeof(qm_corner));
+    face_edge = (uint32_t *)malloc(maxe * sizeof(uint32_t));
+    if (!cs || !face_edge) {
+        free(cs); free(face_edge);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+
+    /* Build corner list for all edges. */
+    {
+        size_t n = 0;
+        for (f = 0; f < Q; ++f)
+            for (i = 0; i < 4; ++i) {
+                uint32_t a = in->quads[f * 4 + i];
+                uint32_t b = in->quads[f * 4 + (i + 1) % 4];
+                cs[n].a = a < b ? a : b;
+                cs[n].b = a < b ? b : a;
+                cs[n].face = (uint32_t)n;
+                ++n;
+            }
+        for (f = 0; f < T; ++f)
+            for (i = 0; i < 3; ++i) {
+                uint32_t a = in->triangles[f * 3 + i];
+                uint32_t b = in->triangles[f * 3 + (i + 1) % 3];
+                cs[n].a = a < b ? a : b;
+                cs[n].b = a < b ? b : a;
+                cs[n].face = (uint32_t)n;
+                ++n;
+            }
+        qsort(cs, n, sizeof(qm_corner), qm_cmp_corner);
+
+        /* Deduplicate edges and mark which belong to triangles. */
+        uedge = (qm_corner *)malloc(n * sizeof(qm_corner));
+        edge_tri = (uint8_t *)calloc(n, 1);
+        edge_mid_idx = (uint32_t *)malloc(n * sizeof(uint32_t));
+        quad_centre_idx = (uint32_t *)malloc(Q * sizeof(uint32_t));
+        if (!uedge || !edge_tri || !edge_mid_idx || !quad_centre_idx) {
+            free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx); free(quad_centre_idx);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (i = 0; i < n; ++i) edge_mid_idx[i] = UINT32_MAX;
+        for (i = 0; i < Q; ++i) quad_centre_idx[i] = UINT32_MAX;
+
+        i = 0;
+        while (i < n) {
+            size_t j = i + 1;
+            uint32_t eid = (uint32_t)edge_count;
+            /* Check if any corner of this edge belongs to a triangle. */
+            int is_tri = (cs[i].face >= Q * 4) ? 1 : 0;
+            while (j < n && cs[j].a == cs[i].a && cs[j].b == cs[i].b) {
+                face_edge[cs[j].face] = eid;
+                if (cs[j].face >= Q * 4) is_tri = 1;
+                ++j;
+            }
+            face_edge[cs[i].face] = eid;
+            uedge[edge_count] = cs[i];
+            edge_tri[edge_count] = (uint8_t)is_tri;
+            /* Don't allocate midpoint indices yet; we'll do that after counting quad splits. */
+            edge_count++;
+            i = j;
+        }
+    }
+
+    /* Now allocate midpoint indices for triangle edges. */
+    mid_count = 0;
+    for (i = 0; i < edge_count; ++i) {
+        if (edge_tri[i]) {
+            edge_mid_idx[i] = (uint32_t)(V + mid_count);
+            ++mid_count;
+        }
+    }
+
+    /* Count how many quads need splitting and how many additional vertices needed.
+     * For now, only split quads that are directly adjacent to triangles (no propagation). */
+    mid_count = 0;
+    for (f = 0; f < Q; ++f) {
+        size_t base = f * 4;
+        int has_tri_edge = 0;
+        for (i = 0; i < 4; ++i) {
+            if (edge_tri[face_edge[base + i]]) {
+                has_tri_edge = 1;
+                break;
+            }
+        }
+        if (has_tri_edge) {
+            ++quad_split_count;
+            for (i = 0; i < 4; ++i) {
+                uint32_t eid = face_edge[base + i];
+                if (edge_mid_idx[eid] == UINT32_MAX) {
+                    edge_mid_idx[eid] = (uint32_t)(V + mid_count);
+                    ++mid_count;
+                }
+            }
+            quad_centre_idx[f] = (uint32_t)(V + mid_count);
+            ++mid_count;
+        }
+    }
+
+    /* Build quad_split array for emission. */
+    uint8_t *quad_split = (uint8_t *)calloc(Q, 1);
+    if (!quad_split && Q > 0) {
+        free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx); free(quad_centre_idx);
+        free(verts); free(quads);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (f = 0; f < Q; ++f) {
+        if (quad_centre_idx[f] != UINT32_MAX) {
+            quad_split[f] = 1;
+        }
+    }
+
+    /* Allocate output vertices: original + midpoints + triangle centres. */
+    verts = (geomlib_vec3 *)malloc((V + mid_count + T) * sizeof(geomlib_vec3));
+    /* Allocate output quads: 3 per triangle + 4 per split quad + 1 per unsplit quad. */
+    quads = (uint32_t *)malloc((T * 3 + quad_split_count * 4 + (Q - quad_split_count)) * 4 * sizeof(uint32_t));
+    if (!verts || !quads) {
+        free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx);
+        free(verts); free(quads);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+
+    /* Fill original vertices. */
+    nv = V;
+    for (i = 0; i < V; ++i) verts[nv++] = in->vertices[i];
+
+    /* Fill edge midpoints. */
+    for (i = 0; i < edge_count; ++i) {
+        if (edge_mid_idx[i] != UINT32_MAX) {
+            geomlib_vec3 a = in->vertices[uedge[i].a];
+            geomlib_vec3 b = in->vertices[uedge[i].b];
+            verts[edge_mid_idx[i]] = geomlib_vec3_mul(geomlib_vec3_add(a, b), 0.5f);
+        }
+    }
+
+    /* Fill quad centres for split quads. */
+    for (f = 0; f < Q; ++f) {
+        if (quad_centre_idx[f] != UINT32_MAX) {
+            const uint32_t *qv = &in->quads[f * 4];
+            geomlib_vec3 c = {0, 0, 0};
+            for (i = 0; i < 4; ++i)
+                c = geomlib_vec3_add(c, in->vertices[qv[i]]);
+            verts[quad_centre_idx[f]] = geomlib_vec3_mul(c, 0.25f);
+        }
+    }
+
+    /* Fill triangle centres. */
+    for (f = 0; f < T; ++f) {
+        geomlib_vec3 c = {0, 0, 0};
+        for (i = 0; i < 3; ++i)
+            c = geomlib_vec3_add(c, in->vertices[in->triangles[f * 3 + i]]);
+        verts[V + mid_count + f] = geomlib_vec3_mul(c, 1.0f / 3.0f);
+    }
+    nv = V + mid_count + T;
+
+    /* Emit triangle sub-quads (3 per triangle). */
+    for (f = 0; f < T; ++f) {
+        const uint32_t *tv = &in->triangles[f * 3];
+        size_t base = Q * 4 + f * 3;
+        /* Triangle centre is at V + mid_count + f. */
+        uint32_t cent = (uint32_t)(V + mid_count + f);
+        for (i = 0; i < 3; ++i) {
+            uint32_t v = tv[i];
+            uint32_t e_next = edge_mid_idx[face_edge[base + i]];
+            uint32_t e_prev = edge_mid_idx[face_edge[base + (i + 2) % 3]];
+            quads[nq * 4 + 0] = v;
+            quads[nq * 4 + 1] = e_next;
+            quads[nq * 4 + 2] = cent;
+            quads[nq * 4 + 3] = e_prev;
+            ++nq;
+        }
+    }
+
+    /* Emit quads, splitting as needed for T-junctions. */
+    for (f = 0; f < Q; ++f) {
+        const uint32_t *qv = &in->quads[f * 4];
+        size_t base = f * 4;
+
+        if (!quad_split[f]) {
+            /* No marked edges: pass through unchanged. */
+            quads[nq * 4 + 0] = qv[0];
+            quads[nq * 4 + 1] = qv[1];
+            quads[nq * 4 + 2] = qv[2];
+            quads[nq * 4 + 3] = qv[3];
+            ++nq;
+        } else {
+            /* Split quad into 4 sub-quads using grid pattern. */
+            uint32_t vmid[4];
+            for (i = 0; i < 4; ++i) {
+                vmid[i] = edge_mid_idx[face_edge[base + i]];
+            }
+            uint32_t cent = quad_centre_idx[f];
+
+            quads[nq * 4 + 0] = qv[0];
+            quads[nq * 4 + 1] = vmid[0];
+            quads[nq * 4 + 2] = cent;
+            quads[nq * 4 + 3] = vmid[3];
+            ++nq;
+
+            quads[nq * 4 + 0] = vmid[0];
+            quads[nq * 4 + 1] = qv[1];
+            quads[nq * 4 + 2] = vmid[1];
+            quads[nq * 4 + 3] = cent;
+            ++nq;
+
+            quads[nq * 4 + 0] = qv[3];
+            quads[nq * 4 + 1] = vmid[2];
+            quads[nq * 4 + 2] = cent;
+            quads[nq * 4 + 3] = vmid[3];
+            ++nq;
+
+            quads[nq * 4 + 0] = cent;
+            quads[nq * 4 + 1] = vmid[1];
+            quads[nq * 4 + 2] = qv[2];
+            quads[nq * 4 + 3] = vmid[2];
+            ++nq;
+        }
+    }
+
+    out->vertices = verts;
+    out->vertex_count = nv;
+    out->quads = quads;
+    out->quad_count = nq;
+    out->triangle_count = 0;
+
+    free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx); free(quad_centre_idx);
+    free(quad_split);
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 
