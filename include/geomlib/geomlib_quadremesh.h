@@ -1,9 +1,12 @@
 /*
  * geomlib - Quad remeshing via triangle pairing
  *
- * Greedily merges adjacent triangle pairs into quads when the resulting quad
- * satisfies planarity, angle and shape quality criteria, then optionally
- * relaxes quad vertices toward planarity.
+ * Builds the triangle dual graph, scores candidate triangle pairs with
+ * geometric and planarity costs, and merges them with a greedy pass plus
+ * maximum-cardinality matching and 2-opt refinement. Unpaired triangles are
+ * kept in mixed mode; all-quad mode applies a conforming linear
+ * Catmull-Clark split. An optional surface-projected relaxation improves
+ * shape and planarity.
  */
 
 #ifndef GEOMLIB_QUADREMESH_H
@@ -15,11 +18,43 @@
 extern "C" {
 #endif
 
+typedef enum geomlib_quad_match_mode {
+    GEOMLIB_QUAD_MATCH_GREEDY = 0,          /* Sort edges by cost, pair greedily */
+    GEOMLIB_QUAD_MATCH_MAX_CARDINALITY = 1  /* Greedy + blossom augmenting paths + 2-opt */
+} geomlib_quad_match_mode;
+
+typedef enum geomlib_quad_output_mode {
+    GEOMLIB_QUAD_OUTPUT_MIXED = 0,          /* Quads plus any unpaired triangles */
+    GEOMLIB_QUAD_OUTPUT_ALL_QUAD = 1        /* Linear Catmull-Clark split of the mixed mesh */
+} geomlib_quad_output_mode;
+
 typedef struct {
     float max_dihedral;        /* Max angle between the two triangle normals (deg) */
     float min_quad_angle;      /* Min interior quad angle (deg) */
     float max_quad_angle;      /* Max interior quad angle (deg) */
-    int smoothing_iterations;  /* Planarity relaxation iterations */
+    int smoothing_iterations;  /* Tangential/projection relaxation iterations */
+
+    /* Matching and output selection (appended; defaults keep a robust mixed
+     * quad-dominant result). */
+    geomlib_quad_match_mode match_mode;
+    geomlib_quad_output_mode output_mode;
+
+    /* Feature and boundary preservation. */
+    int preserve_features;     /* Do not pair across sharp edges (default 1) */
+    int preserve_boundaries;   /* Lock boundary vertices during relaxation (default 1) */
+    float feature_angle;       /* Sharp-edge dihedral threshold in degrees (default 45) */
+
+    /* Geometric post-processing. */
+    int project_to_surface;    /* Project relaxed vertices back to the input surface */
+    int planarize_iterations;  /* Best-fit-plane projection iterations for quads */
+
+    /* Optional isotropic pre-remesh. target_edge_length == 0 disables it. */
+    float target_edge_length;
+    int pre_remesh_passes;
+
+    /* Matching is O(V^3) in the worst case. Meshes above this triangle count
+     * use greedy matching plus 2-opt. 0 selects an internal default. */
+    size_t max_matching_triangles;
 } geomlib_quadremesh_params;
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void);
@@ -37,13 +72,63 @@ typedef struct {
 
 void geomlib_quadmesh_free(geomlib_quadmesh *m);
 
+/* Aggregate quality and topology of a quad/triangle mesh. */
+typedef struct geomlib_quadmesh_stats {
+    size_t vertex_count;
+    size_t quad_count;
+    size_t triangle_count;
+    size_t edge_count;
+    size_t boundary_edges;
+    size_t nonmanifold_edges;
+    size_t irregular_vertices;   /* Interior vertices with valence != 4 */
+
+    int euler_characteristic;    /* V - E + F */
+    int is_manifold;
+    int is_oriented;
+
+    float all_quad_ratio;        /* Q / (Q + T) */
+
+    float min_scaled_jacobian;   /* Min of the two triangle shape measures per quad */
+    float mean_scaled_jacobian;
+    float min_angle;             /* Worst interior angle over quads and triangles */
+    float max_angle;
+    float mean_angle_deviation;  /* Mean |angle - 90| over quad corners */
+    float max_planarity_error;   /* Max distance to best-fit quad plane / diagonal */
+    float mean_planarity_error;
+    float min_aspect_ratio;      /* Min(max edge / min edge) over faces */
+    float max_aspect_ratio;
+
+    uint32_t valence_histogram[16]; /* Last bin collects valence >= 15 */
+} geomlib_quadmesh_stats;
+
 /*
  * Convert a triangle mesh to a mixed quad/triangle mesh. Adjacent triangle
  * pairs that pass the quality criteria become quads; the rest stay triangles.
+ * With output_mode == GEOMLIB_QUAD_OUTPUT_ALL_QUAD the mixed result is split
+ * conformingly (linear Catmull-Clark) so every output face is a quad.
  */
 int geomlib_remesh_to_quads(const geomlib_trimesh *input,
                             const geomlib_quadremesh_params *params,
                             geomlib_quadmesh *output);
+
+/* Compute topology and quality statistics. Returns GEOMLIB_MESH_ERROR_INVALID
+ * for out-of-range indices or degenerate faces. */
+int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
+                                   geomlib_quadmesh_stats *stats);
+
+/* Stricter check: all indices valid and distinct, no degenerate faces, every
+ * edge manifold, orientation consistent. Fills stats when non-NULL. */
+int geomlib_quadmesh_validate(const geomlib_quadmesh *m,
+                              geomlib_quadmesh_stats *stats);
+
+/* Triangulate quads for rendering/export. The output owns its arrays. */
+int geomlib_quadmesh_to_trimesh(const geomlib_quadmesh *m,
+                                geomlib_trimesh *out);
+
+/* Conforming linear Catmull-Clark split: every edge gets a midpoint, every
+ * n-gon becomes n quads, original vertex positions are unchanged. */
+int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
+                                      geomlib_quadmesh *out);
 
 #ifdef __cplusplus
 }

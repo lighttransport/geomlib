@@ -1,11 +1,22 @@
 /*
- * Quad remeshing tests: a regular triangulated grid should pair into quads;
- * each quad must have four distinct vertices and the element count must match.
+ * Quad remeshing tests.
+ *
+ * Coverage:
+ *  - planar grid, single quad, cube, sphere, torus and an odd-count fan,
+ *  - mixed vs all-quad output modes,
+ *  - element conservation (2Q + T == input triangles),
+ *  - manifold/orientation validation and quality statistics,
+ *  - linear Catmull-Clark split and triangulation,
+ *  - determinism, greedy fallback and optional pre-remeshing.
  */
+#include <geomlib/geomlib_distance.h>
 #include <geomlib/geomlib_quadremesh.h>
+#include <geomlib/geomlib_repair.h>
+#include <geomlib/geomlib_topology.h>
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -13,45 +24,336 @@ static void check(bool ok, const char *name)
     if (!ok) { std::printf("FAIL %s\n", name); failures++; }
 }
 
-int main(void)
+static geomlib_trimesh make_grid(int n)
 {
     geomlib_trimesh grid;
-    geomlib_trimesh_init(&grid, 36, 50);
-    for (int y = 0; y < 6; ++y)
-        for (int x = 0; x < 6; ++x)
+    geomlib_trimesh_init(&grid, (size_t)(n + 1) * (n + 1), (size_t)n * n * 2);
+    for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x)
             geomlib_trimesh_add_vertex(&grid,
-                geomlib_vec3_create((float)x*0.2f, (float)y*0.2f, 0.0f), NULL, NULL);
-    for (int y = 0; y < 5; ++y)
-        for (int x = 0; x < 5; ++x) {
-            uint32_t a = (uint32_t)(y*6+x), b = a+1, c = a+6, d = c+1;
+                geomlib_vec3_create((float)x * 0.2f, (float)y * 0.2f, 0.0f),
+                NULL, NULL);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            uint32_t a = (uint32_t)(y * (n + 1) + x);
+            uint32_t b = a + 1;
+            uint32_t c = a + (uint32_t)(n + 1);
+            uint32_t d = c + 1;
             geomlib_trimesh_add_triangle(&grid, a, b, d);
             geomlib_trimesh_add_triangle(&grid, a, d, c);
         }
+    return grid;
+}
 
-    geomlib_quadremesh_params params = geomlib_quadremesh_params_default();
-    params.max_dihedral = 1.0f;    /* planar grid */
-    params.smoothing_iterations = 2;
-    geomlib_quadmesh out = {};
-    int rc = geomlib_remesh_to_quads(&grid, &params, &out);
-    std::printf("quadremesh rc=%d quads=%zu triangles=%zu\n",
-                rc, out.quad_count, out.triangle_count);
-    check(rc == GEOMLIB_MESH_SUCCESS, "quad remeshing succeeds");
-    if (rc == GEOMLIB_MESH_SUCCESS) {
-        check(out.quad_count >= 20, "many triangles paired into quads");
-        check(2*out.quad_count + out.triangle_count == grid.triangle_count,
-              "element count is conserved");
-        bool valid = true;
-        for (size_t q = 0; q < out.quad_count; ++q) {
-            for (int a = 0; a < 4; ++a) {
-                if (out.quads[q*4+a] >= out.vertex_count) valid = false;
-                for (int b = a+1; b < 4; ++b)
-                    if (out.quads[q*4+a] == out.quads[q*4+b]) valid = false;
-            }
+static geomlib_trimesh make_torus(float R, float r, int nu, int nv)
+{
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, (size_t)nu * nv, (size_t)nu * nv * 2);
+    for (int i = 0; i < nu; ++i) {
+        float u = 2.0f * 3.14159265358979323846f * (float)i / (float)nu;
+        for (int j = 0; j < nv; ++j) {
+            float v = 2.0f * 3.14159265358979323846f * (float)j / (float)nv;
+            float cu = std::cos(u), su = std::sin(u);
+            float cv = std::cos(v), sv = std::sin(v);
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create((R + r * cv) * cu,
+                                    r * sv,
+                                    (R + r * cv) * su), NULL, NULL);
         }
-        check(valid, "quads have four distinct in-range vertices");
+    }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            uint32_t a = (uint32_t)(i * nv + j);
+            uint32_t b = (uint32_t)(((i + 1) % nu) * nv + j);
+            uint32_t c = (uint32_t)(i * nv + (j + 1) % nv);
+            uint32_t d = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv);
+            geomlib_trimesh_add_triangle(&m, a, b, c);
+            geomlib_trimesh_add_triangle(&m, b, d, c);
+        }
+    return m;
+}
+
+static void check_mixed(const char *label, const geomlib_trimesh *in,
+                        const geomlib_quadmesh *out)
+{
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "%s: elements conserved", label);
+    check(2 * out->quad_count + out->triangle_count == in->triangle_count, buf);
+    bool valid = true;
+    for (size_t q = 0; q < out->quad_count; ++q)
+        for (int a = 0; a < 4; ++a) {
+            if (out->quads[q * 4 + a] >= out->vertex_count) valid = false;
+            for (int b = a + 1; b < 4; ++b)
+                if (out->quads[q * 4 + a] == out->quads[q * 4 + b]) valid = false;
+        }
+    for (size_t t = 0; t < out->triangle_count; ++t)
+        for (int a = 0; a < 3; ++a) {
+            if (out->triangles[t * 3 + a] >= out->vertex_count) valid = false;
+            for (int b = a + 1; b < 3; ++b)
+                if (out->triangles[t * 3 + a] == out->triangles[t * 3 + b])
+                    valid = false;
+        }
+    std::snprintf(buf, sizeof(buf), "%s: indices distinct and in range", label);
+    check(valid, buf);
+}
+
+static void test_grid(void)
+{
+    geomlib_trimesh grid = make_grid(5);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.max_dihedral = 1.0f;
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&grid, &p, &out);
+    std::printf("grid: rc=%d quads=%zu tris=%zu\n", rc, out.quad_count,
+                out.triangle_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "grid: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(out.quad_count == 25, "grid: maximum matching gives 25 quads");
+        check(out.triangle_count == 0, "grid: all triangles paired");
+        check_mixed("grid", &grid, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "grid: output is valid");
+        check(st.all_quad_ratio == 1.0f, "grid: all-quad ratio is one");
+        check(st.max_planarity_error < 1e-4f, "grid: quads stay planar");
+        check(st.min_scaled_jacobian > 0.5f, "grid: quads are well shaped");
+        check(st.boundary_edges == 20, "grid: boundary preserved");
+
+        /* Determinism. */
+        geomlib_quadmesh out2 = {};
+        check(geomlib_remesh_to_quads(&grid, &p, &out2) == GEOMLIB_MESH_SUCCESS,
+              "grid: second run succeeds");
+        bool same = out2.quad_count == out.quad_count &&
+                    out2.triangle_count == out.triangle_count &&
+                    std::memcmp(out2.quads, out.quads,
+                                out.quad_count * 4 * sizeof(uint32_t)) == 0;
+        check(same, "grid: remeshing is deterministic");
+        geomlib_quadmesh_free(&out2);
+
+        /* Greedy mode still produces a valid mixed result. */
+        p.match_mode = GEOMLIB_QUAD_MATCH_GREEDY;
+        geomlib_quadmesh greedy = {};
+        if (geomlib_remesh_to_quads(&grid, &p, &greedy) == GEOMLIB_MESH_SUCCESS) {
+            check(greedy.quad_count >= 20, "grid: greedy pairs most triangles");
+            check_mixed("grid greedy", &grid, &greedy);
+            geomlib_quadmesh_free(&greedy);
+        } else {
+            check(false, "grid: greedy remesh succeeds");
+        }
         geomlib_quadmesh_free(&out);
     }
     geomlib_trimesh_free(&grid);
+}
+
+static void test_cube(void)
+{
+    geomlib_trimesh soup, cube;
+    geomlib_create_box(&soup, 1.0f, 1.0f, 1.0f);
+    int wrc = geomlib_soup_to_mesh(soup.vertices, soup.vertex_count,
+                                   soup.indices, soup.triangle_count * 3,
+                                   1e-6f, &cube);
+    geomlib_trimesh_free(&soup);
+    check(wrc == GEOMLIB_MESH_SUCCESS, "cube: welding succeeds");
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&cube, &p, &out);
+    std::printf("cube: rc=%d quads=%zu tris=%zu\n", rc, out.quad_count,
+                out.triangle_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "cube: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(out.quad_count == 6, "cube: six quads");
+        check(out.triangle_count == 0, "cube: no leftover triangles");
+        check_mixed("cube", &cube, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "cube: output is valid");
+        check(st.euler_characteristic == 2, "cube: Euler characteristic is two");
+        check(st.boundary_edges == 0, "cube: closed output");
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&cube);
+}
+
+static void test_sphere(void)
+{
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&sphere, &p, &out);
+    std::printf("sphere: rc=%d quads=%zu tris=%zu\n", rc, out.quad_count,
+                out.triangle_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "sphere: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(out.quad_count > 0, "sphere: produces quads");
+        check_mixed("sphere", &sphere, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "sphere: output is valid");
+        check(st.boundary_edges == 0, "sphere: stays closed");
+        check(st.euler_characteristic == 2, "sphere: Euler characteristic is two");
+
+        geomlib_trimesh tris;
+        check(geomlib_quadmesh_to_trimesh(&out, &tris) == GEOMLIB_MESH_SUCCESS,
+              "sphere: triangulation succeeds");
+        check(tris.triangle_count == 2 * out.quad_count + out.triangle_count,
+              "sphere: triangulation has 2Q+T faces");
+        geomlib_hausdorff_result hd;
+        if (geomlib_hausdorff_bounded(&sphere, &tris, &hd) ==
+            GEOMLIB_MESH_SUCCESS) {
+            std::printf("sphere: hausdorff lower %.5f upper %.5f\n",
+                        hd.lower_bound, hd.upper_bound);
+            check(hd.lower_bound < 0.03f, "sphere: stays close to the surface");
+        } else {
+            check(false, "sphere: hausdorff evaluation succeeds");
+        }
+        geomlib_trimesh_free(&tris);
+
+        /* All-quad output. */
+        p.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+        geomlib_quadmesh all = {};
+        if (geomlib_remesh_to_quads(&sphere, &p, &all) == GEOMLIB_MESH_SUCCESS) {
+            check(all.triangle_count == 0, "sphere all-quad: only quads");
+            check(all.quad_count > out.quad_count,
+                  "sphere all-quad: split increases the count");
+            geomlib_quadmesh_stats ast;
+            check(geomlib_quadmesh_validate(&all, &ast) == GEOMLIB_MESH_SUCCESS,
+                  "sphere all-quad: output is valid");
+            geomlib_quadmesh_free(&all);
+        } else {
+            check(false, "sphere all-quad: remesh succeeds");
+        }
+
+        /* Direct linear subdivision of the mixed mesh. */
+        geomlib_quadmesh sub = {};
+        if (geomlib_quadmesh_linear_subdivide(&out, &sub) ==
+            GEOMLIB_MESH_SUCCESS) {
+            check(sub.triangle_count == 0, "subdivide: only quads");
+            check(sub.quad_count == 4 * out.quad_count + 3 * out.triangle_count,
+                  "subdivide: one quad per corner");
+            geomlib_quadmesh_free(&sub);
+        } else {
+            check(false, "subdivide: succeeds");
+        }
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&sphere);
+}
+
+static void test_torus(void)
+{
+    geomlib_trimesh torus = make_torus(1.0f, 0.35f, 16, 8);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&torus, &p, &out);
+    std::printf("torus: rc=%d quads=%zu tris=%zu\n", rc, out.quad_count,
+                out.triangle_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "torus: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check_mixed("torus", &torus, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "torus: output is valid");
+        check(st.boundary_edges == 0, "torus: stays closed");
+        check(st.euler_characteristic == 0, "torus: Euler characteristic is zero");
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&torus);
+}
+
+static void test_odd_fan(void)
+{
+    /* Center plus five ring vertices, three triangles: an odd triangle count
+     * that cannot be paired completely. */
+    geomlib_trimesh fan;
+    geomlib_trimesh_init(&fan, 6, 3);
+    geomlib_trimesh_add_vertex(&fan, geomlib_vec3_create(0, 0, 0), NULL, NULL);
+    for (int i = 0; i < 5; ++i) {
+        float a = 2.0f * 3.14159265358979323846f * (float)i / 5.0f;
+        geomlib_trimesh_add_vertex(&fan,
+            geomlib_vec3_create(std::cos(a), std::sin(a), 0), NULL, NULL);
+    }
+    geomlib_trimesh_add_triangle(&fan, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&fan, 0, 2, 3);
+    geomlib_trimesh_add_triangle(&fan, 0, 3, 4);
+
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.max_dihedral = 1.0f;
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&fan, &p, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS, "odd fan: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check_mixed("odd fan", &fan, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_compute_stats(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "odd fan: stats succeed");
+        check((out.quad_count * 2 + out.triangle_count) % 2 == 1,
+              "odd fan: odd triangle count preserved in mixed output");
+        p.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+        geomlib_quadmesh all = {};
+        if (geomlib_remesh_to_quads(&fan, &p, &all) == GEOMLIB_MESH_SUCCESS) {
+            check(all.triangle_count == 0, "odd fan all-quad: only quads");
+            geomlib_quadmesh_free(&all);
+        } else {
+            check(false, "odd fan all-quad: remesh succeeds");
+        }
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&fan);
+}
+
+static void test_cylinder_and_premesh(void)
+{
+    geomlib_trimesh soup, cyl;
+    geomlib_create_cylinder(&soup, 0.5f, 1.0f, 12);
+    int wrc = geomlib_soup_to_mesh(soup.vertices, soup.vertex_count,
+                                   soup.indices, soup.triangle_count * 3,
+                                   1e-6f, &cyl);
+    geomlib_trimesh_free(&soup);
+    check(wrc == GEOMLIB_MESH_SUCCESS, "cylinder: welding succeeds");
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_remesh_to_quads(&cyl, &p, &out);
+    std::printf("cylinder: rc=%d quads=%zu tris=%zu\n", rc, out.quad_count,
+                out.triangle_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "cylinder: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check_mixed("cylinder", &cyl, &out);
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+              "cylinder: output is valid");
+        check(st.nonmanifold_edges == 0, "cylinder: no non-manifold edges");
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&cyl);
+
+    /* Optional isotropic pre-remesh should still yield a valid mesh. */
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 12, 6);
+    p.target_edge_length = 0.35f;
+    p.pre_remesh_passes = 2;
+    geomlib_quadmesh pre = {};
+    rc = geomlib_remesh_to_quads(&sphere, &p, &pre);
+    check(rc == GEOMLIB_MESH_SUCCESS, "pre-remesh: remesh succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(pre.quad_count > 0, "pre-remesh: produces quads");
+        geomlib_quadmesh_stats st;
+        check(geomlib_quadmesh_validate(&pre, &st) == GEOMLIB_MESH_SUCCESS,
+              "pre-remesh: output is valid");
+        geomlib_quadmesh_free(&pre);
+    }
+    geomlib_trimesh_free(&sphere);
+}
+
+int main(void)
+{
+    test_grid();
+    test_cube();
+    test_sphere();
+    test_torus();
+    test_odd_fan();
+    test_cylinder_and_premesh();
+
     if (failures != 0) {
         std::printf("%d quad remeshing test(s) failed\n", failures);
         return 1;
