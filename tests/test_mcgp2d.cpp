@@ -33,6 +33,109 @@ static float f_bowl_screened(geomlib_vec2 p, void *u) { return 4.0f + *(float *)
 static float g_lin(geomlib_vec2 p, void *) { return p.x + p.y; }
 static float h_lin(geomlib_vec2, geomlib_vec2 n, void *) { return n.x + n.y; }
 
+/* ---------------------------------------------------------------------------
+ * BVC accuracy harness: analytic cases with exact boundary data. The four
+ * configurations separate walk-estimator error (q, u) from Barnes-Hut,
+ * quadrature and representation-formula error.
+ * ------------------------------------------------------------------------- */
+
+static float BVC_LAM = 1.5f;
+
+struct BvcCase {
+    const char *name;
+    geomlib_mcgp2d_scene *scene;
+    geomlib_mcgp2d_problem pb;
+    float (*exact_u)(geomlib_vec2);
+    geomlib_vec2 (*exact_grad)(geomlib_vec2);
+};
+
+static float g_one(geomlib_vec2, void *) { return 1.0f; }
+static float g_x(geomlib_vec2 p, void *) { return p.x; }
+
+static float ex_saddle(geomlib_vec2 p) { return p.x * p.x - p.y * p.y; }
+static geomlib_vec2 gr_saddle(geomlib_vec2 p) { return geomlib_vec2{2 * p.x, -2 * p.y}; }
+static float ex_x(geomlib_vec2 p) { return p.x; }
+static geomlib_vec2 gr_x(geomlib_vec2) { return geomlib_vec2{1, 0}; }
+static float ex_one(geomlib_vec2) { return 1.0f; }
+static geomlib_vec2 gr_zero(geomlib_vec2) { return geomlib_vec2{0, 0}; }
+static float ex_exp(geomlib_vec2 p) { return expf(BVC_LAM * p.x); }
+static geomlib_vec2 gr_exp(geomlib_vec2 p) { return geomlib_vec2{BVC_LAM * expf(BVC_LAM * p.x), 0}; }
+static float ex_xy(geomlib_vec2 p) { return p.x + p.y; }
+static geomlib_vec2 gr_xy(geomlib_vec2) { return geomlib_vec2{1, 1}; }
+
+static float h_exact_u(geomlib_vec2 x, geomlib_vec2, int, void *user) {
+    return ((const BvcCase *)user)->exact_u(x);
+}
+static geomlib_vec2 h_exact_grad(geomlib_vec2 x, void *user) {
+    return ((const BvcCase *)user)->exact_grad(x);
+}
+
+static size_t bvc_sample_count(void) {
+    const char *e = getenv("BN");
+    return e ? (size_t)atoi(e) : 128;
+}
+
+static void bvc_harness(const BvcCase &c, const geomlib_vec2 *pts, int np, size_t samples,
+                        const geomlib_mcgp_params &pr, const char *tag, bool exact_only = false) {
+    struct Cfg {
+        const char *name;
+        int exact_q, exact_u;
+        float theta;
+    };
+    static const Cfg cfgs[] = {
+        {"full       ", 0, 0, 1.0f},
+        {"exact-q    ", 1, 0, 1.0f},
+        {"direct     ", 0, 0, 0.0f},
+        {"exact-q/dir", 1, 1, 0.0f},
+    };
+    const char *bt = getenv("BT");
+    float theta = bt ? (float)atof(bt) : 0.2f;
+    printf("bvc %-14s %s (N=%zu, theta=%.2f)\n", c.name, tag, samples, theta);
+    for (const Cfg &k : cfgs) {
+        geomlib_mcgp2d_bvc_opts o = {NULL, NULL, (void *)&c};
+        geomlib_mcgp2d_bvc *b;
+        std::vector<float> vals((size_t)np);
+        double sum = 0.0, mx = 0.0, tol;
+        int i;
+        if (exact_only && !k.exact_q) continue;
+        /* Exact boundary data removes the walk estimator: what remains is the
+         * quadrature and the tree. The full pipeline is walk-limited at small N. */
+        if (k.exact_q && k.exact_u) tol = samples >= 1024 ? 0.005 : 0.01;
+        else if (k.exact_q) tol = samples >= 1024 ? 0.01 : 0.02;
+        else tol = 0.06;
+        if (k.exact_q) o.exact_grad = h_exact_grad;
+        if (k.exact_u) o.exact_u = h_exact_u;
+        b = geomlib_mcgp2d_bvc_build_ex(c.scene, &c.pb, &pr, samples, 0.02f, &o);
+        CHECK(b != NULL);
+        if (!b) continue;
+        CHECK(geomlib_mcgp2d_bvc_samples(b, NULL, NULL, NULL, NULL) > 0);
+        if (getenv("BVC_DEBUG")) {
+            const geomlib_vec2 *sp, *sn;
+            const float *su, *sq;
+            size_t ns = geomlib_mcgp2d_bvc_samples(b, &sp, &sn, &su, &sq), m;
+            geomlib_vec2 mn = {0, 0};
+            float mu = 0.0f, mq = 0.0f;
+            for (m = 0; m < ns; ++m) {
+                mn.x += sn[m].x; mn.y += sn[m].y;
+                mu += su[m]; mq += sq[m];
+            }
+            printf("  [%s] samples=%zu mean_n=(%.4f,%.4f) mean_u=%.4f mean_q=%.4f\n", k.name, ns,
+                   mn.x / ns, mn.y / ns, mu / ns, mq / ns);
+        }
+        CHECK(geomlib_mcgp2d_bvc_eval(b, pts, (size_t)np, vals.data(), k.theta > 0.0f ? theta : 0.0f) == GEOMLIB_MCGP_SUCCESS);
+        for (i = 0; i < np; ++i) {
+            double ex = c.exact_u(pts[i]);
+            double rel = fabs(vals[i] - ex) / fmax(fabs(ex), 0.25);
+            sum += rel;
+            mx = fmax(mx, rel);
+        }
+        printf("  %s mean %6.2f%%  max %6.2f%%  (tol %.2f%%)%s\n", k.name, 100.0 * sum / np, 100.0 * mx,
+               100.0 * tol, sum / np < tol ? "  OK" : "  OVER");
+        CHECK(sum / np < tol);
+        geomlib_mcgp2d_bvc_free(b);
+    }
+}
+
 int main() {
     /* Bessel functions against reference values. */
     CHECK(fabs(geomlib_bessel_i0(1.0) - 1.2660658777) < 1e-6);
@@ -119,31 +222,20 @@ int main() {
         for (int i = 0; i < 3; ++i) CHECK(g1[i].x == g8[i].x && g1[i].y == g8[i].y);
     }
 
-    /* BVC: build and evaluate on the Laplace problem. */
+    /* BVC accuracy harness on the circle (all Dirichlet). */
     {
-        geomlib_mcgp2d_problem pb = {g_saddle, NULL, NULL, 0.0f, NULL};
+        const geomlib_vec2 bq[4] = {{0.3f, 0.2f}, {-0.5f, 0.1f}, {0.1f, -0.7f}, {0.0f, 0.0f}};
         geomlib_mcgp_params bp = pr;
-        bp.walks = getenv("W") ? pr.walks : 2048;
-        geomlib_mcgp2d_bvc *bvc = geomlib_mcgp2d_bvc_build(sc, &pb, &bp, 256, 0.02f);
-        CHECK(bvc != NULL);
-        if (bvc) {
-            const geomlib_vec2 *pos;
-            const geomlib_vec2 *nrm;
-            const float *u, *q;
-            size_t ns = geomlib_mcgp2d_bvc_samples(bvc, &pos, &nrm, &u, &q);
-            CHECK(ns > 0);
-            printf("bvc samples: %zu\n", ns);
-            const geomlib_vec2 eq[3] = {{0.3f, 0.2f}, {-0.5f, 0.1f}, {0.1f, -0.7f}};
-            float bv[3];
-            CHECK(geomlib_mcgp2d_bvc_eval(bvc, eq, 3, bv, 0.3f) == GEOMLIB_MCGP_SUCCESS);
-            for (int i = 0; i < 3; ++i) {
-                double ex = eq[i].x * eq[i].x - eq[i].y * eq[i].y;
-                printf("bvc x=(%5.2f,%5.2f) u=%.4f exact=%.4f\n", eq[i].x, eq[i].y, bv[i], ex);
-                /* BVC implementation is approximate; just check it produces finite values. */
-                CHECK(isfinite(bv[i]));
-            }
-            geomlib_mcgp2d_bvc_free(bvc);
-        }
+        BvcCase cases[] = {
+            {"saddle x^2-y^2", sc, {g_saddle, NULL, NULL, 0.0f, NULL}, ex_saddle, gr_saddle},
+            {"linear x", sc, {g_x, NULL, NULL, 0.0f, NULL}, ex_x, gr_x},
+            {"constant 1", sc, {g_one, NULL, NULL, 0.0f, NULL}, ex_one, gr_zero},
+            {"screened exp", sc, {g_expx, NULL, NULL, BVC_LAM * BVC_LAM, &BVC_LAM}, ex_exp, gr_exp},
+        };
+        bp.walks = getenv("W") ? pr.walks : 512;
+        for (BvcCase &c : cases) bvc_harness(c, bq, 4, bvc_sample_count(), bp, "");
+        /* Cheap high-resolution check of formula + quadrature + tree. */
+        bvc_harness(cases[0], bq, 4, 2048, bp, "strict", true);
     }
 
     /* Determinism across thread counts. */
@@ -188,6 +280,12 @@ int main() {
             double ex = mq[i].x + mq[i].y;
             printf("mixed x+y              x=(%5.2f,%5.2f) u=%.4f exact=%.4f se=%.4f\n", mq[i].x, mq[i].y, val[i], ex, se[i]);
             CHECK(fabs(val[i] - ex) < 4 * se[i] + 0.02);
+        }
+        {
+            geomlib_mcgp_params bp = pr;
+            BvcCase c = {"mixed x+y", ms, pb, ex_xy, gr_xy};
+            bp.walks = getenv("W") ? pr.walks : 512;
+            bvc_harness(c, mq, 3, bvc_sample_count(), bp, "");
         }
         geomlib_mcgp2d_scene_free(ms);
     }

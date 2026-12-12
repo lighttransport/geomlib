@@ -117,12 +117,36 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
                                              const geomlib_mcgp_params *params,
                                              size_t samples, float offset);
 
+/**
+ * Diagnostic options for geomlib_mcgp2d_bvc_build_ex. The exact-data
+ * overrides let tests separate the walk estimator error (q from gradients,
+ * u from walks) from quadrature and representation-formula error. Every
+ * field may be NULL for the default behavior.
+ */
+typedef struct geomlib_mcgp2d_bvc_opts {
+    /** Exact gradient: when set, q = grad(x) · n on Dirichlet samples. */
+    geomlib_vec2 (*exact_grad)(geomlib_vec2 x, void *user);
+    /** Exact boundary value: when set, replaces u on every sample. */
+    float (*exact_u)(geomlib_vec2 x, geomlib_vec2 n, int is_neumann, void *user);
+    void *user;
+} geomlib_mcgp2d_bvc_opts;
+
+/**
+ * As geomlib_mcgp2d_bvc_build, with diagnostic overrides. opts == NULL is
+ * identical to geomlib_mcgp2d_bvc_build.
+ */
+geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build_ex(const geomlib_mcgp2d_scene *scene,
+                                               const geomlib_mcgp2d_problem *problem,
+                                               const geomlib_mcgp_params *params,
+                                               size_t samples, float offset,
+                                               const geomlib_mcgp2d_bvc_opts *opts);
+
 /** Free a BVC. */
 void geomlib_mcgp2d_bvc_free(geomlib_mcgp2d_bvc *cache);
 
 /**
  * Evaluate u at n points using the cached boundary samples and Barnes-Hut
- * tree. theta is the opening angle (0 = exact sum, 0.25 = default). Returns
+ * tree. theta is the opening angle (0 = exact sum, 0.2 recommended). Returns
  * GEOMLIB_MCGP_SUCCESS or an error code.
  */
 int geomlib_mcgp2d_bvc_eval(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 *points, size_t n,

@@ -1064,13 +1064,39 @@ static void bh2_moments(struct geomlib_mcgp2d_bvc *c, uint32_t id) {
     }
 }
 
-/* Sample boundary points on Dirichlet and Neumann segments. */
-static void bvc2d_sample_segments(geomlib_mcgp2d_bvc *c, const seg_set *ss, int is_dir,
-                                  size_t count, float offset, geomlib_pcg32 *rng) {
+/* ---------------------------------------------------------------------------
+ * Point-in-domain test (even-odd rule over both boundary sets, so segment
+ * orientation does not matter).
+ * ------------------------------------------------------------------------- */
+
+static int seg_crossings(const seg_set *s, geomlib_vec2 p) {
     size_t i;
+    int count = 0;
+    for (i = 0; i < s->n; ++i) {
+        geomlib_vec2 a = s->a[i], b = s->b[i];
+        if ((a.y > p.y) != (b.y > p.y)) {
+            float t = (p.y - a.y) / (b.y - a.y);
+            if (p.x < a.x + t * (b.x - a.x)) ++count;
+        }
+    }
+    return count;
+}
+
+static int scene_inside(const geomlib_mcgp2d_scene *s, geomlib_vec2 p) {
+    return (seg_crossings(&s->dir, p) + seg_crossings(&s->neu, p)) & 1;
+}
+
+/* Sample boundary points on Dirichlet and Neumann segments. Samples lie on
+ * the boundary; normals point outward (Dirichlet ones are oriented with the
+ * inside test, Neumann ones come from the domain-on-the-left convention). */
+static void bvc2d_sample_segments(geomlib_mcgp2d_bvc *c, const geomlib_mcgp2d_scene *sc,
+                                  const seg_set *ss, int is_dir,
+                                  size_t count, float offset, geomlib_pcg32 *rng) {
+    size_t i, start = c->n;
     if (!count || !ss->n || ss->total_length <= 0.0) return;
     for (i = 0; i < count; ++i) {
-        double u = geomlib_pcg32_nextd(rng) * ss->total_length;
+        /* Stratified by arc length: one sample per equal-length stratum. */
+        double u = ((double)i + geomlib_pcg32_nextd(rng)) * (ss->total_length / (double)count);
         size_t j;
         float t, len;
         geomlib_vec2 a, b, nrm, p;
@@ -1082,16 +1108,23 @@ static void bvc2d_sample_segments(geomlib_mcgp2d_bvc *c, const seg_set *ss, int 
         a = ss->a[j]; b = ss->b[j];
         p.x = a.x + t * (b.x - a.x);
         p.y = a.y + t * (b.y - a.y);
-        nrm.x = -(b.y - a.y); nrm.y = b.x - a.x;
+        nrm.x = b.y - a.y; nrm.y = -(b.x - a.x); /* outward: domain on the left */
         len = sqrtf(nrm.x * nrm.x + nrm.y * nrm.y);
         if (len > 0.0f) { nrm.x /= len; nrm.y /= len; }
-        c->pos[c->n].x = p.x - offset * nrm.x;
-        c->pos[c->n].y = p.y - offset * nrm.y;
+        if (is_dir) {
+            geomlib_vec2 pp = {p.x + offset * nrm.x, p.y + offset * nrm.y};
+            geomlib_vec2 pm = {p.x - offset * nrm.x, p.y - offset * nrm.y};
+            int in_p = scene_inside(sc, pp), in_m = scene_inside(sc, pm);
+            if (in_p == in_m) continue; /* no clear interior side */
+            if (in_p) { nrm.x = -nrm.x; nrm.y = -nrm.y; }
+        }
+        c->pos[c->n] = p;
         c->nrm[c->n] = nrm;
         c->dir[c->n] = (uint8_t)is_dir;
-        c->w[c->n] = len / ss->total_length;
         ++c->n;
     }
+    /* Samples are uniform by arc length: each represents L / kept. */
+    for (i = start; i < c->n; ++i) c->w[i] = ss->total_length / (double)(c->n - start);
 }
 
 /* Distance from point to Neumann boundary. */
@@ -1099,16 +1132,17 @@ static float neumann2d_distance(const geomlib_mcgp2d_scene *s, geomlib_vec2 p) {
     return s->neu.n ? seg_closest(&s->neu, p, NULL) : FLT_MAX;
 }
 
-geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
-                                             const geomlib_mcgp2d_problem *problem,
-                                             const geomlib_mcgp_params *params,
-                                             size_t samples, float offset) {
+geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build_ex(const geomlib_mcgp2d_scene *scene,
+                                               const geomlib_mcgp2d_problem *problem,
+                                               const geomlib_mcgp_params *params,
+                                               size_t samples, float offset,
+                                               const geomlib_mcgp2d_bvc_opts *opts) {
     geomlib_mcgp2d_bvc *c;
     geomlib_pcg32 rng;
     geomlib_vec2 *probe = NULL;
     float *uval = NULL, *delta = NULL;
     double ld = 0.0, ln = 0.0;
-    size_t i, nd, nn, nprobe_d = 0, nprobe_n = 0;
+    size_t i, nd, nn;
     int ok = 1;
     if (!scene || !problem || !params || !problem->dirichlet || !(problem->screening >= 0.0f) || !samples || !params->walks)
         return NULL;
@@ -1139,8 +1173,8 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
         goto done;
     }
     geomlib_pcg32_init(&rng, params->seed ^ 0xB5C0FBCFEC4D3B2Full, 0x6A09E667F3BCC909ull);
-    bvc2d_sample_segments(c, &scene->dir, 1, nd, offset, &rng);
-    if (nn) bvc2d_sample_segments(c, &scene->neu, 0, nn, offset, &rng);
+    bvc2d_sample_segments(c, scene, &scene->dir, 1, nd, offset, &rng);
+    if (nn) bvc2d_sample_segments(c, scene, &scene->neu, 0, nn, offset, &rng);
 
     /* Adaptive offset near Neumann edges: shrink offset to keep gradient ball clear. */
     if (scene->neu.n) {
@@ -1153,76 +1187,50 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
             }
         }
     }
-    for (i = 0; i < c->n; ++i) {
-        float d = offset;
-        if (delta && c->dir[i]) d = delta[i];
-        geomlib_vec2 pr_ = {c->pos[i].x - d * c->nrm[i].x, c->pos[i].y - d * c->nrm[i].y};
-        if (c->dir[i]) {
-            c->u[i] = problem->dirichlet(c->pos[i], problem->user);
-            probe[nprobe_d++] = pr_;
-        } else {
-            c->q[i] = problem->neumann ? problem->neumann(c->pos[i], c->nrm[i], problem->user) : 0.0f;
-        }
-    }
-    for (i = 0; i < c->n; ++i)
-        if (!c->dir[i]) {
-            geomlib_vec2 pr_ = {c->pos[i].x - offset * c->nrm[i].x, c->pos[i].y - offset * c->nrm[i].y};
-            probe[nprobe_d + nprobe_n++] = pr_;
-        }
-    if (nprobe_n && geomlib_mcgp2d_solve(scene, problem, params, probe + nprobe_d, nprobe_n, uval, NULL) != GEOMLIB_MCGP_SUCCESS) {
-        ok = 0;
-        goto done;
-    }
-    if (nprobe_d) {
-        /* Richardson extrapolation for q with adaptive offset. */
-        geomlib_vec2 *p2 = (geomlib_vec2 *)malloc(nprobe_d * sizeof(geomlib_vec2));
-        geomlib_vec2 *g1 = (geomlib_vec2 *)malloc(nprobe_d * sizeof(geomlib_vec2));
-        geomlib_vec2 *g2 = (geomlib_vec2 *)malloc(nprobe_d * sizeof(geomlib_vec2));
-        float *delta_d = (float *)malloc(nprobe_d * sizeof(float));
-        size_t kd = 0;
-        for (i = 0; i < c->n; ++i)
-            if (c->dir[i]) {
-                float d = delta ? delta[i] : offset;
-                delta_d[kd] = d;
-                p2[kd].x = c->pos[i].x - 2.0f * d * c->nrm[i].x;
-                p2[kd].y = c->pos[i].y - 2.0f * d * c->nrm[i].y;
-                ++kd;
-            }
-        if (!p2 || !g1 || !g2 || !delta_d) {
-            free(p2); free(g1); free(g2); free(delta_d);
-            ok = 0;
-            goto done;
-        }
-        if (geomlib_mcgp2d_solve_gradient(scene, problem, params, probe, nprobe_d, g1) != GEOMLIB_MCGP_SUCCESS ||
-            geomlib_mcgp2d_solve_gradient(scene, problem, params, p2, nprobe_d, g2) != GEOMLIB_MCGP_SUCCESS) {
-            free(p2); free(g1); free(g2); free(delta_d);
-            ok = 0;
-            goto done;
-        }
-        kd = 0;
-        for (i = 0; i < c->n; ++i)
-            if (c->dir[i]) {
-                float q1 = g1[kd].x * c->nrm[i].x + g1[kd].y * c->nrm[i].y;
-                float q2 = g2[kd].x * c->nrm[i].x + g2[kd].y * c->nrm[i].y;
-                float d = delta_d[kd];
-                /* Richardson extrapolation: q ≈ 2*q(δ) - q(2δ) removes O(δ) bias.
-                 * Skip if gradients are NaN or if offset was shrunk significantly. */
-                if (isfinite(q1) && isfinite(q2) && d >= 0.5f * offset) {
-                    c->q[i] = 2.0f * q1 - q2;
-                } else if (isfinite(q1)) {
-                    c->q[i] = q1;
-                } else {
-                    c->q[i] = 0.0f;
-                }
-                ++kd;
-            }
-        free(p2); free(g1); free(g2); free(delta_d);
-    }
+    /* Probes sit inside the domain, offset along the normal. The boundary
+     * value is known exactly on Dirichlet samples, so q from a one-sided
+     * difference: q = (g - u(x - δn)) / δ + O(δ). On Neumann samples both
+     * q (given) and u (from the walk at the probe) are needed:
+     * u(x) ≈ u(x - δn) + δ q. */
     {
-        size_t kn = 0;
+        size_t k = 0;
         for (i = 0; i < c->n; ++i) {
-            if (!c->dir[i]) c->u[i] = uval[kn++] + offset * c->q[i];
+            float d = (delta && c->dir[i]) ? delta[i] : offset;
+            probe[k].x = c->pos[i].x - d * c->nrm[i].x;
+            probe[k].y = c->pos[i].y - d * c->nrm[i].y;
+            if (c->dir[i]) c->u[i] = problem->dirichlet(c->pos[i], problem->user);
+            else c->q[i] = problem->neumann ? problem->neumann(c->pos[i], c->nrm[i], problem->user) : 0.0f;
+            ++k;
         }
+        if (k && !(opts && opts->exact_u && opts->exact_grad) &&
+            geomlib_mcgp2d_solve(scene, problem, params, probe, k, uval, NULL) != GEOMLIB_MCGP_SUCCESS) {
+            ok = 0;
+            goto done;
+        }
+        k = 0;
+        for (i = 0; i < c->n; ++i) {
+            float d = (delta && c->dir[i]) ? delta[i] : offset;
+            if (c->dir[i]) {
+                if (!(opts && opts->exact_grad)) c->q[i] = (c->u[i] - uval[k]) / d;
+            } else if (!(opts && opts->exact_u)) {
+                c->u[i] = uval[k] + d * c->q[i];
+            }
+            ++k;
+        }
+    }
+
+    /* Diagnostic overrides: exact boundary data instead of walk estimates. */
+    if (opts && opts->exact_grad) {
+        for (i = 0; i < c->n; ++i) {
+            if (c->dir[i]) {
+                geomlib_vec2 g = opts->exact_grad(c->pos[i], opts->user);
+                c->q[i] = g.x * c->nrm[i].x + g.y * c->nrm[i].y;
+            }
+        }
+    }
+    if (opts && opts->exact_u) {
+        for (i = 0; i < c->n; ++i)
+            c->u[i] = opts->exact_u(c->pos[i], c->nrm[i], c->dir[i] ? 0 : 1, opts->user);
     }
 
     /* Source quadrature: 2D jittered grid. */
@@ -1294,8 +1302,8 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
             c->it_s[i] = w * c->q[src];
             c->it_du[2 * i] = w * c->u[src] * c->nrm[src].x;
             c->it_du[2 * i + 1] = w * c->u[src] * c->nrm[src].y;
-            c->it_dn[2 * i] = c->dir[src] ? 0.0 : w * c->nrm[src].x;
-            c->it_dn[2 * i + 1] = c->dir[src] ? 0.0 : w * c->nrm[src].y;
+            c->it_dn[2 * i] = w * c->nrm[src].x;
+            c->it_dn[2 * i + 1] = w * c->nrm[src].y;
             c->it_neu[i] = c->dir[src] ? 0 : 1;
             c->it_u[i] = c->u[src];
         }
@@ -1312,6 +1320,13 @@ done:
         return NULL;
     }
     return c;
+}
+
+geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
+                                             const geomlib_mcgp2d_problem *problem,
+                                             const geomlib_mcgp_params *params,
+                                             size_t samples, float offset) {
+    return geomlib_mcgp2d_bvc_build_ex(scene, problem, params, samples, offset, NULL);
 }
 
 void geomlib_mcgp2d_bvc_free(geomlib_mcgp2d_bvc *cache) {
@@ -1367,7 +1382,7 @@ static void bh2_eval_node(const geomlib_mcgp2d_bvc *c, uint32_t id, const double
             /* Taylor expansion in y about the centre to second order.
              * 2D Green's function: G = k * K0(λr) for screened, G = k * (-ln r) for Laplace.
              * ∇_y G = d * F where F involves K1. */
-            double r = sqrt(r2), r3 = r2 * r, r5 = r3 * r2;
+            double r = sqrt(r2), r3 = r2 * r;
             double G, F, F0, H2, H20;
             double dQd = 0.0, dMd = 0.0, dNd = 0.0;
             int u_, v_;
@@ -1484,9 +1499,14 @@ int geomlib_mcgp2d_bvc_eval(const geomlib_mcgp2d_bvc *cache, const geomlib_vec2 
                 cval = u_near;
             }
         }
-        /* Representation formula: u(x) = c + ∫ G q dy - ∫ ∂G/∂n u dy + c ∫ ∂G/∂n_n dy + source
-         * The double layer integral of the normal is -1 for interior points, so c*dbl_1 compensates. */
-        values[i] = (float)(cval + a.single - a.dbl_u + cval * a.dbl_1);
+        /* Representation formula: u(x) = ∫ G q dy - ∫ ∂G/∂n u dy, exact for
+         * interior points. For the Laplace kernel the double layer of the
+         * normal is -1, so cval(1 + dbl_1) is a zero-mean control variate
+         * (it also handles the jump near the boundary). The screened kernel
+         * has 1 + ∫∂G/∂n = λ²∫G dA ≠ 0, so the correction is only valid
+         * for λ = 0. */
+        values[i] = (float)(a.single - a.dbl_u +
+                           (cache->lam > 0.0 ? 0.0 : cval * (1.0 + a.dbl_1)));
         /* Add source contribution. */
         if (cache->nv && cache->vpos && cache->vwf) {
             size_t k;
