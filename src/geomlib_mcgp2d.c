@@ -1203,9 +1203,17 @@ geomlib_mcgp2d_bvc *geomlib_mcgp2d_bvc_build(const geomlib_mcgp2d_scene *scene,
         for (i = 0; i < c->n; ++i)
             if (c->dir[i]) {
                 float q1 = g1[kd].x * c->nrm[i].x + g1[kd].y * c->nrm[i].y;
-                /* Skip Richardson extrapolation for now - it's producing NaN. */
-                /* Guard against NaN gradients. */
-                c->q[i] = isfinite(q1) ? q1 : 0.0f;
+                float q2 = g2[kd].x * c->nrm[i].x + g2[kd].y * c->nrm[i].y;
+                float d = delta_d[kd];
+                /* Richardson extrapolation: q ≈ 2*q(δ) - q(2δ) removes O(δ) bias.
+                 * Skip if gradients are NaN or if offset was shrunk significantly. */
+                if (isfinite(q1) && isfinite(q2) && d >= 0.5f * offset) {
+                    c->q[i] = 2.0f * q1 - q2;
+                } else if (isfinite(q1)) {
+                    c->q[i] = q1;
+                } else {
+                    c->q[i] = 0.0f;
+                }
                 ++kd;
             }
         free(p2); free(g1); free(g2); free(delta_d);
