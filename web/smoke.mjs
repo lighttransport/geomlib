@@ -932,6 +932,14 @@ check(aniso && aniso.vertices > 0 && aniso.triangles > 0,
 const quads = m.remeshToQuads(m.createPlane(1, 1, 4));
 check(quads.success && quads.quads > 0,
       'quad remeshing produces quads in WASM');
+check(2 * quads.quads + quads.triangles === quads.inputTriangles,
+      'quad remeshing conserves elements (2Q + T = input triangles)');
+check(quads.isManifold && quads.isOriented && quads.eulerCharacteristic === 1,
+      'quad remeshing of a disk is a manifold disk');
+check(quads.boundaryEdges > 0 && quads.allQuadRatio >= 0 && quads.allQuadRatio <= 1,
+      'quad remeshing reports boundary and quad ratio');
+check(quads.minScaledJacobian > 0 && quads.meanScaledJacobian >= quads.minScaledJacobian,
+      'quad remeshing reports positive Jacobian statistics');
 
 // RANSAC plane detection
 const planeCloud = new m.PointCloud();

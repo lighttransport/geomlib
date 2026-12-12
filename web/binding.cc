@@ -4605,8 +4605,22 @@ val remeshToQuads(const Mesh& mesh) {
     int rc = geomlib_remesh_to_quads(&mesh.mesh, nullptr, &result);
     val out = val::object();
     out.set("success", rc == GEOMLIB_MESH_SUCCESS);
+    out.set("inputTriangles", static_cast<int>(mesh.mesh.triangle_count));
     out.set("quads", static_cast<int>(result.quad_count));
     out.set("triangles", static_cast<int>(result.triangle_count));
+    out.set("vertices", static_cast<int>(result.vertex_count));
+    geomlib_quadmesh_stats st = {};
+    if (rc == GEOMLIB_MESH_SUCCESS &&
+        geomlib_quadmesh_compute_stats(&result, &st) == GEOMLIB_MESH_SUCCESS) {
+        out.set("allQuadRatio", st.all_quad_ratio);
+        out.set("boundaryEdges", static_cast<int>(st.boundary_edges));
+        out.set("nonmanifoldEdges", static_cast<int>(st.nonmanifold_edges));
+        out.set("eulerCharacteristic", static_cast<int>(st.euler_characteristic));
+        out.set("isManifold", st.is_manifold != 0);
+        out.set("isOriented", st.is_oriented != 0);
+        out.set("minScaledJacobian", st.min_scaled_jacobian);
+        out.set("meanScaledJacobian", st.mean_scaled_jacobian);
+    }
     geomlib_quadmesh_free(&result);
     return out;
 }
