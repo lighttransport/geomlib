@@ -25,7 +25,12 @@ field-aligned pipeline:
   `geomlib_transport_angle`;
 - seed from principal curvature (soft pull), with boundary vertices aligned to
   their boundary edge;
-- Jacobi relaxation of the transported angle differences modulo 90 degrees.
+- smoothed in the complex representation `psi = exp(i 4 theta)`, where the
+  90-degree ambiguity vanishes: power iteration
+  `psi <- normalize((Lc + mu)^-1 mu psi)` on the connection Laplacian `Lc`
+  (SPD because `mu > 0`), which converges to the smoothest unit field allowed
+  by the connection. This replaced a Jacobi relaxation of wrapped angle
+  differences that could stall in rough local minima.
 
 The field is a 4-RoSy representative direction per vertex; it is meaningful up
 to 90-degree rotations.

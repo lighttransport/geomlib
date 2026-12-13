@@ -10,6 +10,7 @@
 
 #include "geomlib/geomlib_cross_field.h"
 #include "geomlib/geomlib_curvature.h"
+#include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
 
 #include <float.h>
@@ -289,18 +290,10 @@ static uint8_t *boundary_vertices(const geomlib_trimesh *mesh)
     return isb;
 }
 
-/* Nearest representative of a modulo q. */
-static float wrap90_nearest(float a)
-{
-    float q = PI_F * 0.5f;
-    float k = floorf(a / q + 0.5f);
-    return a - k * q;
-}
-
 int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                                       geomlib_orientation_field *out)
 {
-    size_t V, i, iter;
+    size_t V, i;
     geomlib_vec3 *nrm = NULL, *t1s = NULL, *t2s = NULL;
     float *theta = NULL, *seed = NULL, *pull = NULL;
     uint8_t *isb = NULL;
@@ -395,32 +388,133 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
         }
     }
 
-    /* Smoothed by parallel transport with the 90-degree quotient. */
-    for (iter = 0; iter < 500; ++iter) {
-        size_t k;
-        float maxd = 0.0f;
-        float *acc = (float *)calloc(V, sizeof(float));
-        uint32_t *cnt = (uint32_t *)calloc(V, sizeof(uint32_t));
-        if (!acc || !cnt) { free(acc); free(cnt); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    /* Smooth the field in the complex representation psi = exp(i 4 theta),
+     * where the 90-degree ambiguity is gone and smoothness is linear:
+     *
+     *     min sum_edges |psi_b - R(4 dab) psi_a|^2 + mu sum_i |psi_i - seed_i|^2.
+     *
+     * The normal equations are SPD (mu > 0) and are solved with CG; psi is
+     * then normalized back to unit length. This replaces the former angle
+     * Jacobi iteration, which could stall in rough local minima. */
+    {
+        geomlib_spmat A = {0};
+        geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
+        uint32_t *rows = NULL, *cols = NULL;
+        double *vals = NULL, *rhs = NULL, *x = NULL;
+        size_t nnz = 0, cap = 0, k;
+        int push_rc = GEOMLIB_MESH_SUCCESS;
+        float *cr = (float *)malloc((ne ? ne : 1) * sizeof(float));
+        float *ci = (float *)malloc((ne ? ne : 1) * sizeof(float));
+        if (!cr || !ci) { free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
         for (k = 0; k < ne; ++k) {
+            float dab = transport_angle(nrm, t1s, t2s, mesh->vertices, ea[k], eb[k]);
+            cr[k] = cosf(4.0f * dab);
+            ci[k] = sinf(4.0f * dab);
+        }
+        cap = 8 * ne + 4 * V + 8;
+        rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+        cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+        vals = (double *)malloc(cap * sizeof(double));
+        rhs = (double *)calloc(2 * V, sizeof(double));
+        x = (double *)calloc(2 * V, sizeof(double));
+        if (!rows || !cols || !vals || !rhs || !x) {
+            free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done;
+        }
+#define ORIENT_PUSH(r, c, val)                                                   \
+        do {                                                                    \
+            if (nnz == cap) {                                                   \
+                cap *= 2;                                                       \
+                rows = (uint32_t *)realloc(rows, cap * sizeof(uint32_t));        \
+                cols = (uint32_t *)realloc(cols, cap * sizeof(uint32_t));        \
+                vals = (double *)realloc(vals, cap * sizeof(double));            \
+                if (!rows || !cols || !vals) { push_rc = GEOMLIB_MESH_ERROR_MEMORY; } \
+            }                                                                   \
+            if (push_rc == GEOMLIB_MESH_SUCCESS) {                              \
+                rows[nnz] = (r); cols[nnz] = (c); vals[nnz] = (val); ++nnz;      \
+            }                                                                   \
+        } while (0)
+        for (k = 0; k < ne && push_rc == GEOMLIB_MESH_SUCCESS; ++k) {
             uint32_t a = ea[k], b = eb[k];
-            float dab = transport_angle(nrm, t1s, t2s, mesh->vertices, a, b);
-            acc[b] += wrap90_nearest(theta[a] - dab - theta[b]);
-            cnt[b]++;
-            acc[a] += wrap90_nearest(theta[b] + dab - theta[a]);
-            cnt[a]++;
+            double c = cr[k], s = ci[k];
+            /* R maps a's frame to b's: blocks a-a, b-b (+1) and the
+             * off-diagonal -R^T / -R. */
+            ORIENT_PUSH(2 * a, 2 * a, 1.0);
+            ORIENT_PUSH(2 * a + 1, 2 * a + 1, 1.0);
+            ORIENT_PUSH(2 * b, 2 * b, 1.0);
+            ORIENT_PUSH(2 * b + 1, 2 * b + 1, 1.0);
+            ORIENT_PUSH(2 * b, 2 * a, -c);
+            ORIENT_PUSH(2 * b, 2 * a + 1, -s);
+            ORIENT_PUSH(2 * b + 1, 2 * a, s);
+            ORIENT_PUSH(2 * b + 1, 2 * a + 1, -c);
+            ORIENT_PUSH(2 * a, 2 * b, -c);
+            ORIENT_PUSH(2 * a, 2 * b + 1, s);
+            ORIENT_PUSH(2 * a + 1, 2 * b, -s);
+            ORIENT_PUSH(2 * a + 1, 2 * b + 1, -c);
         }
-        for (i = 0; i < V; ++i) {
-            float d;
-            if (!cnt[i]) continue;
-            d = 0.5f * acc[i] / (float)cnt[i];
-            d += pull[i] * wrap90_nearest(seed[i] - theta[i]);
-            theta[i] += 0.5f * d;
-            if (fabsf(d) > maxd) maxd = fabsf(d);
+        for (i = 0; i < V && push_rc == GEOMLIB_MESH_SUCCESS; ++i) {
+            double mu = 0.05 + (double)pull[i];
+            ORIENT_PUSH(2 * i, 2 * i, mu);
+            ORIENT_PUSH(2 * i + 1, 2 * i + 1, mu);
+            rhs[2 * i] = mu * cos(4.0 * (double)seed[i]);
+            rhs[2 * i + 1] = mu * sin(4.0 * (double)seed[i]);
         }
-        free(acc);
-        free(cnt);
-        if (maxd < 1e-5f) break;
+#undef ORIENT_PUSH
+        free(cr);
+        free(ci);
+        if (push_rc != GEOMLIB_MESH_SUCCESS) { rc = push_rc; goto orient_cleanup; }
+        rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, 2 * V, 2 * V, &A);
+        if (rc != GEOMLIB_SPARSE_SUCCESS) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
+        sp.tolerance = 1e-6;
+        /* Power iteration psi <- normalize((Lc + mu)^-1 mu psi). It converges
+         * to the smoothest unit field allowed by the connection, i.e. the
+         * smallest eigenvector of the connection Laplacian. */
+        {
+            double *psi = (double *)malloc(2 * V * sizeof(double));
+            int it;
+            if (!psi) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
+            for (i = 0; i < V; ++i) {
+                psi[2 * i] = cos(4.0 * (double)seed[i]);
+                psi[2 * i + 1] = sin(4.0 * (double)seed[i]);
+            }
+            for (it = 0; it < 50; ++it) {
+                double maxd = 0.0;
+                if (geomlib_solve_cg_sparse(&A, rhs, x, &sp) != GEOMLIB_SPARSE_SUCCESS) {
+                    rc = GEOMLIB_MESH_ERROR_INVALID;
+                    free(psi);
+                    goto orient_cleanup;
+                }
+                for (i = 0; i < V; ++i) {
+                    double nx = x[2 * i], ny = x[2 * i + 1];
+                    double len = sqrt(nx * nx + ny * ny);
+                    double dr, di;
+                    if (len < 1e-12) { nx = psi[2 * i]; ny = psi[2 * i + 1]; len = 1.0; }
+                    nx /= len; ny /= len;
+                    dr = fabs(nx - psi[2 * i]);
+                    di = fabs(ny - psi[2 * i + 1]);
+                    if (dr + di > maxd) maxd = dr + di;
+                    psi[2 * i] = nx; psi[2 * i + 1] = ny;
+                    /* rhs for the next solve is mu * psi */
+                    x[2 * i] = 0.0; x[2 * i + 1] = 0.0;
+                }
+                if (maxd < 1e-7) break;
+                /* rebuild rhs = mu * psi, warm start from psi */
+                for (i = 0; i < 2 * V; ++i) rhs[i] = 0.0;
+                for (i = 0; i < V; ++i) {
+                    double mu = 0.05 + (double)pull[i];
+                    rhs[2 * i] = mu * psi[2 * i];
+                    rhs[2 * i + 1] = mu * psi[2 * i + 1];
+                    x[2 * i] = psi[2 * i];
+                    x[2 * i + 1] = psi[2 * i + 1];
+                }
+            }
+            for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
+            free(psi);
+        }
+        rc = GEOMLIB_MESH_SUCCESS;
+orient_cleanup:
+        geomlib_spmat_free(&A);
+        free(rows); free(cols); free(vals); free(rhs); free(x);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
 
     for (i = 0; i < V; ++i) {

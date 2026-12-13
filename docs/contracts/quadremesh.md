@@ -184,9 +184,11 @@ Jacobian / mean planarity error / Hausdorff upper):
 Pieces in place:
 - cut graph, seam-tip unpinching, simple boundary walk;
 - 4-RoSy orientation field with parallel transport;
-- singularity detection from the field holonomy (quarter indices summing to
-  4*chi, verified on the sphere) and branch cuts from singular vertices to the
-  seam;
+- singularity detection from the field holonomy (quarter indices; the sum
+  equals `4*chi` only where the field is smooth enough that the per-edge
+  branch wrapping is unambiguous - it is exact on the torus fixture, while
+  rough fans on the sphere still mis-count) and branch cuts from singular
+  vertices to the seam;
 - per-triangle rotation combing, Poisson UV solve with an LSCM-derived
   boundary, grid-density normalization, post-relaxation with the seam locked.
 
@@ -196,6 +198,19 @@ parameterization (integer translations and rotations as explicit seam
 variables, then rounding) would remove the residual folding and the
 sheet-crossing quads. The branch cuts are the prerequisite for that and are
 already in place.
+
+Seamless attempt (measured 2026-12-14): per-sector UVs with explicit 90-degree
+rotation and integer translation transitions across every seam (penalty form
+with the translations eliminated, rounded greedily, then re-solved). The seam
+residual drops to 0.03 cells on average with the transitions enforced, but the
+map folds (78-151 of 224 sphere triangles, 493 of 1024 torus triangles) and
+extracts fewer quads than the current solve. The cause is upstream: the
+field's target gradients are dominated by their curl, so the least-squares UV
+collapses without the injective LSCM boundary that the current solve uses. The
+4-RoSy field is the blocker: it still carries 24 singular vertices on the
+sphere and 48 on the torus, and its quarter-index sum matches Poincare-Hopf
+only on the torus. The next step is a field solver with singularity
+constraints (or index-consistent transition rounding), not more UV tuning.
 
 Next steps to finish it:
 1. Seamless variables: per-sector UVs with integer translation/rotation

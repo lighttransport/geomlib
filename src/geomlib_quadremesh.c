@@ -2326,8 +2326,10 @@ static int fq_singular_vertices(const geomlib_trimesh *m,
             uint32_t a = ring[k], b = ring[(k + 1) % n];
             float da = 0.0f, db = 0.0f;
             if (field->count != V) continue;
-            if (geomlib_transport_angle(m, a, (uint32_t)v, &da) != GEOMLIB_MESH_SUCCESS) continue;
-            if (geomlib_transport_angle(m, b, (uint32_t)v, &db) != GEOMLIB_MESH_SUCCESS) continue;
+            /* transport_angle(a, b) maps b's frame into a's, so ask for
+             * (v, neighbour) to bring the neighbour's angle into v's frame. */
+            if (geomlib_transport_angle(m, (uint32_t)v, a, &da) != GEOMLIB_MESH_SUCCESS) continue;
+            if (geomlib_transport_angle(m, (uint32_t)v, b, &db) != GEOMLIB_MESH_SUCCESS) continue;
             {
                 /* Field angles in each vertex's own frame, transported into
                  * v's frame, then the 4-fold winding increment. */
