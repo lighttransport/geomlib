@@ -29,6 +29,38 @@ void geomlib_cross_field_free(geomlib_cross_field *f);
 int geomlib_compute_cross_field(const geomlib_trimesh *mesh,
                                 geomlib_cross_field *out);
 
+/* -------------------------------------------------------------------------
+ * Orientation field (4-RoSy) with parallel transport
+ *
+ * The representative direction per vertex is stored as a full tangent
+ * vector (not an angle in a partial frame), and angles are compared across
+ * edges after transporting the neighbour's frame along the edge, so the
+ * field is smooth in the geometric sense, not only modulo 90 degrees in
+ * unrelated frames.
+ * ------------------------------------------------------------------------- */
+
+typedef struct geomlib_orientation_field {
+    geomlib_vec3 *directions; /* unit tangent representative per vertex */
+    geomlib_vec3 *frame_x;    /* local tangent frame, first axis */
+    geomlib_vec3 *frame_y;    /* local tangent frame, second axis */
+    size_t count;
+} geomlib_orientation_field;
+
+geomlib_orientation_field geomlib_orientation_field_create(size_t count);
+void geomlib_orientation_field_free(geomlib_orientation_field *f);
+
+/* Compute the 4-RoSy orientation field: seeded from principal curvature (or
+ * the boundary direction on boundary vertices), then smoothed by iterated
+ * parallel transport with the 90-degree symmetry quotient. */
+int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
+                                      geomlib_orientation_field *out);
+
+/* Parallel-transport angle from the frame of vertex b into the frame of
+ * vertex a along edge (a, b), for the per-vertex frames built from the mesh
+ * normals. Exposed for testing the transport (holonomy checks). */
+int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
+                            float *angle_out);
+
 #ifdef __cplusplus
 }
 #endif
