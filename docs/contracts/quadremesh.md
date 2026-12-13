@@ -159,10 +159,50 @@ for large inputs.
 - A full minimum-cost perfect matching (Blossom-Quad) is future work.
 - Field-aligned resampling (Instant Meshes / QuadriFlow-style) is a separate
   experimental phase and is not part of this contract.
-- The local subdivision (`geomlib_quadmesh_local_subdivide`) creates T-junctions
-  where split quads meet unsplit quads, so the output is not edge-manifold. This
-  is acceptable for visualization and further processing but does not satisfy
-  `geomlib_quadmesh_validate`.
+- Local subdivision can leave transition triangles (odd `k`) and does not
+  improve valence; it is a refinement, not a remeshing.
+
+## Field-aligned quadrangulation (experimental)
+
+`geomlib_quadrangulate_field()` is the first R3 slice: it cuts the surface to
+a disk (`geomlib_compute_cut_graph` + `geomlib_cut_mesh`, with seam tips
+unpinched so the boundary walk is simple), builds a 4-RoSy orientation field
+(`geomlib_compute_orientation_field`), solves a Poisson system for UV
+coordinates whose gradient follows the combed field, and extracts the integer
+grid (a quad per covered UV cell, corners lifted to 3D barycentrically).
+
+Status: end-to-end and produces a valid manifold all-quad mesh, but not yet
+competitive with the triangle-pairing path. Fixture comparison (mean scaled
+Jacobian / mean planarity error / Hausdorff upper):
+
+| Fixture | Pairing path | Field pipeline |
+|---|---|---|
+| sphere | 96Q+32T, 0.659 / 0.00033 / 0.589 | 65Q, 0.576 / 0.01312 / 1.270 |
+| torus | 128Q, 0.703 / 0.00077 / 0.623 | 78Q, 0.680 / 0.02503 / 1.111 |
+| cube | 6Q, 0.828 / 0.00000 / 2.828 | 5Q, 0.770 / 0.16894 / 3.559 |
+
+Pieces in place:
+- cut graph, seam-tip unpinching, simple boundary walk;
+- 4-RoSy orientation field with parallel transport;
+- singularity detection from the field holonomy (quarter indices summing to
+  4*chi, verified on the sphere) and branch cuts from singular vertices to the
+  seam;
+- per-triangle rotation combing, Poisson UV solve with an LSCM-derived
+  boundary, grid-density normalization, post-relaxation with the seam locked.
+
+Remaining gap: the UV is still a single continuous function, so the rotational
+part of the field can only be absorbed along seams. A fully seamless
+parameterization (integer translations and rotations as explicit seam
+variables, then rounding) would remove the residual folding and the
+sheet-crossing quads. The branch cuts are the prerequisite for that and are
+already in place.
+
+Next steps to finish it:
+1. Seamless variables: per-sector UVs with integer translation/rotation
+   transition variables across seams.
+2. Round the translations (greedy or local search), re-solve, extract.
+3. Compare against the triangle-pairing path on the fixtures; keep the better
+   one as the default.
 
 ## Baseline Comparisons
 
@@ -184,5 +224,32 @@ EXTERNAL_RUNNERS="quadriflow|./run_quadriflow.sh {in} {out}" \
 
 Metrics: scaled Jacobian, planarity, aspect ratio, all-quad ratio, Hausdorff
 distance to input. Clean-room rule: do not read baseline source code.
+
+### Measured results
+
+Fixtures from `fixtures/make_fixtures.py` (sphere 224 tri, torus 256 tri,
+cube 12 tri), mean scaled Jacobian / planarity / irregular vertices:
+
+| Method | Sphere | Torus | Notes |
+|---|---|---|---|
+| geomlib (mixed) | 0.659 / 0.0008 / 2 | 0.703 / 0.0014 / 0 | 75% quads on the sphere |
+| QuadriFlow 1.0 | 0.803 / 0.0018 / 8 | 0.792 / 0.0018 / 18 | 100% quads |
+| CGAL 6.2.1 remesh | 0.968 / 0 / 129 | 0.963 / 0 / 128 | triangle-only |
+| CGAL → geomlib pairing | 0.557 / 0.0070 / 52 | 0.511 / 0.0149 / 45 | 100% / 87% quads |
+| Geogram 1.10.2 CVT | 0.974 / 0 / 128 | 0.974 / 0 / 128 | triangle-only |
+| Geogram → geomlib pairing | 0.590 / 0.0067 / 30 | 0.481 / 0.0140 / 36 | 100% / 86% quads |
+| libigl MIQ v2.4.0 | 0.699 / – / 9 | 0.665 / – / 22 | see below |
+
+QuadriFlow has the best quad Jacobian but many more irregular vertices;
+geomlib is the most planar and valence-regular. The triangle baselines are
+well-shaped by construction but only comparable after the pairing step.
+
+libigl MIQ (with CoMISo) is not a usable baseline at this resolution: the
+constrained integer rounding did not finish on the torus (2 h, 84 GB RSS) and
+the resulting UV map is folded, so the integer-grid extraction covers only a
+fraction of the surface (45/33/119 quads for the sphere/torus/cube, Hausdorff
+0.93/1.25/2.83). With `directRound` it terminates quickly, but the grid is
+coarser than the input mesh. A meaningful MIQ comparison needs a denser input
+and a better orientation field.
 
 

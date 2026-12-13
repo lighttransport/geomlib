@@ -369,6 +369,39 @@ static void test_cylinder_and_premesh(void)
     geomlib_trimesh_free(&sphere);
 }
 
+static void test_field_quadrangulation(void)
+{
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_quadrangulate_field(&sphere, &p, &out);
+    std::printf("field pipeline: rc=%d quads=%zu vertices=%zu\n", rc, out.quad_count, out.vertex_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "field pipeline succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        check(out.quad_count > 0, "field pipeline produces quads");
+        check(out.triangle_count == 0, "field pipeline output is all quads");
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        std::printf("field pipeline: validate=%d chi=%d nonmanifold=%zu boundary=%zu\n", vr,
+                    st.euler_characteristic, st.nonmanifold_edges, st.boundary_edges);
+        check(vr == GEOMLIB_MESH_SUCCESS, "field pipeline output is valid");
+        geomlib_quadmesh_free(&out);
+    }
+    /* Explicit quad size changes the resolution. */
+    {
+        geomlib_quadmesh coarse = {};
+        p.target_edge_length = 0.4f;
+        rc = geomlib_quadrangulate_field(&sphere, &p, &coarse);
+        check(rc == GEOMLIB_MESH_SUCCESS, "field pipeline with explicit size succeeds");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            std::printf("field pipeline (quad=0.4): quads=%zu\n", coarse.quad_count);
+            geomlib_quadmesh_free(&coarse);
+        }
+    }
+    geomlib_trimesh_free(&sphere);
+}
+
 int main(void)
 {
     test_grid();
@@ -377,6 +410,8 @@ int main(void)
     test_torus();
     test_odd_fan();
     test_cylinder_and_premesh();
+    test_field_quadrangulation();
+
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */
     {

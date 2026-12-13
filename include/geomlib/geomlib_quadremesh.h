@@ -146,6 +146,15 @@ int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
 int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                                      geomlib_quadmesh *out);
 
+/* Field-aligned quadrangulation: cut the surface to a disk, compute a
+ * 4-RoSy orientation field, solve for UV coordinates whose gradient follows
+ * the field (Poisson parameterization), and extract the integer grid. The
+ * quad size is params->target_edge_length, or the mean input edge length
+ * when 0. Output is an all-quad mesh; params may be NULL for defaults. */
+int geomlib_quadrangulate_field(const geomlib_trimesh *input,
+                                const geomlib_quadremesh_params *params,
+                                geomlib_quadmesh *output);
+
 #ifdef __cplusplus
 }
 #endif
