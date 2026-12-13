@@ -22,6 +22,24 @@
   local tangent frame per vertex and rest edges scaled to the [0,1] atlas.
 - Distortion statistics now report angle RMS, L2/Linf stretch and area RMS.
 
+## Cutting to a topological disk
+
+- `geomlib_compute_cut_graph()` builds a tree-cotree cut graph from the
+  interior edge graph: a primal spanning tree plus the leftover generators
+  (edges outside both the primal tree and a dual spanning tree), one per
+  handle and per extra boundary component (2g + b - 1), then prunes dangling
+  edges down to the 2-core (keeping at least one edge).
+- `geomlib_cut_mesh()` duplicates vertices per corner sector across the seam
+  edges and returns the mapping from cut vertices to input vertices. The
+  result is a disk with Euler characteristic 1.
+- Limitation: when a seam vertex has cut degree 1, the disk boundary visits it
+  twice (a pinched boundary). This is the standard representation of a tree
+  cut; corner-based UVs are needed downstream.
+
+Papers: Eppstein, "Dynamic generators of topologically embedded graphs"
+(tree-cotree); Erickson and Whittlesey, "Greedy optimal homotopy generators
+and shortest non-contractible cycles".
+
 ## API / constraints
 
 C11, double precision, uses the Wave 0 sparse module. WASM: yes.

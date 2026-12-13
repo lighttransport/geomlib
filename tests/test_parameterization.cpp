@@ -6,6 +6,12 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -44,6 +50,142 @@ static void check_uvs_valid(const geomlib_trimesh *m, const geomlib_uv_coords *u
     check(stats.area_distortion >= 0.0f && std::isfinite(stats.area_distortion), "area distortion finite");
     check(stats.stretch_L2 > 0.0f && std::isfinite(stats.stretch_L2), "stretch L2 positive");
     check(stats.angle_distortion >= 0.0f, "angle distortion non-negative");
+}
+
+static geomlib_trimesh make_torus(float R, float r, int nu, int nv)
+{
+    geomlib_trimesh m;
+    const float pi = 3.14159265f;
+    geomlib_trimesh_init(&m, (size_t)nu * nv, (size_t)nu * nv * 2);
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            float a = 2 * pi * i / nu, b = 2 * pi * j / nv;
+            float rr = R + r * cosf(b);
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create(rr * cosf(a), rr * sinf(a), r * sinf(b)), 0, 0);
+        }
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            uint32_t a = (uint32_t)(j * nu + i), b = (uint32_t)(j * nu + (i + 1) % nu);
+            uint32_t c = (uint32_t)(((j + 1) % nv) * nu + (i + 1) % nu), d = (uint32_t)(((j + 1) % nv) * nu + i);
+            geomlib_trimesh_add_triangle(&m, a, b, c);
+            geomlib_trimesh_add_triangle(&m, a, c, d);
+        }
+    return m;
+}
+
+static geomlib_trimesh make_annulus(int n)
+{
+    const float pi = 3.14159265f;
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, (size_t)2 * n, (size_t)2 * n);
+    for (int i = 0; i < n; ++i) {
+        float a = 2 * pi * i / n;
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(cosf(a), sinf(a), 0), 0, 0);
+    }
+    for (int i = 0; i < n; ++i) {
+        float a = 2 * pi * i / n;
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0.5f * cosf(a), 0.5f * sinf(a), 0), 0, 0);
+    }
+    for (int i = 0; i < n; ++i) {
+        uint32_t o0 = (uint32_t)i, o1 = (uint32_t)((i + 1) % n);
+        uint32_t i0 = (uint32_t)(n + i), i1 = (uint32_t)(n + (i + 1) % n);
+        geomlib_trimesh_add_triangle(&m, o0, o1, i1);
+        geomlib_trimesh_add_triangle(&m, o0, i1, i0);
+    }
+    return m;
+}
+
+/* Topology of the cut mesh, reconstructing gluing from the seam set: a
+ * directed half-edge is glued to its reverse unless the input edge is a seam.
+ * The cut surface is a disk iff chi = 1 and the boundary half-edges form one
+ * closed walk (each boundary vertex has one in and one out half-edge). */
+struct Topo {
+    int chi;
+    size_t boundary_halfedges;
+    bool directed_unique;
+    bool boundary_loop;
+};
+
+static Topo topology(const geomlib_trimesh &m, const geomlib_trimesh &cut,
+                     const uint32_t *orig, const uint32_t *seams, size_t seam_count)
+{
+    std::set<std::pair<uint32_t, uint32_t> > seamset;
+    std::map<std::pair<uint32_t, uint32_t>, size_t> dir;
+    std::map<uint32_t, int> indeg, outdeg;
+    Topo t = {0, 0, true, true};
+    for (size_t i = 0; i < seam_count; ++i) {
+        uint32_t a = seams[2 * i], b = seams[2 * i + 1];
+        seamset.insert(std::make_pair(std::min(a, b), std::max(a, b)));
+    }
+    for (size_t f = 0; f < cut.triangle_count; ++f)
+        for (int i = 0; i < 3; ++i) {
+            uint32_t a = cut.indices[3 * f + i], b = cut.indices[3 * f + (i + 1) % 3];
+            if (!dir.insert(std::make_pair(std::make_pair(a, b), f)).second) t.directed_unique = false;
+        }
+    for (auto &kv : dir) {
+        uint32_t a = kv.first.first, b = kv.first.second;
+        bool twin = dir.count(std::make_pair(b, a)) > 0;
+        uint32_t oa = orig[a], ob = orig[b];
+        bool glued = twin && !seamset.count(std::make_pair(std::min(oa, ob), std::max(oa, ob)));
+        if (!glued) {
+            ++t.boundary_halfedges;
+            ++outdeg[a];
+            ++indeg[b];
+        }
+    }
+    for (auto &kv : indeg) {
+        uint32_t v = kv.first;
+        if (kv.second != 1 || outdeg[v] != 1) t.boundary_loop = false;
+    }
+    if (indeg.empty() || indeg.size() != outdeg.size()) t.boundary_loop = false;
+    {
+        size_t e = (3 * cut.triangle_count + t.boundary_halfedges) / 2;
+        if ((3 * cut.triangle_count + t.boundary_halfedges) % 2) t.boundary_loop = false;
+        t.chi = (int)cut.vertex_count - (int)e + (int)cut.triangle_count;
+    }
+    (void)m;
+    return t;
+}
+
+static void check_cut(const geomlib_trimesh &m, const char *name)
+{
+    uint32_t *seams = NULL, *seams2 = NULL, *orig = NULL;
+    size_t ns = 0, ns2 = 0;
+    geomlib_trimesh cut = {};
+
+    check(geomlib_compute_cut_graph(&m, &seams, &ns) == GEOMLIB_MESH_SUCCESS, name);
+    std::printf("%s: %zu seam edges\n", name, ns);
+    check(ns > 0, "cut graph is non-empty");
+    check(geomlib_cut_mesh(&m, seams, ns, &cut, &orig) == GEOMLIB_MESH_SUCCESS, "cut_mesh rc");
+    Topo t = topology(m, cut, orig, seams, ns);
+    std::printf("%s: cut V=%zu F=%zu chi=%d boundary half-edges=%zu\n", name, cut.vertex_count,
+                cut.triangle_count, t.chi, t.boundary_halfedges);
+    check(t.chi == 1, "cut mesh has disk Euler characteristic");
+    check(t.directed_unique, "cut mesh has no repeated directed edge");
+    check(t.boundary_loop, "cut boundary is one closed walk");
+    check(cut.triangle_count == m.triangle_count, "cut keeps every triangle");
+    check(cut.vertex_count >= m.vertex_count, "cut does not merge vertices");
+
+    bool cover = orig != NULL;
+    std::vector<int> seen(m.vertex_count, 0);
+    if (orig)
+        for (size_t i = 0; i < cut.vertex_count; ++i) {
+            if (orig[i] >= m.vertex_count) cover = false;
+            else seen[orig[i]]++;
+        }
+    for (size_t i = 0; i < m.vertex_count; ++i)
+        if (!seen[i]) cover = false;
+    check(cover, "orig map covers every input vertex");
+
+    check(geomlib_compute_cut_graph(&m, &seams2, &ns2) == GEOMLIB_MESH_SUCCESS, "cut graph rerun");
+    check(ns == ns2 && (ns == 0 || std::memcmp(seams, seams2, 2 * ns * sizeof(uint32_t)) == 0),
+          "cut graph is deterministic");
+
+    free(seams);
+    free(seams2);
+    free(orig);
+    geomlib_trimesh_free(&cut);
 }
 
 int main(void)
@@ -98,6 +240,29 @@ int main(void)
         geomlib_compute_param_stats(&disk, &uv, &stats);
         check(stats.has_flips, "flip detection works");
         geomlib_uv_coords_free(&uv);
+    }
+
+    /* Cutting to a topological disk. */
+    {
+        geomlib_trimesh sphere = {}, annulus = make_annulus(12), torus = make_torus(1.0f, 0.35f, 12, 8);
+        check(geomlib_create_sphere(&sphere, 1.0f, 12, 8) == GEOMLIB_MESH_SUCCESS, "create sphere");
+        check_cut(sphere, "sphere");
+        check_cut(torus, "torus");
+        check_cut(annulus, "annulus");
+        check_cut(disk, "disk");
+        geomlib_trimesh_free(&sphere);
+        geomlib_trimesh_free(&annulus);
+        geomlib_trimesh_free(&torus);
+    }
+
+    /* Invalid input. */
+    {
+        uint32_t *seams = NULL;
+        size_t ns = 0;
+        check(geomlib_compute_cut_graph(NULL, &seams, &ns) == GEOMLIB_MESH_ERROR_INVALID,
+              "null mesh rejected");
+        check(geomlib_cut_mesh(&disk, NULL, 0, NULL, NULL) == GEOMLIB_MESH_ERROR_INVALID,
+              "null output rejected");
     }
 
     geomlib_trimesh_free(&disk);

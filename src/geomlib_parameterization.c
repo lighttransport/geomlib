@@ -872,3 +872,464 @@ void geomlib_compute_param_stats(const geomlib_trimesh *mesh,
     stats->stretch_Linf = (float)stretch_inf;
     stats->area_distortion = (float)sqrt(area_err / mesh->triangle_count);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Cutting to a topological disk (tree-cotree)                               */
+/* ------------------------------------------------------------------------- */
+
+typedef struct cut_edge {
+    uint32_t a, b;    /* endpoints, a < b */
+    uint32_t corner;  /* temporary: directed corner (face * 3 + slot) */
+    uint32_t f[2];    /* incident faces */
+    uint8_t nf;       /* incident faces (1 = boundary, 2 = interior) */
+    uint8_t intree;   /* in the primal spanning tree */
+    uint8_t dualtree; /* dual edge used by the dual spanning tree */
+} cut_edge;
+
+typedef struct dir_edge {
+    uint32_t a, b;
+    uint32_t corner;
+} dir_edge;
+
+static int cut_edge_cmp(const void *pa, const void *pb)
+{
+    const cut_edge *x = (const cut_edge *)pa;
+    const cut_edge *y = (const cut_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    if (x->corner != y->corner) return x->corner < y->corner ? -1 : 1;
+    return 0;
+}
+
+static int dir_edge_cmp(const void *pa, const void *pb)
+{
+    const dir_edge *x = (const dir_edge *)pa;
+    const dir_edge *y = (const dir_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return 0;
+}
+
+static int uint_pair_cmp(const void *pa, const void *pb)
+{
+    const uint32_t *x = (const uint32_t *)pa;
+    const uint32_t *y = (const uint32_t *)pb;
+    if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+    if (x[1] != y[1]) return x[1] < y[1] ? -1 : 1;
+    return 0;
+}
+
+static uint32_t uf_find(uint32_t *parent, uint32_t x)
+{
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+static void uf_union(uint32_t *parent, uint32_t a, uint32_t b)
+{
+    a = uf_find(parent, a);
+    b = uf_find(parent, b);
+    if (a != b) parent[b] = a;
+}
+
+/* Sorted (a, b) pair lookup, a < b. */
+static int seam_contains(const uint32_t *seams, size_t n, uint32_t a, uint32_t b)
+{
+    size_t lo = 0, hi = n;
+    uint32_t key[2];
+    if (a > b) { uint32_t t = a; a = b; b = t; }
+    key[0] = a;
+    key[1] = b;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (uint_pair_cmp(&seams[2 * mid], key) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && seams[2 * lo] == a && seams[2 * lo + 1] == b;
+}
+
+/* Unique undirected edges with incident faces and a corner -> edge map. */
+static int build_cut_edges(const geomlib_trimesh *m, cut_edge **edges_out, size_t *n_out,
+                           uint32_t **face_edge_out)
+{
+    size_t corners = m->triangle_count * 3, i, n = 0;
+    cut_edge *e = (cut_edge *)malloc((corners ? corners : 1) * sizeof(cut_edge));
+    uint32_t *fe = (uint32_t *)malloc((corners ? corners : 1) * sizeof(uint32_t));
+    if (!e || !fe) { free(e); free(fe); return GEOMLIB_MESH_ERROR_MEMORY; }
+    for (i = 0; i < corners; ++i) {
+        uint32_t a = m->indices[i];
+        uint32_t b = m->indices[(i / 3) * 3 + ((i + 1) % 3)];
+        if (a >= m->vertex_count || b >= m->vertex_count || a == b) {
+            free(e); free(fe);
+            return GEOMLIB_MESH_ERROR_INVALID;
+        }
+        e[i].a = a < b ? a : b;
+        e[i].b = a < b ? b : a;
+        e[i].corner = (uint32_t)i;
+    }
+    qsort(e, corners, sizeof(cut_edge), cut_edge_cmp);
+    for (i = 0; i < corners;) {
+        size_t j = i;
+        e[n] = e[i];
+        e[n].nf = 0;
+        e[n].intree = e[n].dualtree = 0;
+        while (j < corners && e[j].a == e[i].a && e[j].b == e[i].b) {
+            if (e[n].nf < 2) e[n].f[e[n].nf] = e[j].corner / 3;
+            if (e[n].nf < 255) ++e[n].nf;
+            fe[e[j].corner] = (uint32_t)n;
+            ++j;
+        }
+        if (e[n].nf > 2) { free(e); free(fe); return GEOMLIB_MESH_ERROR_INVALID; }
+        ++n;
+        i = j;
+    }
+    *edges_out = e;
+    *n_out = n;
+    *face_edge_out = fe;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* BFS spanning forest of the vertex graph. */
+static int mark_primal_tree(const geomlib_trimesh *m, cut_edge *e, size_t ne)
+{
+    size_t nv = m->vertex_count, i, v;
+    uint32_t *deg = NULL, *off = NULL, *adj = NULL, *fill = NULL, *queue = NULL;
+    uint8_t *seen = NULL;
+    int rc = GEOMLIB_MESH_SUCCESS;
+    deg = (uint32_t *)calloc(nv + 1, sizeof(uint32_t));
+    off = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    adj = (uint32_t *)malloc((2 * ne + 1) * sizeof(uint32_t));
+    fill = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    queue = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    seen = (uint8_t *)calloc(nv ? nv : 1, 1);
+    if (!deg || !off || !adj || !fill || !queue || !seen) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < ne; ++i) { ++deg[e[i].a]; ++deg[e[i].b]; }
+    off[0] = 0;
+    for (v = 0; v < nv; ++v) off[v + 1] = off[v] + deg[v];
+    memcpy(fill, off, (nv + 1) * sizeof(uint32_t));
+    for (i = 0; i < ne; ++i) {
+        adj[fill[e[i].a]++] = (uint32_t)i;
+        adj[fill[e[i].b]++] = (uint32_t)i;
+    }
+    for (v = 0; v < nv; ++v) {
+        size_t head = 0, tail = 0;
+        if (seen[v]) continue;
+        seen[v] = 1;
+        queue[tail++] = (uint32_t)v;
+        while (head < tail) {
+            uint32_t x = queue[head++], k;
+            for (k = off[x]; k < off[x + 1]; ++k) {
+                uint32_t ei = adj[k];
+                uint32_t y;
+                /* Boundary edges are already cuts; keeping the tree interior
+                 * avoids pruning down to a seam that opens nothing. */
+                if (e[ei].nf != 2) continue;
+                y = e[ei].a == x ? e[ei].b : e[ei].a;
+                if (!seen[y]) {
+                    seen[y] = 1;
+                    e[ei].intree = 1;
+                    queue[tail++] = (uint32_t)y;
+                }
+            }
+        }
+    }
+done:
+    free(deg); free(off); free(adj); free(fill); free(queue); free(seen);
+    return rc;
+}
+
+/* BFS spanning forest of the dual graph over non-tree edges; boundary edges
+ * connect a face to one outside node per boundary loop. */
+static int mark_dual_tree(cut_edge *e, size_t ne, size_t nf, size_t nv)
+{
+    uint32_t *parent = NULL, *root_id = NULL, *deg = NULL, *off = NULL, *adj = NULL;
+    uint32_t *fill = NULL, *queue = NULL;
+    uint8_t *seen = NULL;
+    size_t i, v, dn = nf, b = 0;
+    int rc = GEOMLIB_MESH_SUCCESS;
+
+    parent = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    root_id = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    if (!parent || !root_id) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (v = 0; v < nv; ++v) { parent[v] = (uint32_t)v; root_id[v] = UINT32_MAX; }
+    for (i = 0; i < ne; ++i)
+        if (e[i].nf == 1) uf_union(parent, e[i].a, e[i].b);
+    for (i = 0; i < ne; ++i)
+        if (e[i].nf == 1) {
+            uint32_t r = uf_find(parent, e[i].a);
+            if (root_id[r] == UINT32_MAX) root_id[r] = (uint32_t)(nf + b++);
+        }
+    dn = nf + b;
+
+    deg = (uint32_t *)calloc(dn + 1, sizeof(uint32_t));
+    off = (uint32_t *)malloc((dn + 1) * sizeof(uint32_t));
+    adj = (uint32_t *)malloc((2 * ne + 1) * sizeof(uint32_t));
+    fill = (uint32_t *)malloc((dn + 1) * sizeof(uint32_t));
+    queue = (uint32_t *)malloc((dn ? dn : 1) * sizeof(uint32_t));
+    seen = (uint8_t *)calloc(dn ? dn : 1, 1);
+    if (!deg || !off || !adj || !fill || !queue || !seen) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < ne; ++i) {
+        if (e[i].intree) continue;
+        if (e[i].nf == 2) {
+            ++deg[e[i].f[0]];
+            ++deg[e[i].f[1]];
+        } else if (e[i].nf == 1) {
+            ++deg[e[i].f[0]];
+            ++deg[root_id[uf_find(parent, e[i].a)]];
+        }
+    }
+    off[0] = 0;
+    for (v = 0; v < dn; ++v) off[v + 1] = off[v] + deg[v];
+    memcpy(fill, off, (dn + 1) * sizeof(uint32_t));
+    for (i = 0; i < ne; ++i) {
+        uint32_t n0, n1;
+        if (e[i].intree) continue;
+        n0 = e[i].f[0];
+        if (e[i].nf == 2) n1 = e[i].f[1];
+        else if (e[i].nf == 1) n1 = root_id[uf_find(parent, e[i].a)];
+        else continue;
+        adj[fill[n0]++] = (uint32_t)i;
+        adj[fill[n1]++] = (uint32_t)i;
+    }
+    for (v = 0; v < dn; ++v) {
+        size_t head = 0, tail = 0;
+        if (seen[v]) continue;
+        seen[v] = 1;
+        queue[tail++] = (uint32_t)v;
+        while (head < tail) {
+            uint32_t x = queue[head++], k;
+            for (k = off[x]; k < off[x + 1]; ++k) {
+                uint32_t ei = adj[k], y;
+                if (e[ei].dualtree) continue;
+                if (e[ei].nf == 2) y = e[ei].f[0] == x ? e[ei].f[1] : e[ei].f[0];
+                else {
+                    uint32_t o = root_id[uf_find(parent, e[ei].a)];
+                    y = e[ei].f[0] == x ? o : e[ei].f[0];
+                }
+                if (!seen[y]) {
+                    seen[y] = 1;
+                    e[ei].dualtree = 1;
+                    queue[tail++] = (uint32_t)y;
+                }
+            }
+        }
+    }
+done:
+    free(parent); free(root_id); free(deg); free(off); free(adj); free(fill); free(queue); free(seen);
+    return rc;
+}
+
+int geomlib_compute_cut_graph(const geomlib_trimesh *mesh, uint32_t **seam_edges, size_t *seam_count)
+{
+    cut_edge *e = NULL;
+    uint32_t *fe = NULL, *seam_ids = NULL, *sdeg = NULL, *soff = NULL, *sadj = NULL;
+    uint32_t *fill = NULL, *queue = NULL, *out = NULL;
+    uint8_t *alive = NULL;
+    size_t ne = 0, i, ns = 0, remaining, head = 0, tail = 0;
+    int rc;
+
+    if (!mesh || !seam_edges || !seam_count || !mesh->indices || mesh->vertex_count == 0 ||
+        mesh->triangle_count == 0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    *seam_edges = NULL;
+    *seam_count = 0;
+    rc = build_cut_edges(mesh, &e, &ne, &fe);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    rc = mark_primal_tree(mesh, e, ne);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = mark_dual_tree(e, ne, mesh->triangle_count, mesh->vertex_count);
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        free(e); free(fe);
+        return rc;
+    }
+
+    /* Cut graph = primal tree + leftover generators (not in the dual tree). */
+    for (i = 0; i < ne; ++i)
+        if (e[i].intree || !e[i].dualtree) ++ns;
+    seam_ids = (uint32_t *)malloc((ns ? ns : 1) * sizeof(uint32_t));
+    alive = (uint8_t *)malloc((ns ? ns : 1));
+    if (!seam_ids || !alive) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    ns = 0;
+    for (i = 0; i < ne; ++i)
+        if (e[i].intree || !e[i].dualtree) { seam_ids[ns] = (uint32_t)i; alive[ns] = 1; ++ns; }
+    remaining = ns;
+
+    /* Prune dangling edges: they do not contribute to the cut, but keep at
+     * least one edge (a single edge already opens a sphere to a disk). */
+    {
+        size_t nv = mesh->vertex_count;
+        uint32_t *cd = (uint32_t *)calloc(nv ? nv : 1, sizeof(uint32_t));
+        sdeg = (uint32_t *)calloc(nv + 1, sizeof(uint32_t));
+        soff = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+        sadj = (uint32_t *)malloc((2 * ns + 1) * sizeof(uint32_t));
+        fill = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+        queue = (uint32_t *)malloc((2 * ns + 1) * sizeof(uint32_t));
+        if (!cd || !sdeg || !soff || !sadj || !fill || !queue) {
+            free(cd);
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto done;
+        }
+        for (i = 0; i < ns; ++i) { ++sdeg[e[seam_ids[i]].a]; ++sdeg[e[seam_ids[i]].b]; }
+        soff[0] = 0;
+        for (i = 0; i < nv; ++i) soff[i + 1] = soff[i] + sdeg[i];
+        memcpy(fill, soff, (nv + 1) * sizeof(uint32_t));
+        for (i = 0; i < ns; ++i) {
+            sadj[fill[e[seam_ids[i]].a]++] = (uint32_t)i;
+            sadj[fill[e[seam_ids[i]].b]++] = (uint32_t)i;
+        }
+        for (i = 0; i < nv; ++i) {
+            cd[i] = sdeg[i];
+            if (cd[i] == 1) queue[tail++] = (uint32_t)i;
+        }
+        while (head < tail && remaining > 1) {
+            uint32_t v = queue[head++], k, ei = UINT32_MAX;
+            if (cd[v] != 1) continue;
+            for (k = soff[v]; k < soff[v + 1]; ++k)
+                if (alive[sadj[k]]) { ei = sadj[k]; break; }
+            if (ei == UINT32_MAX) continue;
+            alive[ei] = 0;
+            --remaining;
+            {
+                cut_edge *ce = &e[seam_ids[ei]];
+                uint32_t u = ce->a == v ? ce->b : ce->a;
+                --cd[v];
+                --cd[u];
+                if (cd[u] == 1) queue[tail++] = u;
+            }
+        }
+        free(cd);
+    }
+
+    out = (uint32_t *)malloc((2 * remaining + 1) * sizeof(uint32_t));
+    if (!out) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    {
+        size_t k = 0;
+        for (i = 0; i < ns; ++i) {
+            if (!alive[i]) continue;
+            out[2 * k] = e[seam_ids[i]].a;
+            out[2 * k + 1] = e[seam_ids[i]].b;
+            ++k;
+        }
+    }
+    *seam_edges = out;
+    *seam_count = remaining;
+    out = NULL;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(e); free(fe); free(seam_ids); free(alive);
+    free(sdeg); free(soff); free(sadj); free(fill); free(queue); free(out);
+    return rc;
+}
+
+int geomlib_cut_mesh(const geomlib_trimesh *mesh, const uint32_t *seam_edges, size_t seam_count,
+                     geomlib_trimesh *out, uint32_t **orig_vertex)
+{
+    size_t corners, i, nnew = 0, f;
+    uint32_t *seams = NULL, *parent = NULL, *map = NULL, *newidx = NULL, *orig = NULL;
+    dir_edge *de = NULL;
+    geomlib_vec3 *verts = NULL;
+    uint32_t *idx = NULL;
+    uint8_t *used = NULL;
+    int rc = GEOMLIB_MESH_SUCCESS;
+
+    if (!mesh || !out || !mesh->indices || mesh->triangle_count == 0) return GEOMLIB_MESH_ERROR_INVALID;
+    memset(out, 0, sizeof(*out));
+    if (orig_vertex) *orig_vertex = NULL;
+    corners = mesh->triangle_count * 3;
+
+    seams = (uint32_t *)malloc((seam_count ? 2 * seam_count : 1) * sizeof(uint32_t));
+    de = (dir_edge *)malloc(corners * sizeof(dir_edge));
+    parent = (uint32_t *)malloc(corners * sizeof(uint32_t));
+    map = (uint32_t *)malloc(corners * sizeof(uint32_t));
+    newidx = (uint32_t *)malloc(corners * sizeof(uint32_t));
+    orig = (uint32_t *)malloc((corners + mesh->vertex_count) * sizeof(uint32_t));
+    verts = (geomlib_vec3 *)malloc((corners + mesh->vertex_count) * sizeof(geomlib_vec3));
+    idx = (uint32_t *)malloc(corners * sizeof(uint32_t));
+    used = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
+    if (!seams || !de || !parent || !map || !newidx || !orig || !verts || !idx || !used) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < seam_count; ++i) {
+        uint32_t a = seam_edges[2 * i], b = seam_edges[2 * i + 1];
+        seams[2 * i] = a < b ? a : b;
+        seams[2 * i + 1] = a < b ? b : a;
+    }
+    qsort(seams, seam_count, 2 * sizeof(uint32_t), uint_pair_cmp);
+    for (i = 0; i < corners; ++i) {
+        de[i].a = mesh->indices[i];
+        de[i].b = mesh->indices[(i / 3) * 3 + ((i + 1) % 3)];
+        de[i].corner = (uint32_t)i;
+        if (de[i].a >= mesh->vertex_count || de[i].b >= mesh->vertex_count) {
+            rc = GEOMLIB_MESH_ERROR_INVALID;
+            goto done;
+        }
+        parent[i] = (uint32_t)i;
+        map[i] = UINT32_MAX;
+    }
+    qsort(de, corners, sizeof(dir_edge), dir_edge_cmp);
+
+    /* Merge corner sectors across every non-seam edge. */
+    for (f = 0; f < mesh->triangle_count; ++f)
+        for (i = 0; i < 3; ++i) {
+            uint32_t c = (uint32_t)(3 * f + i);
+            uint32_t v = mesh->indices[c];
+            uint32_t nxt = mesh->indices[3 * f + (i + 1) % 3];
+            uint32_t prv = mesh->indices[3 * f + (i + 2) % 3];
+            dir_edge key, *t;
+            if (!seam_contains(seams, seam_count, v, nxt)) {
+                key.a = nxt; key.b = v; key.corner = 0;
+                t = (dir_edge *)bsearch(&key, de, corners, sizeof(dir_edge), dir_edge_cmp);
+                if (t) {
+                    /* The twin corner starts at nxt; the corner at v is the next one. */
+                    uint32_t tn = (t->corner / 3) * 3 + (t->corner % 3 + 1) % 3;
+                    uf_union(parent, c, tn);
+                }
+            }
+            if (!seam_contains(seams, seam_count, prv, v)) {
+                key.a = v; key.b = prv; key.corner = 0;
+                t = (dir_edge *)bsearch(&key, de, corners, sizeof(dir_edge), dir_edge_cmp);
+                if (t) uf_union(parent, c, t->corner);
+            }
+        }
+
+    /* One output vertex per (input vertex, sector). */
+    for (i = 0; i < corners; ++i) {
+        uint32_t r = uf_find(parent, i);
+        uint32_t v = mesh->indices[i];
+        if (map[r] == UINT32_MAX) {
+            map[r] = (uint32_t)nnew;
+            orig[nnew] = v;
+            verts[nnew] = mesh->vertices[v];
+            used[v] = 1;
+            ++nnew;
+        }
+        newidx[i] = map[r];
+    }
+    for (i = 0; i < mesh->vertex_count; ++i)
+        if (!used[i]) {
+            orig[nnew] = (uint32_t)i;
+            verts[nnew] = mesh->vertices[i];
+            ++nnew;
+        }
+    for (i = 0; i < corners; ++i) idx[i] = newidx[i];
+
+    out->vertices = verts;
+    out->vertex_count = nnew;
+    out->vertex_capacity = nnew;
+    out->indices = idx;
+    out->triangle_count = mesh->triangle_count;
+    out->triangle_capacity = mesh->triangle_count;
+    verts = NULL;
+    idx = NULL;
+    if (orig_vertex) {
+        *orig_vertex = orig;
+        orig = NULL;
+    }
+done:
+    free(seams); free(de); free(parent); free(map); free(newidx); free(orig);
+    free(verts); free(idx); free(used);
+    return rc;
+}

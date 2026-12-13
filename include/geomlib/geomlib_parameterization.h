@@ -129,6 +129,39 @@ void geomlib_pin_boundary_square(
     geomlib_vec2 *uvs
 );
 
+/* -------------------------------------------------------------------------
+ * Cutting to a topological disk
+ *
+ * Tree-cotree cut graph: a spanning tree of the vertex graph plus one
+ * generator per handle and per extra boundary component (2g + b - 1), then
+ * pruning of dangling edges. Cutting a closed surface along it yields a disk.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Compute a cut graph that opens a manifold mesh to a disk. seam_edges
+ * receives undirected vertex pairs (2 * seam_count entries, owned by the
+ * caller), suitable for geomlib_cut_mesh.
+ */
+int geomlib_compute_cut_graph(
+    const geomlib_trimesh *mesh,
+    uint32_t **seam_edges,
+    size_t *seam_count
+);
+
+/**
+ * Cut a manifold mesh along undirected seam edges (vertex pairs). Vertices are
+ * duplicated per corner sector, so the result has no edge identified with
+ * itself across a seam. orig_vertex (optional) receives the input vertex of
+ * every output vertex (vertex_count entries, owned by the caller).
+ */
+int geomlib_cut_mesh(
+    const geomlib_trimesh *mesh,
+    const uint32_t *seam_edges,
+    size_t seam_count,
+    geomlib_trimesh *out,
+    uint32_t **orig_vertex
+);
+
 /* Compute distortion metrics */
 void geomlib_compute_param_distortion(
     const geomlib_trimesh *mesh,
