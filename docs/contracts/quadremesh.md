@@ -57,14 +57,15 @@ resulting meshes numerically.
    triangles. Original vertex positions are unchanged before optional surface
    projection. This raises the face count; it does not remove the mixed output
    from the pipeline.
-8. **Local subdivision (optional).** Splits only residual triangles into quads
-   (3 per triangle) using edge midpoints and triangle centres. Quads adjacent to
-   triangles are split into 4 sub-quads using edge midpoints and quad centres to
-   avoid T-junctions with triangle edges. Quads not adjacent to triangles pass
-   through unchanged. Produces fewer faces than linear subdivision when the input
-   has many quads (e.g., 288 vs 480 for a sphere with 96 quads and 32 triangles).
-   The output may have T-junctions where split quads meet unsplit quads, making
-   it non-manifold.
+8. **Local subdivision (optional).** Conforming red-green refinement of the
+   mixed mesh. Triangles become 3 quads each; every edge shared with a triangle
+   gets a midpoint. A quad with `k` midpoint-bearing edges is kept for `k = 0`,
+   split into two quads for `k = 2`, refined into a triangle + quad for `k = 1`
+   and two quads + triangle for `k = 3`, and split into four quads around a
+   centre vertex for `k = 4`. No midpoint is introduced on an edge that does
+   not already have one, so no T-junctions are created and the refinement stays
+   local. Produces fewer faces than linear subdivision (e.g. 224 vs 480 for a
+   sphere with 96 quads and 32 triangles).
 
 ## Invariants
 
@@ -98,9 +99,37 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
 ```
 
 Defaults: maximum-cardinality matching, mixed output, feature and boundary
-preservation, 3 smoothing iterations, surface projection, no pre-remesh, no
-explicit planarization. `params == NULL` uses the defaults. C11, wasm32 safe,
-no external dependencies.
+preservation, 3 smoothing iterations, 2 planarization iterations, surface
+projection, no pre-remesh. `params == NULL` uses the defaults. C11, wasm32
+safe, no external dependencies.
+
+`params->max_memory_bytes` is a hard cap on the remeshing working set
+(0 = 10 GiB; 32-bit targets are capped at `SIZE_MAX`). It is checked against a
+conservative per-triangle bound before any allocation and the call returns
+`GEOMLIB_MESH_ERROR_MEMORY` when the input cannot fit.
+
+## Performance and memory
+
+Measured on subdivided sphere fixtures with a minimal driver (load + remesh
+only, mixed output, `build-nobe`):
+
+| Triangles | Time | Peak RSS | Input bytes | RSS / input |
+|---|---|---|---|---|
+| 3,584 | 0.02 s | 5.2 MB | 65 KB | process baseline |
+| 14,336 | 0.11 s | 6.8 MB | 258 KB | process baseline |
+| 57,344 | 0.47 s | 14.9 MB | 1.03 MB | ~14x |
+| 229,376 | 2.1 s | 48 MB | 4.13 MB | ~12x |
+
+Input bytes are vertex + index arrays (12 B per vertex, 12 B per triangle).
+Scaling is near-linear in the triangle count. Work that keeps the footprint
+down: duplicate faces are removed with a sort (not O(n²)), the edge array and
+BVH nodes are allocated to their exact final size, the accel builds a single
+acceleration structure, the projection structure is built only after the
+matching peak, and glibc builds trim the arena between phases. The remaining
+working set is dominated by the O(T) candidate/graph arrays and the
+projection BVH. The 2x-input working-set target is below the floor set by the
+input copy, the output mesh and the projection structure; 10x is reachable
+for large inputs.
 
 ## Acceptance
 
@@ -112,8 +141,8 @@ no external dependencies.
 - welded cube: 6 quads, `chi = 2`, closed;
 - UV sphere: valid manifold output, closed, `chi = 2`, low sampled Hausdorff
   distance, all-quad mode and direct linear subdivision produce only quads;
-  local subdivision produces only quads with fewer faces than linear when the
-  input has mixed quads and triangles;
+  local subdivision produces a valid manifold mesh with fewer faces than
+  linear when the input is mixed;
 - parametric torus: closed, `chi = 0`;
 - odd triangle count (3-triangle fan): mixed element conservation and all-quad
   mode output;

@@ -36,10 +36,6 @@ geomlib_accel *geomlib_accel_create(const geomlib_trimesh *mesh,
     a = (geomlib_accel *)calloc(1, sizeof(*a));
     if (!a) return NULL;
     a->mesh = mesh;
-    if (geomlib_bvh_build(&a->bvh, mesh, GEOMLIB_BVH_QUALITY_MEDIUM) != 0) {
-        free(a);
-        return NULL;
-    }
     a->backend = GEOMLIB_ACCEL_BUILTIN;
 #if defined(GEOMLIB_HAVE_LIGHTRT)
     if (backend != GEOMLIB_ACCEL_BUILTIN) {
@@ -49,13 +45,21 @@ geomlib_accel *geomlib_accel_create(const geomlib_trimesh *mesh,
                                              mesh->vertex_count, mesh->indices,
                                              mesh->triangle_count, NULL, &err);
         if (a->lrt) {
+            /* One acceleration structure only: the lightrt scene is a
+             * superset of the BVH for every query the accel exposes. */
             a->backend = GEOMLIB_ACCEL_LIGHTRT;
-        } else if (backend == GEOMLIB_ACCEL_LIGHTRT) {
+            return a;
+        }
+        if (backend == GEOMLIB_ACCEL_LIGHTRT) {
             geomlib_accel_free(a);
             return NULL;
         }
     }
 #endif
+    if (geomlib_bvh_build(&a->bvh, mesh, GEOMLIB_BVH_QUALITY_MEDIUM) != 0) {
+        geomlib_accel_free(a);
+        return NULL;
+    }
     return a;
 }
 

@@ -1004,79 +1004,87 @@ int geomlib_remove_isolated_vertices(geomlib_trimesh *mesh) {
     return GEOMLIB_MESH_SUCCESS;
 }
 
+typedef struct dup_face {
+    uint32_t v[3];
+    uint32_t idx;
+} dup_face;
+
+static int cmp_dup_face(const void *pa, const void *pb) {
+    const dup_face *x = (const dup_face *)pa;
+    const dup_face *y = (const dup_face *)pb;
+    int k;
+    for (k = 0; k < 3; ++k) {
+        if (x->v[k] != y->v[k]) return x->v[k] < y->v[k] ? -1 : 1;
+    }
+    if (x->idx != y->idx) return x->idx < y->idx ? -1 : 1;
+    return 0;
+}
+
 int geomlib_remove_duplicate_faces(geomlib_trimesh *mesh) {
     if (!mesh || mesh->triangle_count == 0) {
         return GEOMLIB_MESH_ERROR_INVALID;
     }
+    if (mesh->triangle_count > UINT32_MAX) return GEOMLIB_MESH_ERROR_INVALID;
 
-    /* Mark duplicate faces */
-    bool *keep = (bool*)malloc(mesh->triangle_count * sizeof(bool));
-    if (!keep) {
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-
-    for (size_t i = 0; i < mesh->triangle_count; i++) {
-        keep[i] = true;
-    }
-
-    /* Check each pair (O(n²) but simple and correct) */
-    for (size_t i = 0; i < mesh->triangle_count; i++) {
-        if (!keep[i]) continue;
-
-        uint32_t v0 = mesh->indices[i * 3 + 0];
-        uint32_t v1 = mesh->indices[i * 3 + 1];
-        uint32_t v2 = mesh->indices[i * 3 + 2];
-
-        for (size_t j = i + 1; j < mesh->triangle_count; j++) {
-            if (!keep[j]) continue;
-
-            uint32_t u0 = mesh->indices[j * 3 + 0];
-            uint32_t u1 = mesh->indices[j * 3 + 1];
-            uint32_t u2 = mesh->indices[j * 3 + 2];
-
-            /* Check if same triangle (any rotation/permutation) */
-            bool same = false;
-            if ((v0 == u0 && v1 == u1 && v2 == u2) ||
-                (v0 == u1 && v1 == u2 && v2 == u0) ||
-                (v0 == u2 && v1 == u0 && v2 == u1)) {
-                same = true;
+    /* Canonical rotation (smallest vertex first) so equal faces with a
+     * different starting corner sort together; O(n log n) instead of O(n²). */
+    {
+        size_t T = mesh->triangle_count, i;
+        dup_face *keys = (dup_face *)malloc(T * sizeof(dup_face));
+        bool *keep = (bool *)malloc(T * sizeof(bool));
+        if (!keys || !keep) {
+            free(keys);
+            free(keep);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (i = 0; i < T; ++i) {
+            uint32_t v0 = mesh->indices[i * 3 + 0];
+            uint32_t v1 = mesh->indices[i * 3 + 1];
+            uint32_t v2 = mesh->indices[i * 3 + 2];
+            if (v1 <= v0 && v1 <= v2) {
+                uint32_t t = v0; v0 = v1; v1 = v2; v2 = t;
+            } else if (v2 <= v0 && v2 <= v1) {
+                uint32_t t = v2; v2 = v1; v1 = v0; v0 = t;
             }
+            keys[i].v[0] = v0; keys[i].v[1] = v1; keys[i].v[2] = v2;
+            keys[i].idx = (uint32_t)i;
+            keep[i] = true;
+        }
+        qsort(keys, T, sizeof(dup_face), cmp_dup_face);
+        for (i = 1; i < T; ++i)
+            if (keys[i].v[0] == keys[i - 1].v[0] && keys[i].v[1] == keys[i - 1].v[1] &&
+                keys[i].v[2] == keys[i - 1].v[2])
+                keep[keys[i].idx] = false;
+        free(keys);
 
-            if (same) {
-                keep[j] = false;
+        /* Count faces to keep */
+        size_t new_count = 0;
+        for (i = 0; i < T; i++) {
+            if (keep[i]) {
+                new_count++;
             }
         }
-    }
 
-    /* Count faces to keep */
-    size_t new_count = 0;
-    for (size_t i = 0; i < mesh->triangle_count; i++) {
-        if (keep[i]) {
-            new_count++;
+        if (new_count == T) {
+            free(keep);
+            return GEOMLIB_MESH_SUCCESS;
         }
-    }
 
-    if (new_count == mesh->triangle_count) {
+        /* Compact indices */
+        size_t write_idx = 0;
+        for (i = 0; i < T; i++) {
+            if (keep[i]) {
+                if (write_idx != i) {
+                    mesh->indices[write_idx * 3 + 0] = mesh->indices[i * 3 + 0];
+                    mesh->indices[write_idx * 3 + 1] = mesh->indices[i * 3 + 1];
+                    mesh->indices[write_idx * 3 + 2] = mesh->indices[i * 3 + 2];
+                }
+                write_idx++;
+            }
+        }
+        mesh->triangle_count = new_count;
         free(keep);
-        return GEOMLIB_MESH_SUCCESS;
     }
-
-    /* Compact indices */
-    size_t write_idx = 0;
-    for (size_t i = 0; i < mesh->triangle_count; i++) {
-        if (keep[i]) {
-            if (write_idx != i) {
-                mesh->indices[write_idx * 3 + 0] = mesh->indices[i * 3 + 0];
-                mesh->indices[write_idx * 3 + 1] = mesh->indices[i * 3 + 1];
-                mesh->indices[write_idx * 3 + 2] = mesh->indices[i * 3 + 2];
-            }
-            write_idx++;
-        }
-    }
-
-    mesh->triangle_count = new_count;
-
-    free(keep);
     return GEOMLIB_MESH_SUCCESS;
 }
 

@@ -414,7 +414,10 @@ int geomlib_bvh_build(
     bvh->mesh = mesh;
     bvh->primitive_count = mesh->triangle_count;
     bvh->node_count = 0;
-    bvh->node_capacity = mesh->triangle_count * 2;  /* Estimate */
+    /* Grow geometrically instead of reserving 2T nodes up front: the build
+     * path already handles expansion, and the upfront estimate dominates the
+     * construction peak for large meshes. */
+    bvh->node_capacity = mesh->triangle_count < 128 ? mesh->triangle_count * 2 : 256;
 
     bvh->nodes = (geomlib_bvh_node *)malloc(sizeof(geomlib_bvh_node) * bvh->node_capacity);
     bvh->primitive_indices = (uint32_t *)malloc(sizeof(uint32_t) * bvh->primitive_count);
@@ -449,6 +452,17 @@ int geomlib_bvh_build(
     }
 
     free(primitives);
+
+    /* Shrink the upfront 2T node estimate to the nodes actually used. Large
+     * blocks are mmap-backed, so the tail is returned to the OS. */
+    if (bvh->node_count < bvh->node_capacity) {
+        geomlib_bvh_node *shrunk = (geomlib_bvh_node *)realloc(
+            bvh->nodes, sizeof(geomlib_bvh_node) * bvh->node_count);
+        if (shrunk) {
+            bvh->nodes = shrunk;
+            bvh->node_capacity = bvh->node_count;
+        }
+    }
 
     return GEOMLIB_MESH_SUCCESS;
 }

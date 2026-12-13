@@ -23,10 +23,13 @@
 #include "geomlib/geomlib_quadremesh.h"
 
 #include "geomlib/geomlib_accel.h"
+#include "geomlib/geomlib_cross_field.h"
+#include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quality.h"
 #include "geomlib/geomlib_quality_flip.h"
 #include "geomlib/geomlib_remesh_collapse.h"
 #include "geomlib/geomlib_remesh_split.h"
+#include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
 
 #include <float.h>
@@ -35,6 +38,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -127,12 +133,83 @@ static int qm_cmp_corner(const void *pa, const void *pb)
     return 0;
 }
 
+/* In-place introsort (median-of-3 quicksort, heapsort past the depth limit,
+ * insertion sort for small runs): glibc qsort allocates a full-size temporary
+ * array for large inputs, which is significant against the memory budget.
+ * Both comparators are total orders, so stability is not needed. */
+#define QM_SORT(name, type, cmp)                                                      \
+    static void name##_sift(type *a, size_t n, size_t i)                              \
+    {                                                                                \
+        for (;;) {                                                                   \
+            size_t l = 2 * i + 1, r = l + 1, m = i;                                   \
+            type t;                                                                  \
+            if (l < n && cmp(&a[l], &a[m]) > 0) m = l;                                \
+            if (r < n && cmp(&a[r], &a[m]) > 0) m = r;                                \
+            if (m == i) return;                                                      \
+            t = a[i]; a[i] = a[m]; a[m] = t;                                          \
+            i = m;                                                                   \
+        }                                                                            \
+    }                                                                                \
+    static void name##_heap(type *a, size_t n)                                        \
+    {                                                                                \
+        size_t i;                                                                    \
+        if (n < 2) return;                                                           \
+        for (i = n / 2; i-- > 0;) name##_sift(a, n, i);                               \
+        for (i = n; i-- > 1;) {                                                       \
+            type t = a[0]; a[0] = a[i]; a[i] = t;                                     \
+            name##_sift(a, i, 0);                                                     \
+        }                                                                            \
+    }                                                                                \
+    static void name##_ins(type *a, size_t n)                                         \
+    {                                                                                \
+        size_t i, j;                                                                 \
+        for (i = 1; i < n; ++i) {                                                     \
+            type t = a[i];                                                           \
+            for (j = i; j > 0 && cmp(&a[j - 1], &t) > 0; --j) a[j] = a[j - 1];        \
+            a[j] = t;                                                                \
+        }                                                                            \
+    }                                                                                \
+    static void name##_intro(type *a, size_t n, int depth)                            \
+    {                                                                                \
+        while (n > 16) {                                                             \
+            size_t i, j, mid = n / 2;                                                 \
+            type pivot;                                                              \
+            if (depth-- == 0) { name##_heap(a, n); return; }                          \
+            if (cmp(&a[mid], &a[0]) < 0) { type t = a[mid]; a[mid] = a[0]; a[0] = t; }\
+            if (cmp(&a[n - 1], &a[0]) < 0) { type t = a[n - 1]; a[n - 1] = a[0]; a[0] = t; }\
+            if (cmp(&a[n - 1], &a[mid]) < 0) { type t = a[n - 1]; a[n - 1] = a[mid]; a[mid] = t; }\
+            /* Median to n-2; a[0] and a[n-1] are sentinels. */                       \
+            { type t = a[mid]; a[mid] = a[n - 2]; a[n - 2] = t; }                      \
+            pivot = a[n - 2];                                                        \
+            i = 0;                                                                   \
+            j = n - 2;                                                               \
+            for (;;) {                                                               \
+                while (cmp(&a[++i], &pivot) < 0) {}                                   \
+                while (cmp(&pivot, &a[--j]) < 0) {}                                   \
+                if (i >= j) break;                                                    \
+                { type t = a[i]; a[i] = a[j]; a[j] = t; }                             \
+            }                                                                        \
+            { type t = a[i]; a[i] = a[n - 2]; a[n - 2] = t; }                          \
+            name##_intro(a, i, depth);                                                \
+            a += i + 1;                                                              \
+            n -= i + 1;                                                              \
+        }                                                                            \
+        name##_ins(a, n);                                                            \
+    }                                                                                \
+    static void name(type *a, size_t n)                                               \
+    {                                                                                \
+        size_t m = n;                                                                \
+        int depth = 0;                                                               \
+        while (m > 1) { m >>= 1; ++depth; }                                           \
+        name##_intro(a, n, 2 * depth);                                                \
+    }
+
+QM_SORT(qm_sort_corners, qm_corner, qm_cmp_corner)
+
 typedef struct qm_edge {
     uint32_t v0, v1;
-    uint32_t f0, f1;
-    uint32_t nfaces;
-    float dihedral;
-    bool feature;
+    uint32_t f0, f1;  /* adjacent faces; f1 == QM_INVALID at the boundary,
+                        f0 == QM_INVALID for non-manifold edges */
 } qm_edge;
 
 typedef struct qm_edgeset {
@@ -175,14 +252,22 @@ static int qm_build_edges(const geomlib_trimesh *m, qm_edgeset *out)
             c->face = (uint32_t)i;
         }
     }
-    qsort(corners, nc, sizeof(qm_corner), qm_cmp_corner);
+    qm_sort_corners(corners, nc);
 
-    edges = (qm_edge *)malloc(nc * sizeof(qm_edge));
+    /* Count unique edges first so the edge array is allocated exactly. */
+    for (i = 0; i < nc; ) {
+        size_t j = i + 1;
+        while (j < nc && corners[j].a == corners[i].a && corners[j].b == corners[i].b) ++j;
+        ++n;
+        i = j;
+    }
+    edges = (qm_edge *)malloc((n ? n : 1) * sizeof(qm_edge));
     if (!edges) {
         free(corners);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
 
+    n = 0;
     i = 0;
     while (i < nc) {
         size_t j = i + 1;
@@ -194,9 +279,6 @@ static int qm_build_edges(const geomlib_trimesh *m, qm_edgeset *out)
         e->v1 = corners[i].b;
         e->f0 = QM_INVALID;
         e->f1 = QM_INVALID;
-        e->nfaces = (uint32_t)(j - i);
-        e->dihedral = 0.0f;
-        e->feature = false;
         if (j - i == 1) {
             e->f0 = corners[i].face;
             out->boundary_edges++;
@@ -366,100 +448,32 @@ static bool qm_eval_pair(const geomlib_trimesh *m,
 }
 
 /* ============================================================================
- * Pair-cost hash map (for 2-opt lookups)
- * ============================================================================ */
-
-typedef struct qm_costmap {
-    uint64_t *keys;
-    float *vals;
-    size_t cap;      /* power of two */
-    size_t used;
-} qm_costmap;
-
-static uint64_t qm_pair_key(uint32_t a, uint32_t b)
-{
-    uint64_t hi, lo;
-    if (a > b) { uint32_t t = a; a = b; b = t; }
-    hi = (uint64_t)a;
-    lo = (uint64_t)b;
-    return (hi << 32) | lo;
-}
-
-static uint64_t qm_hash64(uint64_t x)
-{
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdULL;
-    x ^= x >> 33;
-    x *= 0xc4ceb9fe1a85ec53ULL;
-    x ^= x >> 33;
-    return x;
-}
-
-static int qm_costmap_init(qm_costmap *map, size_t expected)
-{
-    size_t cap = 16;
-    memset(map, 0, sizeof(*map));
-    while (cap < expected * 2 + 16) cap <<= 1;
-    map->keys = (uint64_t *)malloc(cap * sizeof(uint64_t));
-    map->vals = (float *)malloc(cap * sizeof(float));
-    if (!map->keys || !map->vals) {
-        free(map->keys);
-        free(map->vals);
-        memset(map, 0, sizeof(*map));
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    memset(map->keys, 0xff, cap * sizeof(uint64_t));
-    map->cap = cap;
-    return GEOMLIB_MESH_SUCCESS;
-}
-
-static void qm_costmap_free(qm_costmap *map)
-{
-    if (!map) return;
-    free(map->keys);
-    free(map->vals);
-    memset(map, 0, sizeof(*map));
-}
-
-static void qm_costmap_put(qm_costmap *map, uint64_t key, float value)
-{
-    size_t mask = map->cap - 1;
-    size_t i = (size_t)(qm_hash64(key) & mask);
-    while (map->keys[i] != UINT64_MAX && map->keys[i] != key)
-        i = (i + 1) & mask;
-    if (map->keys[i] == UINT64_MAX) {
-        map->keys[i] = key;
-        map->used++;
-    }
-    map->vals[i] = value;
-}
-
-static bool qm_costmap_get(const qm_costmap *map, uint64_t key, float *out)
-{
-    size_t mask = map->cap - 1;
-    size_t i = (size_t)(qm_hash64(key) & mask);
-    size_t probes = 0;
-    if (!map->keys || map->cap == 0) return false;
-    while (map->keys[i] != UINT64_MAX) {
-        if (map->keys[i] == key) {
-            if (out) *out = map->vals[i];
-            return true;
-        }
-        i = (i + 1) & mask;
-        if (++probes > map->cap) break;
-    }
-    return false;
-}
-
-/* ============================================================================
  * Triangle matching
  * ============================================================================ */
 
 typedef struct qm_cand {
     uint32_t f0, f1;
-    uint32_t a, b;
     float cost;
 } qm_cand;
+
+/* Shared edge of two adjacent triangles, in the original candidate order
+ * (a < b). */
+static void qm_pair_edge(const geomlib_trimesh *m, uint32_t f0, uint32_t f1,
+                         uint32_t *a, uint32_t *b)
+{
+    uint32_t lo = UINT32_MAX, hi = UINT32_MAX;
+    size_t i, j;
+    for (i = 0; i < 3; ++i) {
+        uint32_t v = m->indices[3 * f0 + i];
+        for (j = 0; j < 3; ++j)
+            if (m->indices[3 * f1 + j] == v) {
+                if (lo == UINT32_MAX) lo = v;
+                else hi = v;
+            }
+    }
+    *a = lo < hi ? lo : hi;
+    *b = lo < hi ? hi : lo;
+}
 
 static int qm_cmp_cand(const void *pa, const void *pb)
 {
@@ -472,16 +486,16 @@ static int qm_cmp_cand(const void *pa, const void *pb)
     return 0;
 }
 
+QM_SORT(qm_sort_cands, qm_cand, qm_cmp_cand)
+
 typedef struct qm_graph {
-    uint32_t *adj;       /* adjacency, 2 per candidate */
     uint32_t *adj_cand;  /* candidate index for each adjacency slot */
-    size_t *off;         /* T + 1 offsets into adj */
+    size_t *off;         /* T + 1 offsets into adj_cand */
 } qm_graph;
 
 static void qm_graph_free(qm_graph *g)
 {
     if (!g) return;
-    free(g->adj);
     free(g->adj_cand);
     free(g->off);
     memset(g, 0, sizeof(*g));
@@ -492,9 +506,8 @@ static int qm_graph_build(qm_graph *g, size_t T, const qm_cand *cands, size_t M)
     size_t i;
     memset(g, 0, sizeof(*g));
     g->off = (size_t *)calloc(T + 1, sizeof(size_t));
-    g->adj = (uint32_t *)malloc((M ? 2 * M : 1) * sizeof(uint32_t));
     g->adj_cand = (uint32_t *)malloc((M ? 2 * M : 1) * sizeof(uint32_t));
-    if (!g->off || !g->adj || !g->adj_cand) {
+    if (!g->off || !g->adj_cand) {
         qm_graph_free(g);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
@@ -511,10 +524,8 @@ static int qm_graph_build(qm_graph *g, size_t T, const qm_cand *cands, size_t M)
         }
         for (i = 0; i < M; ++i) {
             size_t p = g->off[cands[i].f0] + fill[cands[i].f0]++;
-            g->adj[p] = cands[i].f1;
             g->adj_cand[p] = (uint32_t)i;
             p = g->off[cands[i].f1] + fill[cands[i].f1]++;
-            g->adj[p] = cands[i].f0;
             g->adj_cand[p] = (uint32_t)i;
         }
         free(fill);
@@ -551,7 +562,12 @@ static void qm_match_greedy(qm_match *mt, const qm_cand *cands, size_t M)
 /* BFS augmenting path on the dual graph. Without blossom contraction this is
  * not guaranteed to find every augmenting path, but it never reduces the
  * matching size and is exact on bipartite dual graphs (regular quad meshes). */
-static bool qm_try_augment(qm_match *mt, const qm_graph *g, uint32_t root,
+static uint32_t qm_cand_other(const qm_cand *c, uint32_t f)
+{
+    return c->f0 == f ? c->f1 : c->f0;
+}
+
+static bool qm_try_augment(qm_match *mt, const qm_graph *g, const qm_cand *cands, uint32_t root,
                            uint32_t *parent, uint32_t *parent_cand,
                            uint32_t *queue, uint8_t *seen)
 {
@@ -565,11 +581,14 @@ static bool qm_try_augment(qm_match *mt, const qm_graph *g, uint32_t root,
         uint32_t u = queue[head++];
         size_t j;
         for (j = g->off[u]; j < g->off[u + 1]; ++j) {
-            w = g->adj[j];
-            if (seen[w]) continue;
-            seen[w] = 1;
-            parent[w] = u;
-            parent_cand[w] = g->adj_cand[j];
+            {
+                uint32_t ci = g->adj_cand[j];
+                w = qm_cand_other(&cands[ci], u);
+                if (seen[w]) continue;
+                seen[w] = 1;
+                parent[w] = u;
+                parent_cand[w] = ci;
+            }
             if (mt->match[w] == QM_INVALID) {
                 /* Augment along the alternating path. */
                 while (w != QM_INVALID) {
@@ -597,7 +616,7 @@ static bool qm_try_augment(qm_match *mt, const qm_graph *g, uint32_t root,
     return false;
 }
 
-static int qm_refine_matching(qm_match *mt, const qm_graph *g, size_t T,
+static int qm_refine_matching(qm_match *mt, const qm_graph *g, const qm_cand *cands, size_t T,
                               size_t rounds)
 {
     uint32_t *parent = (uint32_t *)malloc(T * sizeof(uint32_t));
@@ -615,7 +634,7 @@ static int qm_refine_matching(qm_match *mt, const qm_graph *g, size_t T,
         for (i = 0; i < T; ++i) {
             if (mt->match[i] != QM_INVALID) continue;
             memset(seen, 0, T);
-            if (qm_try_augment(mt, g, (uint32_t)i, parent, parent_cand,
+            if (qm_try_augment(mt, g, cands, (uint32_t)i, parent, parent_cand,
                                queue, seen)) {
                 changed = true;
             }
@@ -628,12 +647,27 @@ static int qm_refine_matching(qm_match *mt, const qm_graph *g, size_t T,
 
 /* Bounded 2-opt: swap two matched pairs when both cross pairs are candidates
  * and the total cost decreases. Preserves cardinality. */
+/* Cost of the candidate joining faces a and b, found through the matching
+ * graph (the graph is undirected, so one adjacency list is enough). */
+static bool qm_pair_cost(const qm_graph *g, const qm_cand *cands, uint32_t a, uint32_t b,
+                         float *cost)
+{
+    size_t j;
+    if (a > b) { uint32_t t = a; a = b; b = t; }
+    for (j = g->off[a]; j < g->off[a + 1]; ++j) {
+        const qm_cand *ci = &cands[g->adj_cand[j]];
+        if (qm_cand_other(ci, a) == b) {
+            if (cost) *cost = ci->cost;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void qm_match_two_opt(qm_match *mt, const qm_cand *cands, size_t M,
-                             const qm_graph *g, const qm_costmap *cmap,
-                             size_t T, int passes)
+                             const qm_graph *g, size_t T, int passes)
 {
     int pass;
-    (void)cands;
     (void)M;
     for (pass = 0; pass < passes; ++pass) {
         bool improved = false;
@@ -643,20 +677,20 @@ static void qm_match_two_opt(qm_match *mt, const qm_cand *cands, size_t M,
             float cab;
             if (mt->match[a] == QM_INVALID || mt->match[a] < a) continue;
             b = mt->match[a];
-            if (!qm_costmap_get(cmap, qm_pair_key(a, b), &cab)) continue;
+            if (!qm_pair_cost(g, cands, a, b, &cab)) continue;
             for (j = g->off[a]; j < g->off[a + 1]; ++j) {
-                uint32_t c = g->adj[j];
+                uint32_t c = qm_cand_other(&cands[g->adj_cand[j]], a);
                 uint32_t d;
                 float cac, cbd, cad, cbc;
                 if (c == b) continue;
                 d = mt->match[c];
                 if (d == QM_INVALID || d == a || d == b) continue;
-                if (!qm_costmap_get(cmap, qm_pair_key(a, c), &cac)) continue;
+                if (!qm_pair_cost(g, cands, a, c, &cac)) continue;
                 {
                     float ccd;
-                    if (!qm_costmap_get(cmap, qm_pair_key(c, d), &ccd)) continue;
+                    if (!qm_pair_cost(g, cands, c, d, &ccd)) continue;
                     /* Option 1: (a,c) + (b,d). */
-                    if (qm_costmap_get(cmap, qm_pair_key(b, d), &cbd) &&
+                    if (qm_pair_cost(g, cands, b, d, &cbd) &&
                         cac + cbd + 1e-6f < cab + ccd) {
                         mt->match[a] = c; mt->match[c] = a;
                         mt->match[b] = d; mt->match[d] = b;
@@ -664,8 +698,8 @@ static void qm_match_two_opt(qm_match *mt, const qm_cand *cands, size_t M,
                         goto next_pair;
                     }
                     /* Option 2: (a,d) + (b,c). */
-                    if (qm_costmap_get(cmap, qm_pair_key(a, d), &cad) &&
-                        qm_costmap_get(cmap, qm_pair_key(b, c), &cbc) &&
+                    if (qm_pair_cost(g, cands, a, d, &cad) &&
+                        qm_pair_cost(g, cands, b, c, &cbc) &&
                         cad + cbc + 1e-6f < cab + ccd) {
                         mt->match[a] = d; mt->match[d] = a;
                         mt->match[b] = c; mt->match[c] = b;
@@ -745,7 +779,7 @@ static void qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
                     ++n;
                 }
             }
-            qsort(cs, n, sizeof(qm_corner), qm_cmp_corner);
+            qm_sort_corners(cs, n);
             {
                 size_t k = 0;
                 while (k < n) {
@@ -1025,7 +1059,7 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
                     cs[i].b = a < b ? b : a;
                     cs[i].face = (a < b) ? 1u : 2u; /* 1 = forward, 2 = back */
                 }
-                qsort(cs, n, sizeof(qm_corner), qm_cmp_corner);
+                qm_sort_corners(cs, n);
                 i = 0;
                 while (i < n) {
                     size_t j = i + 1;
@@ -1252,7 +1286,7 @@ int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
                 cs[n].face = (uint32_t)n;
                 ++n;
             }
-        qsort(cs, n, sizeof(qm_corner), qm_cmp_corner);
+        qm_sort_corners(cs, n);
         uedge = (qm_corner *)malloc(n * sizeof(qm_corner));
         if (!uedge) {
             free(cs); free(face_edge);
@@ -1343,8 +1377,10 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
     uint32_t *quad_centre_idx = NULL;  /* vertex index of quad centre, or UINT32_MAX */
     geomlib_vec3 *verts = NULL;
     uint32_t *quads = NULL;
-    size_t nq = 0, nv = 0;
-    size_t quad_split_count = 0;  /* Number of quads that need splitting */
+    uint8_t *kq = NULL;  /* Number of midpoint-bearing edges per quad */
+    uint32_t *tri_out = NULL;
+    size_t nq = 0, nt = 0, nv = 0;
+    size_t quad_centre_count = 0;
 
     if (!in || !out) return GEOMLIB_MESH_ERROR_INVALID;
     memset(out, 0, sizeof(*out));
@@ -1412,7 +1448,7 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                 cs[n].face = (uint32_t)n;
                 ++n;
             }
-        qsort(cs, n, sizeof(qm_corner), qm_cmp_corner);
+        qm_sort_corners(cs, n);
 
         /* Deduplicate edges and mark which belong to triangles. */
         uedge = (qm_corner *)malloc(n * sizeof(qm_corner));
@@ -1446,66 +1482,53 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
         }
     }
 
-    /* Now allocate midpoint indices for triangle edges. */
+    /* Allocate midpoint indices for edges shared with a triangle. */
     mid_count = 0;
-    for (i = 0; i < edge_count; ++i) {
-        if (edge_tri[i]) {
-            edge_mid_idx[i] = (uint32_t)(V + mid_count);
-            ++mid_count;
-        }
-    }
+    for (i = 0; i < edge_count; ++i)
+        if (edge_tri[i]) edge_mid_idx[i] = (uint32_t)(V + mid_count++);
 
-    /* Count how many quads need splitting and how many additional vertices needed.
-     * For now, only split quads that are directly adjacent to triangles (no propagation). */
-    mid_count = 0;
-    for (f = 0; f < Q; ++f) {
-        size_t base = f * 4;
-        int has_tri_edge = 0;
-        for (i = 0; i < 4; ++i) {
-            if (edge_tri[face_edge[base + i]]) {
-                has_tri_edge = 1;
-                break;
-            }
-        }
-        if (has_tri_edge) {
-            ++quad_split_count;
-            for (i = 0; i < 4; ++i) {
-                uint32_t eid = face_edge[base + i];
-                if (edge_mid_idx[eid] == UINT32_MAX) {
-                    edge_mid_idx[eid] = (uint32_t)(V + mid_count);
-                    ++mid_count;
-                }
-            }
-            quad_centre_idx[f] = (uint32_t)(V + mid_count);
-            ++mid_count;
-        }
-    }
-
-    /* Build quad_split array for emission. */
-    uint8_t *quad_split = (uint8_t *)calloc(Q, 1);
-    if (!quad_split && Q > 0) {
+    /* Red-green classification. k is the number of midpoint-bearing edges of
+     * a quad: k = 0 keeps it, k = 1 and 3 leave one transition triangle,
+     * k = 2 splits into two quads, k = 4 uses a centre vertex. No midpoint is
+     * introduced on an edge that does not already have one, so the output is
+     * conforming (no T-junctions) and the refinement stays local. */
+    kq = (uint8_t *)calloc(Q, 1);
+    if (!kq && Q > 0) {
         free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx); free(quad_centre_idx);
-        free(verts); free(quads);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
+    nq = 3 * T;
     for (f = 0; f < Q; ++f) {
-        if (quad_centre_idx[f] != UINT32_MAX) {
-            quad_split[f] = 1;
+        size_t base = f * 4;
+        uint8_t k = 0;
+        for (i = 0; i < 4; ++i)
+            if (edge_mid_idx[face_edge[base + i]] != UINT32_MAX) ++k;
+        kq[f] = k;
+        switch (k) {
+        case 0: ++nq; break;
+        case 1: nq += 2; ++nt; break;
+        case 2: nq += 2; break;
+        case 3: nq += 2; ++nt; break;
+        default:
+            nq += 4;
+            quad_centre_idx[f] = (uint32_t)(V + mid_count + T + quad_centre_count++);
+            break;
         }
     }
 
-    /* Allocate output vertices: original + midpoints + triangle centres. */
-    verts = (geomlib_vec3 *)malloc((V + mid_count + T) * sizeof(geomlib_vec3));
-    /* Allocate output quads: 3 per triangle + 4 per split quad + 1 per unsplit quad. */
-    quads = (uint32_t *)malloc((T * 3 + quad_split_count * 4 + (Q - quad_split_count)) * 4 * sizeof(uint32_t));
-    if (!verts || !quads) {
+    /* Allocate output: original vertices + edge midpoints + triangle centres
+     * + quad centres (k = 4 quads only). */
+    verts = (geomlib_vec3 *)malloc((V + mid_count + T + quad_centre_count) * sizeof(geomlib_vec3));
+    quads = (uint32_t *)malloc(nq * 4 * sizeof(uint32_t));
+    tri_out = (uint32_t *)malloc((nt > 0 ? nt : 1) * 3 * sizeof(uint32_t));
+    if (!verts || !quads || !tri_out) {
         free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx);
-        free(verts); free(quads);
+        free(verts); free(quads); free(tri_out); free(kq);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
 
     /* Fill original vertices. */
-    nv = V;
+    nv = 0;
     for (i = 0; i < V; ++i) verts[nv++] = in->vertices[i];
 
     /* Fill edge midpoints. */
@@ -1517,7 +1540,7 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
         }
     }
 
-    /* Fill quad centres for split quads. */
+    /* Fill quad centres for k = 4 quads. */
     for (f = 0; f < Q; ++f) {
         if (quad_centre_idx[f] != UINT32_MAX) {
             const uint32_t *qv = &in->quads[f * 4];
@@ -1535,7 +1558,11 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
             c = geomlib_vec3_add(c, in->vertices[in->triangles[f * 3 + i]]);
         verts[V + mid_count + f] = geomlib_vec3_mul(c, 1.0f / 3.0f);
     }
-    nv = V + mid_count + T;
+    nv = V + mid_count + T + quad_centre_count;
+
+    /* Emission cursors (the counting pass above left totals in nq/nt). */
+    nq = 0;
+    nt = 0;
 
     /* Emit triangle sub-quads (3 per triangle). */
     for (f = 0; f < T; ++f) {
@@ -1555,49 +1582,60 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
         }
     }
 
-    /* Emit quads, splitting as needed for T-junctions. */
+    /* Emit quad refinements (red-green, conforming). */
     for (f = 0; f < Q; ++f) {
         const uint32_t *qv = &in->quads[f * 4];
         size_t base = f * 4;
-
-        if (!quad_split[f]) {
-            /* No marked edges: pass through unchanged. */
+        uint32_t m[4];
+        uint8_t k = kq[f];
+        int i0 = 0;
+        if (k == 0) {
             quads[nq * 4 + 0] = qv[0];
             quads[nq * 4 + 1] = qv[1];
             quads[nq * 4 + 2] = qv[2];
             quads[nq * 4 + 3] = qv[3];
             ++nq;
-        } else {
-            /* Split quad into 4 sub-quads using grid pattern. */
-            uint32_t vmid[4];
-            for (i = 0; i < 4; ++i) {
-                vmid[i] = edge_mid_idx[face_edge[base + i]];
-            }
+            continue;
+        }
+        for (i = 0; i < 4; ++i) m[i] = edge_mid_idx[face_edge[base + i]];
+        if (k == 4) {
             uint32_t cent = quad_centre_idx[f];
-
-            quads[nq * 4 + 0] = qv[0];
-            quads[nq * 4 + 1] = vmid[0];
-            quads[nq * 4 + 2] = cent;
-            quads[nq * 4 + 3] = vmid[3];
-            ++nq;
-
-            quads[nq * 4 + 0] = vmid[0];
-            quads[nq * 4 + 1] = qv[1];
-            quads[nq * 4 + 2] = vmid[1];
-            quads[nq * 4 + 3] = cent;
-            ++nq;
-
-            quads[nq * 4 + 0] = qv[3];
-            quads[nq * 4 + 1] = vmid[2];
-            quads[nq * 4 + 2] = cent;
-            quads[nq * 4 + 3] = vmid[3];
-            ++nq;
-
-            quads[nq * 4 + 0] = cent;
-            quads[nq * 4 + 1] = vmid[1];
-            quads[nq * 4 + 2] = qv[2];
-            quads[nq * 4 + 3] = vmid[2];
-            ++nq;
+            quads[nq * 4 + 0] = qv[0]; quads[nq * 4 + 1] = m[0]; quads[nq * 4 + 2] = cent; quads[nq * 4 + 3] = m[3]; ++nq;
+            quads[nq * 4 + 0] = qv[1]; quads[nq * 4 + 1] = m[1]; quads[nq * 4 + 2] = cent; quads[nq * 4 + 3] = m[0]; ++nq;
+            quads[nq * 4 + 0] = qv[2]; quads[nq * 4 + 1] = m[2]; quads[nq * 4 + 2] = cent; quads[nq * 4 + 3] = m[1]; ++nq;
+            quads[nq * 4 + 0] = qv[3]; quads[nq * 4 + 1] = m[3]; quads[nq * 4 + 2] = cent; quads[nq * 4 + 3] = m[2]; ++nq;
+            continue;
+        }
+        /* Rotate so the pattern is in canonical position. */
+        if (k == 3) {
+            for (i = 0; i < 4; ++i)
+                if (m[i] == UINT32_MAX) i0 = (int)((i + 1) & 3);
+        } else if (k == 2) {
+            int s0 = -1, s1 = -1;
+            for (i = 0; i < 4; ++i)
+                if (m[i] != UINT32_MAX) { if (s0 < 0) s0 = (int)i; else s1 = (int)i; }
+            i0 = (s0 == 0 && s1 == 3) ? 3 : s0;
+        } else {
+            for (i = 0; i < 4; ++i)
+                if (m[i] != UINT32_MAX) { i0 = (int)i; break; }
+        }
+        {
+            uint32_t a0 = qv[i0], a1 = qv[(i0 + 1) & 3], a2 = qv[(i0 + 2) & 3], a3 = qv[(i0 + 3) & 3];
+            uint32_t mm0 = m[i0], mm1 = m[(i0 + 1) & 3], mm2 = m[(i0 + 2) & 3];
+            if (k == 1) {
+                tri_out[nt * 3 + 0] = a0; tri_out[nt * 3 + 1] = mm0; tri_out[nt * 3 + 2] = a3; ++nt;
+                quads[nq * 4 + 0] = mm0; quads[nq * 4 + 1] = a1; quads[nq * 4 + 2] = a2; quads[nq * 4 + 3] = a3; ++nq;
+            } else if (k == 2 && mm2 != UINT32_MAX) {
+                quads[nq * 4 + 0] = mm0; quads[nq * 4 + 1] = a1; quads[nq * 4 + 2] = a2; quads[nq * 4 + 3] = mm2; ++nq;
+                quads[nq * 4 + 0] = mm0; quads[nq * 4 + 1] = mm2; quads[nq * 4 + 2] = a3; quads[nq * 4 + 3] = a0; ++nq;
+            } else if (k == 2) {
+                quads[nq * 4 + 0] = a0; quads[nq * 4 + 1] = mm0; quads[nq * 4 + 2] = a1; quads[nq * 4 + 3] = mm1; ++nq;
+                quads[nq * 4 + 0] = a0; quads[nq * 4 + 1] = mm1; quads[nq * 4 + 2] = a2; quads[nq * 4 + 3] = a3; ++nq;
+            } else { /* k == 3: edges 0..2 split, edge 3 not */
+                quads[nq * 4 + 0] = a0; quads[nq * 4 + 1] = mm0; quads[nq * 4 + 2] = a1; quads[nq * 4 + 3] = mm1; ++nq;
+                quads[nq * 4 + 0] = mm1; quads[nq * 4 + 1] = a2; quads[nq * 4 + 2] = mm2; quads[nq * 4 + 3] = a3; ++nq;
+                tri_out[nt * 3 + 0] = a0; tri_out[nt * 3 + 1] = mm1; tri_out[nt * 3 + 2] = a3; ++nt;
+            }
         }
     }
 
@@ -1605,10 +1643,11 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
     out->vertex_count = nv;
     out->quads = quads;
     out->quad_count = nq;
-    out->triangle_count = 0;
+    out->triangles = tri_out;
+    out->triangle_count = nt;
 
     free(cs); free(face_edge); free(uedge); free(edge_tri); free(edge_mid_idx); free(quad_centre_idx);
-    free(quad_split);
+    free(kq);
     return GEOMLIB_MESH_SUCCESS;
 }
 
@@ -1616,6 +1655,11 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
 /* ============================================================================
  * Remeshing entry point
  * ============================================================================ */
+
+/* Conservative upper bound on the peak working set per input triangle,
+ * measured with massif on the sphere fixtures (input copy + edge set +
+ * candidates + cost map + matching graph + BVH + output). */
+#define QM_BYTES_PER_TRIANGLE 512
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
 {
@@ -1630,10 +1674,11 @@ geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
     p.preserve_boundaries = 1;
     p.feature_angle = 45.0f;
     p.project_to_surface = 1;
-    p.planarize_iterations = 0;
+    p.planarize_iterations = 2;
     p.target_edge_length = 0.0f;
     p.pre_remesh_passes = 4;
     p.max_matching_triangles = 20000;
+    p.max_memory_bytes = 0;
     return p;
 }
 
@@ -1649,7 +1694,6 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
     size_t cand_count = 0;
     qm_match mt;
     qm_graph graph;
-    qm_costmap cmap;
     uint8_t *locked = NULL;
     geomlib_quadmesh mixed;
     geomlib_accel *acc = NULL;
@@ -1663,13 +1707,25 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
     memset(&es, 0, sizeof(es));
     memset(&mt, 0, sizeof(mt));
     memset(&graph, 0, sizeof(graph));
-    memset(&cmap, 0, sizeof(cmap));
     memset(&mixed, 0, sizeof(mixed));
 
     if (!input || !output || !input->vertices || !input->indices ||
         input->triangle_count == 0)
         return GEOMLIB_MESH_ERROR_INVALID;
     memset(output, 0, sizeof(*output));
+
+    /* Hard memory cap. The peak working set is dominated by T-proportional
+     * arrays (edge set, candidates, cost map, matching graph, BVH), so a
+     * conservative per-triangle bound is enough to reject oversized inputs
+     * before anything is allocated. 0 selects the 10 GiB default. */
+    {
+        size_t cap = p->max_memory_bytes;
+        if (!cap) cap = sizeof(size_t) >= 8 ? ((size_t)10 << 30) : (size_t)-1;
+        if (input->triangle_count > cap / QM_BYTES_PER_TRIANGLE) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto cleanup;
+        }
+    }
 
     rc = qm_copy_trimesh(input, &work);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
@@ -1704,11 +1760,6 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
     rc = qm_build_edges(&work, &es);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
 
-    if (p->project_to_surface || p->smoothing_iterations > 0 ||
-        p->planarize_iterations > 0) {
-        acc = geomlib_accel_create(input, GEOMLIB_ACCEL_AUTO);
-    }
-
     /* Geometry locks: boundary and sharp-feature vertices. */
     locked = (uint8_t *)calloc(work.vertex_count ? work.vertex_count : 1, 1);
     if (!locked) {
@@ -1717,21 +1768,21 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
     }
     for (i = 0; i < es.count; ++i) {
         qm_edge *e = &es.edges[i];
-        if (e->nfaces == 1) {
+        if (e->f0 == QM_INVALID) {
+            /* Non-manifold edge. */
+            locked[e->v0] = 1;
+            locked[e->v1] = 1;
+        } else if (e->f1 == QM_INVALID) {
             if (p->preserve_boundaries) {
                 locked[e->v0] = 1;
                 locked[e->v1] = 1;
             }
-        } else if (e->nfaces > 2) {
-            locked[e->v0] = 1;
-            locked[e->v1] = 1;
-        } else if (e->nfaces == 2) {
+        } else {
             geomlib_vec3 n0 = geomlib_trimesh_triangle_normal(&work, e->f0);
             geomlib_vec3 n1 = geomlib_trimesh_triangle_normal(&work, e->f1);
             float dot = qm_clampf(geomlib_vec3_dot(n0, n1), -1.0f, 1.0f);
-            e->dihedral = acosf(dot) * (float)(180.0 / M_PI);
-            e->feature = e->dihedral > p->feature_angle;
-            if (p->preserve_features && e->feature) {
+            float dihedral = acosf(dot) * (float)(180.0 / M_PI);
+            if (p->preserve_features && dihedral > p->feature_angle) {
                 locked[e->v0] = 1;
                 locked[e->v1] = 1;
             }
@@ -1750,26 +1801,25 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
             qm_edge *e = &es.edges[i];
             qm_quad_eval ev;
             float cost;
-            if (e->nfaces != 2 || e->f0 == QM_INVALID || e->f1 == QM_INVALID)
+            if (e->f0 == QM_INVALID || e->f1 == QM_INVALID)
                 continue;
             if (e->v0 == e->v1) continue;
             if (!qm_eval_pair(&work, e->f0, e->f1, e->v0, e->v1, p, &ev, &cost))
                 continue;
             cands[cand_count].f0 = e->f0;
             cands[cand_count].f1 = e->f1;
-            cands[cand_count].a = e->v0;
-            cands[cand_count].b = e->v1;
             cands[cand_count].cost = cost;
             cand_count++;
         }
-        qsort(cands, cand_count, sizeof(qm_cand), qm_cmp_cand);
+        qm_sort_cands(cands, cand_count);
     }
 
-    rc = qm_costmap_init(&cmap, cand_count);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-    for (i = 0; i < cand_count; ++i)
-        qm_costmap_put(&cmap, qm_pair_key(cands[i].f0, cands[i].f1),
-                       cands[i].cost);
+    /* The edge set is no longer needed: candidates carry their endpoints and
+     * faces. Releasing it before the matching keeps the peak down. */
+    qm_edgeset_free(&es);
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 
     rc = qm_graph_build(&graph, T, cands, cand_count);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
@@ -1794,12 +1844,12 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
          * bounded number of rounds. */
         int outer;
         for (outer = 0; outer < 2; ++outer) {
-            rc = qm_refine_matching(&mt, &graph, T, 3);
+            rc = qm_refine_matching(&mt, &graph, cands, T, 3);
             if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-            qm_match_two_opt(&mt, cands, cand_count, &graph, &cmap, T, 2);
+            qm_match_two_opt(&mt, cands, cand_count, &graph, T, 4);
         }
     } else {
-        qm_match_two_opt(&mt, cands, cand_count, &graph, &cmap, T, 2);
+        qm_match_two_opt(&mt, cands, cand_count, &graph, T, 4);
     }
 
     /* Rebuild candidate indices (2-opt may have changed pairings) and demote
@@ -1810,7 +1860,9 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
         uint32_t a = cands[i].f0, b = cands[i].f1;
         if (mt.match[a] == b && mt.match[b] == a) {
             qm_quad_eval ev;
-            if (qm_eval_pair(&work, a, b, cands[i].a, cands[i].b, p, &ev, NULL)) {
+            uint32_t ea, eb;
+            qm_pair_edge(&work, a, b, &ea, &eb);
+            if (qm_eval_pair(&work, a, b, ea, eb, p, &ev, NULL)) {
                 mt.match_cand[a] = (uint32_t)i;
                 mt.match_cand[b] = (uint32_t)i;
             } else {
@@ -1828,7 +1880,9 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
         else if (mt.match[i] == QM_INVALID) ntris++;
     }
     quads = (uint32_t *)malloc((nquads ? nquads : 1) * 4 * sizeof(uint32_t));
-    tris = (uint32_t *)malloc((T ? T : 1) * 3 * sizeof(uint32_t));
+    /* The defensive fallback can demote a counted pair to a triangle, so
+     * allow one spare triangle per emitted quad. */
+    tris = (uint32_t *)malloc((ntris + nquads ? ntris + nquads : 1) * 3 * sizeof(uint32_t));
     if (!quads || !tris) {
         rc = GEOMLIB_MESH_ERROR_MEMORY;
         goto cleanup;
@@ -1845,7 +1899,10 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
                 goto cleanup;
             }
             c = &cands[ci];
-            if (!qm_eval_pair(&work, c->f0, c->f1, c->a, c->b, p, &ev, NULL)) {
+            {
+                uint32_t ea, eb;
+                qm_pair_edge(&work, c->f0, c->f1, &ea, &eb);
+                if (!qm_eval_pair(&work, c->f0, c->f1, ea, eb, p, &ev, NULL)) {
                 /* Defensive fallback: emit both triangles unpaired. The
                  * partner index is greater than i, so it is handled below. */
                 mt.match[c->f1] = QM_INVALID;
@@ -1853,6 +1910,7 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
                     tris[ntris * 3 + k] = work.indices[i * 3 + k];
                 ntris++;
                 continue;
+            }
             }
             for (k = 0; k < 4; ++k) quads[nquads * 4 + k] = ev.q[k];
             nquads++;
@@ -1863,21 +1921,37 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
         }
     }
 
-    mixed.vertices = (geomlib_vec3 *)malloc(
-        (work.vertex_count ? work.vertex_count : 1) * sizeof(geomlib_vec3));
-    if (!mixed.vertices) {
-        rc = GEOMLIB_MESH_ERROR_MEMORY;
-        goto cleanup;
-    }
-    memcpy(mixed.vertices, work.vertices,
-           work.vertex_count * sizeof(geomlib_vec3));
+    mixed.vertices = work.vertices;
     mixed.vertex_count = work.vertex_count;
+    work.vertices = NULL;
+    work.vertex_count = 0;
     mixed.quads = quads;
     mixed.quad_count = nquads;
     mixed.triangles = tris;
     mixed.triangle_count = ntris;
     quads = NULL;
     tris = NULL;
+
+    /* Matching structures are dead once the mixed mesh is emitted; release
+     * them before the relaxation phase so the two peaks do not add up. */
+    free(mt.match);
+    mt.match = NULL;
+    free(mt.match_cand);
+    mt.match_cand = NULL;
+    qm_graph_free(&graph);
+    free(cands);
+    cands = NULL;
+#if defined(__GLIBC__)
+    /* Return the matching phase's arena to the OS before the next phase. */
+    malloc_trim(0);
+#endif
+
+    /* The projection structure is only needed from here on (relaxation and
+     * all-quad projection), so build it after the matching peak. */
+    if (p->project_to_surface || p->smoothing_iterations > 0 ||
+        p->planarize_iterations > 0) {
+        acc = geomlib_accel_create(input, GEOMLIB_ACCEL_BUILTIN);
+    }
 
     qm_relax(&mixed, locked, p->smoothing_iterations,
              p->planarize_iterations,
@@ -1914,7 +1988,6 @@ cleanup:
     free(mt.match);
     free(mt.match_cand);
     qm_graph_free(&graph);
-    qm_costmap_free(&cmap);
     free(cands);
     qm_edgeset_free(&es);
     geomlib_trimesh_free(&work);

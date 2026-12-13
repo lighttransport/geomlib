@@ -55,6 +55,11 @@ typedef struct {
     /* Matching is O(V^3) in the worst case. Meshes above this triangle count
      * use greedy matching plus 2-opt. 0 selects an internal default. */
     size_t max_matching_triangles;
+
+    /* Hard cap on the remeshing working set in bytes. 0 = 10 GiB (capped at
+     * SIZE_MAX on 32-bit targets). The call fails with
+     * GEOMLIB_MESH_ERROR_MEMORY when the estimated working set exceeds it. */
+    size_t max_memory_bytes;
 } geomlib_quadremesh_params;
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void);
@@ -130,11 +135,14 @@ int geomlib_quadmesh_to_trimesh(const geomlib_quadmesh *m,
 int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
                                       geomlib_quadmesh *out);
 
-/* Local residual-triangle split: only triangles are subdivided into quads,
- * quads are left unchanged. Each triangle is split into 3 quads by adding
- * edge midpoints and a face center. T-junctions are propagated to adjacent
- * quads, splitting them into 2 quads each. This produces fewer faces than
- * the global linear subdivision when the input has many quads. */
+/* Local conforming refinement of a mixed quad/triangle mesh (red-green).
+ * Triangles are split into 3 quads by adding edge midpoints and a face
+ * centre. An edge shared with a triangle gets a midpoint; a quad with k of
+ * those edges is kept (k = 0), split into two quads (k = 2) or refined with
+ * a transition triangle (k = 1 and 3); k = 4 uses a centre vertex and four
+ * quads. No midpoint is added to an edge that does not already have one, so
+ * the output is edge-manifold with no T-junctions and fewer faces than the
+ * global linear subdivision when the input has many quads. */
 int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                                      geomlib_quadmesh *out);
 

@@ -159,6 +159,7 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "cannot parse %s as OBJ\n", input);
             return 1;
         }
+        std::vector<char>().swap(buf); /* the text is no longer needed */
         result.input_triangles = input_mesh.triangle_count;
 
         geomlib_quadremesh_params params = geomlib_quadremesh_params_default();

@@ -236,31 +236,24 @@ static void test_sphere(void)
             check(false, "subdivide: succeeds");
         }
 
-        /* Local subdivision: produces fewer faces than linear by passing through unsplit quads.
-         * Note: T-junctions may make the mesh non-manifold, so we don't validate topology. */
+        /* Local subdivision: conforming red-green refinement. Transition
+         * triangles are allowed where an odd number of edges is split, but
+         * the output must be a valid manifold mesh. */
         geomlib_quadmesh local = {};
         if (geomlib_quadmesh_local_subdivide(&out, &local) == GEOMLIB_MESH_SUCCESS) {
-            std::printf("local_subdivide: raw output V=%zu Q=%zu T=%zu\n",
-                       local.vertex_count, local.quad_count, local.triangle_count);
-            check(local.triangle_count == 0, "local_subdivide: only quads");
-            /* Local subdivision should produce fewer faces than linear when there are quads that don't need splitting. */
             size_t linear_count = 4 * out.quad_count + 3 * out.triangle_count;
-            check(local.quad_count <= linear_count, "local_subdivide: no more faces than linear");
+            size_t local_count = local.quad_count + local.triangle_count;
+            std::printf("local_subdivide: raw output V=%zu Q=%zu T=%zu\n",
+                        local.vertex_count, local.quad_count, local.triangle_count);
+            check(local_count <= linear_count, "local_subdivide: no more faces than linear");
             if (out.quad_count > 0 && out.triangle_count > 0) {
-                check(local.quad_count < linear_count, "local_subdivide: fewer faces with mixed input");
+                check(local_count < linear_count, "local_subdivide: fewer faces with mixed input");
             }
-            /* Check that all quad indices are valid. */
-            bool valid = true;
-            for (size_t q = 0; q < local.quad_count; ++q) {
-                for (int i = 0; i < 4; ++i) {
-                    if (local.quads[q * 4 + i] >= local.vertex_count) valid = false;
-                    for (int j = i + 1; j < 4; ++j) {
-                        if (local.quads[q * 4 + i] == local.quads[q * 4 + j]) valid = false;
-                    }
-                }
-            }
-            check(valid, "local_subdivide: quad indices are valid");
-            std::printf("local_subdivide: %zu quads (linear: %zu)\n", local.quad_count, linear_count);
+            geomlib_quadmesh_stats lst = {};
+            check(geomlib_quadmesh_validate(&local, &lst) == GEOMLIB_MESH_SUCCESS,
+                  "local_subdivide: output is a valid manifold mesh");
+            std::printf("local_subdivide: %zu faces (linear: %zu), nonmanifold edges %zu\n",
+                        local_count, linear_count, lst.nonmanifold_edges);
             geomlib_quadmesh_free(&local);
         } else {
             check(false, "local_subdivide: succeeds");
@@ -384,6 +377,22 @@ int main(void)
     test_torus();
     test_odd_fan();
     test_cylinder_and_premesh();
+    /* Memory cap: a tight cap is rejected before any work, the default cap
+     * accepts the same input. */
+    {
+        geomlib_trimesh cube = make_grid(2);
+        geomlib_quadmesh out = {};
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        check(p.max_memory_bytes == 0, "memory cap defaults to the 10 GiB policy");
+        p.max_memory_bytes = 1024;
+        check(geomlib_remesh_to_quads(&cube, &p, &out) == GEOMLIB_MESH_ERROR_MEMORY,
+              "tight memory cap is rejected");
+        p.max_memory_bytes = 0;
+        check(geomlib_remesh_to_quads(&cube, &p, &out) == GEOMLIB_MESH_SUCCESS,
+              "default cap accepts the same input");
+        geomlib_quadmesh_free(&out);
+        geomlib_trimesh_free(&cube);
+    }
 
     if (failures != 0) {
         std::printf("%d quad remeshing test(s) failed\n", failures);

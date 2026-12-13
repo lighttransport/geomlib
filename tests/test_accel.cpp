@@ -27,8 +27,7 @@ static void test_parallel_for() {
 }
 
 static void test_parity() {
-    geomlib_trimesh m;
-    geomlib_trimesh_init(&m, 0, 0);
+    geomlib_trimesh m = {};
     CHECK(geomlib_create_sphere(&m, 1.0f, 48, 24) == 0);
 
     geomlib_accel *ab = geomlib_accel_create(&m, GEOMLIB_ACCEL_BUILTIN);
