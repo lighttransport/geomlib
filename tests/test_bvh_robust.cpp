@@ -12,7 +12,6 @@ int main() {
      * the old absolute parallel test (|a| < 1e-8) rejected every hit. */
     for (float s : {1e-4f, 1.0f, 1e4f}) {
         geomlib_trimesh m;
-        geomlib_trimesh_init(&m, 0, 0);
         geomlib_create_sphere(&m, s, 64, 32);
         geomlib_bvh bvh;
         CHECK(geomlib_bvh_build(&bvh, &m, GEOMLIB_BVH_QUALITY_MEDIUM) == 0);
