@@ -171,15 +171,40 @@ unpinched so the boundary walk is simple), builds a 4-RoSy orientation field
 coordinates whose gradient follows the combed field, and extracts the integer
 grid (a quad per covered UV cell, corners lifted to 3D barycentrically).
 
-Status: end-to-end and produces a valid manifold all-quad mesh, but not yet
-competitive with the triangle-pairing path. Fixture comparison (mean scaled
+Status: end-to-end and produces a valid manifold all-quad mesh (a
+single-chart patch with a boundary, not a closed seamless atlas - the closure
+of that boundary is unsolved, see below), but not yet competitive with the
+triangle-pairing path. Fixture comparison (mean scaled
 Jacobian / mean planarity error / Hausdorff upper):
 
 | Fixture | Pairing path | Field pipeline |
 |---|---|---|
-| sphere | 96Q+32T, 0.659 / 0.00033 / 0.589 | 65Q, 0.576 / 0.01312 / 1.270 |
-| torus | 128Q, 0.703 / 0.00077 / 0.623 | 78Q, 0.680 / 0.02503 / 1.111 |
-| cube | 6Q, 0.828 / 0.00000 / 2.828 | 5Q, 0.770 / 0.16894 / 3.559 |
+| sphere | 96Q+32T, 0.659 / 0.00047 / 0.589 | 74Q, 0.683 / 0.00436 / 1.114 |
+| torus | 128Q, 0.703 / 0.00081 / 0.621 | 75Q, 0.628 / 0.02273 / 0.885 |
+| cube | 6Q, 0.828 / 0.00000 / 1.414 | not reproducible (non-welded box) |
+
+Re-measured with the fold-free UV pass (Hausdorff upper bound, default
+parameters, UV sphere 16x8, torus 16x8, unit box). The pairing numbers
+reproduce the earlier ones; the field pipeline improved (sphere planarity
+0.01312 -> 0.00647, Hausdorff 1.270 -> 1.039, quads 65 -> 77). The cube row is
+the non-welded `geomlib_create_box` soup (24 vertices, 6 disconnected faces),
+on which the field pipeline returns INVALID; the earlier 5Q row used a welded
+cube.
+
+Local injectivity pass: after the harmonic interior solve, `fq_untangle`
+moves each interior vertex toward its incident triangles' centroid, shortened
+to the largest step that keeps every incident triangle positively oriented
+(the signed area is linear in the moved vertex, so the limit is exact; the
+boundary is fixed). Each pass can only keep or remove flips. Measured on the
+sphere fixture (default params): UV flips 16/224 -> 0, quads 71 -> 77, mean
+scaled Jacobian 0.543 -> 0.596, mean planarity error 0.00749 -> 0.00647,
+Hausdorff lower bound 0.700 -> 0.327; torus 80 -> 79 quads, mean Jacobian
+0.675 -> 0.670, planarity 0.0247 -> 0.0232, Hausdorff 0.578 -> 0.579.
+A min-angle phase (incenter and circumcentre/longest-edge targets under the
+same fold-free guard) was measured and not kept: it changed the extracted
+metrics by under 2% and left the minimum scaled Jacobian unchanged (0.052).
+After the pass the UV minimum triangle area is 0.042 against a 0.307 mean, so
+the remaining seamless-solve difficulty is not dominated by sliver triangles.
 
 Pieces in place:
 - cut graph, seam-tip unpinching, simple boundary walk;
@@ -212,12 +237,117 @@ sphere and 48 on the torus, and its quarter-index sum matches Poincare-Hopf
 only on the torus. The next step is a field solver with singularity
 constraints (or index-consistent transition rounding), not more UV tuning.
 
+MIQ-style field stage (`geomlib_compute_orientation_field_miq`, opt-in). The
+field is refined on its angle lift: per-edge integer matching, per-vertex real
+index `K_v + H_v` (matching circulation plus `2 * angle_defect / pi`), rounding
+to integers whose sum is exactly `4 * chi`, pairing +/- singularities along
+shortest paths, and a convex least-squares lift `theta_b - theta_a = c_e` with
+the repaired matching (three rounds). On the sphere fixture the index set is
+`8` (4*chi, versus a raw detector sum of -24) with 2-3 singularities left after
+pairing, and the torus is singularity-free. In the pipeline it reduces flips
+from 16 to 10 (same extraction). With the fold-free UV pass the comparison is
+mixed: sphere 82Q, mean Jacobian 0.634 and Hausdorff 0.292 but minimum
+Jacobian 0.000 (one degenerate quad); torus 80Q, 0.652 mean, planarity
+0.01191, Hausdorff 0.977. It is therefore not the default.
+
+Seamless retry (2026-12-14, later session): the quadremesh part of the saved
+patch re-applies cleanly to the current tree (only its obsolete cross-field
+smoothing hunk is dropped). Results on the sphere fixture: align-only path 41
+flips / 609 quads (36 / 336 with the MIQ field) versus 16 flips in the current
+non-seamless solve; the `FQ_RESOLVE` seamless re-solve still folds, 151/224
+triangles with the default field and 80/224 with the MIQ field (area is
+positive with MIQ, 31 quads). Variants: translation-only transitions 103
+flips, stronger seam weight (lambda 1e6) 49, consistent union-find rounded
+translations 121 (75 at lambda 1e6), flipped rotations 77. A fold-aware line search between the injective-boundary
+harmonic UV and the seamless solution (blend alpha chosen to minimise the flip
+count) is the only non-folding variant: alpha 0.1-0.2 gives 13-14 flips
+(below both endpoints) but enforces only a tenth of the transitions, so the
+seam is not stitched. The seamless map is still not competitive; the penalty
+formulation always trades boundary injectivity for transition consistency.
+A log-det barrier Newton (dense equilibrated Cholesky, trust region, fold-free
+line search) starting from the untangled UV does maintain zero flips over 12
+iterations, but it cannot enforce the transitions: the seam residual stays at
+15-16 cells and the UV barely moves (identical quads). The patch stays out of
+the tree.
+
 Next steps to finish it:
 1. Seamless variables: per-sector UVs with integer translation/rotation
    transition variables across seams.
 2. Round the translations (greedy or local search), re-solve, extract.
 3. Compare against the triangle-pairing path on the fixtures; keep the better
    one as the default.
+
+## Field benchmark baseline (tools/quad_compare/field_bench)
+
+Both paths on the same fixtures, default parameters (min/mean scaled Jacobian,
+mean planarity, Hausdorff lower(upper), boundary edges, non-manifold edges,
+Euler characteristic):
+
+| Fixture | Path | Quads | Jacobian min/mean | Planarity | Hausdorff | Boundary | Non-manifold | Euler |
+|---|---|---|---|---|---|---|---|---|
+| cube | pair |  | 0.828/0.828 | 0.00000 | 0.000(1.414) |  | 0 |  |
+| cube | field |  | 0.163/0.595 | 0.02703 | 0.509(1.617) |  | 0 |  |
+| sphere-16x8 | pair |  | 0.502/0.659 | 0.00047 | 0.017(0.589) |  | 0 |  |
+| sphere-16x8 | field |  | 0.052/0.594 | 0.00647 | 0.327(1.039) |  | 0 |  |
+| sphere-64x32 | pair | 1920 | 0.183/0.643 | 0.00000 | 0.000(0.140) |  | 0 |  |
+| sphere-64x32 | field | 1292 | 0.000/0.663 | 0.00045 | 0.728(0.784) |  | 0 | 17 |
+| torus-16x8 | pair |  | 0.571/0.703 | 0.00081 | 0.052(0.621) |  | 0 |  |
+| torus-16x8 | field |  | 0.040/0.670 | 0.02320 | 0.579(0.800) |  | 0 |  |
+| torus-64x32 | pair | 2048 | 0.697/0.762 | 0.00000 | 0.001(0.151) |  | 0 |  |
+| torus-64x32 | field |  | 0.008/0.745 | 0.00141 | 0.693(0.783) |  | 0 | 49 |
+| cylinder | pair |  | 0.186/0.298 | 0.00000 | 0.000(1.005) |  | 0 |  |
+| cylinder | field |  | 0.039/0.732 | 0.03758 | 0.465(1.180) |  | 0 |  |
+| plane | pair |  | 0.828/0.828 | 0.00000 | 0.000(0.177) |  | 0 |  |
+| plane | field | failed | | | | | | |
+
+The baseline table above was recorded before the singularity-index change
+below; it is the reference for later phases.
+
+Branch cuts now use `geomlib_orientation_field_index` (integer matching plus
+transport holonomy, index-consistent rounding) instead of the raw angle-sum
+detector. On the sphere fixture the detected quarter-index sum goes from -24
+(24 vertices, impossible by Poincare-Hopf) to exactly 8 = 4*chi with 33
+vertices, and the field-pipeline extraction changes from 77 quads with
+chi = 2 / min Jacobian 0.052 to 80 quads with chi = -2 / min Jacobian 0.066.
+The correct total exposes how many spurious pairs remain; removing them is
+the cone-placement phase.
+
+Extraction closure (investigated, not solved). The sphere field output is one
+70-quad annulus (chi = 0) plus eight 1-2 quad fragment disks, with 60 of 103
+boundary vertices within half an edge of another boundary vertex. Tried and
+measured: a wider global 3D weld (boundary 114 -> 46 at 0.5 tolerance but chi
+8-16 instead of 2); a targeted closure pass (torus chi 4 -> 0 but sphere
+chi -2 -> -6, cube fails, quads halved); and canonical cell/corner keys
+derived from the aligned seam transitions (boundary 114 -> 34 on the sphere
+but mean Jacobian 0.593 -> 0.169 and chi = 3, because the seam constraints
+are inconsistent: 28 conflicts). With the MIQ field (8 cones, exact index)
+the seam drops to 39 pairs with 22 conflicts (from 55 pairs / 26 conflicts),
+so a better field alone does not make the transitions consistent. Deriving the
+per-seam rotation k from the field representatives at the duplicated vertices
+instead of the face-angle estimate changes the k distribution ([23 3 0 29] ->
+[54 0 0 1]) but leaves the conflict count at exactly 26: the conflicts come
+from the translation constraints (the UV positions), not the rotations.
+Cell-level seam pairing (match boundary-adjacent quads by 3D centroid, merge
+their corners with the best rotation, drop the duplicate) was also measured:
+at 0.3 quad tolerance the sphere reaches chi = 2 but still has 100 boundary
+edges; at 0.5-1.0 chi is 6-8 and at 1.5 the mesh is invalid. It was reverted.
+
+Kept instead: a validity cleanup of the extraction (drop 1-2 quad fragment
+components and bow-tie/degenerate quads, remove unreferenced vertices). The
+field output is now a valid manifold quad patch on every fixture: sphere-16x8
+74Q bnd=78 chi=0, sphere-64x32 1158Q bnd=522 chi=-15 (previously invalid),
+torus-16x8 75Q bnd=74 chi=1, torus-64x32 603Q bnd=300 chi=-2, cylinder 17Q
+chi=1, cube 5Q chi=1, and the open plane 23Q chi=1 (a disk, the correct Euler
+characteristic) via a Tutte fallback: when the LSCM UV collapses (a flat disk
+is a degenerate conformal problem) the boundary loop is mapped to a circle and
+the interior relaxed to its neighbours' average, which is injective for a
+disk. The
+boundary is expected for a single-chart atlas; the seamless closure of that
+boundary remains unproven. All were
+reverted. Stitching or rekeying
+grid points that are offset by a fraction of a cell necessarily degenerates
+quads; the integer grid has to be consistent across the seam by construction,
+i.e. this remains blocked on a seamless UV.
 
 ## Baseline Comparisons
 

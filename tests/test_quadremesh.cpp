@@ -9,10 +9,15 @@
  *  - linear Catmull-Clark split and triangulation,
  *  - determinism, greedy fallback and optional pre-remeshing.
  */
+#include <geomlib/geomlib_cross_field.h>
 #include <geomlib/geomlib_distance.h>
+#include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_topology.h>
+
+#include <algorithm>
+#include <vector>
 
 #include <cmath>
 #include <cstdio>
@@ -369,6 +374,69 @@ static void test_cylinder_and_premesh(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* The cone cut graph: spans every cone, no cycle, and a sphere cut along it
+ * is a disk (chi = 1). */
+static void test_cone_cut_graph(void)
+{
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_orientation_field of = geomlib_orientation_field_create(0);
+    int rc = geomlib_compute_orientation_field_miq(&sphere, &of);
+    check(rc == GEOMLIB_MESH_SUCCESS, "cone cut: field succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        int32_t *cones = nullptr;
+        size_t ncones = 0;
+        rc = geomlib_orientation_field_cones(&sphere, &of, &cones, &ncones);
+        check(rc == GEOMLIB_MESH_SUCCESS && ncones > 0, "cone cut: cone set");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            uint32_t *seams = nullptr;
+            size_t ns = 0;
+            rc = geomlib_cut_graph_through_cones(&sphere, cones, &seams, &ns);
+            check(rc == GEOMLIB_MESH_SUCCESS && ns > 0, "cone cut: cut graph through cones");
+            if (rc == GEOMLIB_MESH_SUCCESS) {
+                std::vector<uint8_t> on_seam(sphere.vertex_count, 0);
+                size_t missing = 0;
+                for (size_t e = 0; e < ns; ++e) {
+                    on_seam[seams[2 * e]] = 1;
+                    on_seam[seams[2 * e + 1]] = 1;
+                }
+                for (size_t v = 0; v < sphere.vertex_count; ++v)
+                    if (cones[v] != 0 && !on_seam[v]) ++missing;
+                check(missing == 0, "cone cut: every cone lies on the cut");
+                {
+                    geomlib_trimesh cut = {};
+                    uint32_t *orig = nullptr;
+                    rc = geomlib_cut_mesh(&sphere, seams, ns, &cut, &orig);
+                    check(rc == GEOMLIB_MESH_SUCCESS, "cone cut: mesh cuts");
+                    if (rc == GEOMLIB_MESH_SUCCESS) {
+                        std::vector<uint64_t> es;
+                        for (size_t t = 0; t < cut.triangle_count; ++t)
+                            for (int c = 0; c < 3; ++c) {
+                                uint32_t a = cut.indices[3 * t + c];
+                                uint32_t b = cut.indices[3 * t + (c + 1) % 3];
+                                es.push_back(a < b ? ((uint64_t)a << 32) | b
+                                                   : ((uint64_t)b << 32) | a);
+                            }
+                        std::sort(es.begin(), es.end());
+                        es.erase(std::unique(es.begin(), es.end()), es.end());
+                        long long chi = (long long)cut.vertex_count - (long long)es.size() +
+                                        (long long)cut.triangle_count;
+                        std::printf("cone cut: seams=%zu cut V=%zu F=%zu chi=%lld\n", ns,
+                                    cut.vertex_count, cut.triangle_count, chi);
+                        check(chi == 1, "cone cut: cut sphere is a disk");
+                        free(orig);
+                        geomlib_trimesh_free(&cut);
+                    }
+                }
+                free(seams);
+            }
+            free(cones);
+        }
+    }
+    geomlib_orientation_field_free(&of);
+    geomlib_trimesh_free(&sphere);
+}
+
 static void test_field_quadrangulation(void)
 {
     geomlib_trimesh sphere;
@@ -399,6 +467,27 @@ static void test_field_quadrangulation(void)
             geomlib_quadmesh_free(&coarse);
         }
     }
+    /* The pipeline must deliver a valid manifold patch on other fixtures too,
+     * not just the sphere (the seam stays open by contract; see the docs). */
+    {
+        const char *names[2] = {"torus", "cylinder"};
+        geomlib_trimesh t2[2];
+        t2[0] = make_torus(1.0f, 0.35f, 16, 8);
+        geomlib_create_cylinder(&t2[1], 0.5f, 1.0f, 16);
+        for (int fi = 0; fi < 2; ++fi) {
+            geomlib_quadmesh q = {};
+            int r2 = geomlib_quadrangulate_field(&t2[fi], &p, &q);
+            geomlib_quadmesh_stats st = {};
+            int vr = r2 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&q, &st) : -1;
+            std::printf("field pipeline %s: rc=%d quads=%zu validate=%d chi=%d boundary=%zu\n",
+                        names[fi], r2, q.quad_count, vr, st.euler_characteristic, st.boundary_edges);
+            check(r2 == GEOMLIB_MESH_SUCCESS, "field pipeline succeeds on a second fixture");
+            check(vr == GEOMLIB_MESH_SUCCESS, "field pipeline output is valid on a second fixture");
+            check(q.triangle_count == 0, "field pipeline output is all quads on a second fixture");
+            geomlib_quadmesh_free(&q);
+            geomlib_trimesh_free(&t2[fi]);
+        }
+    }
     geomlib_trimesh_free(&sphere);
 }
 
@@ -411,6 +500,7 @@ int main(void)
     test_odd_fan();
     test_cylinder_and_premesh();
     test_field_quadrangulation();
+    test_cone_cut_graph();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */

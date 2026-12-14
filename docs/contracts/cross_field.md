@@ -40,8 +40,47 @@ to 90-degree rotations.
 `geomlib_compute_cross_field(mesh, out)` and
 `geomlib_compute_orientation_field(mesh, out)` returning per-vertex data
 (orientation field: `directions`, `frame_x`, `frame_y`).
-`geomlib_transport_angle(mesh, a, b, &angle)` exposes the connection.
+`geomlib_transport_angle(mesh, a, b, &angle)` exposes the connection;
+`geomlib_transport_angles(mesh, from, to, n, angles)` is the batched form
+(frames built once, used by the singularity detector on high-valence rings).
 C11, wasm32 safe.
+
+### MIQ field stage
+
+`geomlib_compute_orientation_field_miq(mesh, out)` refines the field on its
+angle lift: per-edge integer matching, per-vertex index from the matching
+circulation plus the transport holonomy, rounding that preserves `4 * chi`, a
+prescribed cone set (`|4 chi|` unit cones at the vertices with the largest
+holonomy) enforced by pushing the index mismatch along shortest paths, and a
+convex least-squares lift with the repaired matching (three passes).
+`geomlib_orientation_field_index(mesh, field, &index)` returns the per-vertex
+index in quarter turns (sums to `4 * chi`; caller frees).
+
+The integer stage is then solved exactly: cycle canceling flips k by +/-1
+around fundamental cycles (LCA tree paths), keeps every vertex circulation
+(asserted: circulation-changed=0) and accepts only energy-decreasing moves
+until no negative cycle remains. That termination is the min-cost-flow
+optimality certificate for the integer subproblem (separable convex cost,
+fixed divergence); measured energy drops 949->910, 195->193, 143->138,
+476->388 with final min cycle cost -1e-12 (zero). Together with the exact
+convex lift this is a block-coordinate descent on the mixed-integer problem;
+the joint problem is non-convex, so it converges to a block optimum.
+
+Measured: sphere 73 -> 8 singular vertices (the minimum: sum 8 = 4*chi),
+torus 104 -> 0. In the quad pipeline the quality is mixed: sphere min/mean
+Jacobian 0.019/0.651 vs 0.066/0.593 default, torus 0.074/0.735 vs 0.051/0.724,
+but worse planarity and Hausdorff (sphere 0.771 vs 0.257 lower bound).
+
+Intrinsic smoothness (edges whose transported field residual exceeds 20
+degrees): sphere 392/2880 (power iteration: 144), torus 540/2304 (160),
+cylinder 0/384 (0). Cone placement matters: farthest-point spreading was
+rougher (sphere 614, cylinder 84), so cones sit at the largest-holonomy
+vertices. The cone-targeted lift still trades singularity count for
+smoothness, which is the root cause of the mixed extraction quality, not the
+integer solve.
+
+Decision: the MIQ field stays opt-in (`FQ_MIQ=1`). Making it the default
+would need a cone-placement/energy change, not a better integer optimization.
 
 ## Acceptance
 
@@ -51,8 +90,12 @@ C11, wasm32 safe.
 - orientation field on sphere, torus and cylinder: finite, unit length,
   tangent to the surface, deterministic;
 - transport is antisymmetric modulo 90 degrees;
+- batched transport matches the per-pair call;
+- the singularity index (quarter turns) sums to `4 * chi` for both the plain and
+  the MIQ field;
+- the MIQ field is finite, unit length and tangent;
 - the residual `theta_i - theta_j - delta_ij` (mod 90 degrees) is reported per
-  mesh and bounded; it is not zero because a cross field is not parallel --
+  mesh and bounded for both fields; it is not zero because a cross field is not parallel --
   it includes the covariant derivative O(h * curvature) and singularity fan
   angles.
 

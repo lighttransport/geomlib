@@ -24,4 +24,12 @@ add_executable(quad_compare
 target_link_libraries(quad_compare PRIVATE geomlib)
 target_include_directories(quad_compare PRIVATE src)
 
+# Field-pipeline quality table (no external baselines needed).
+add_executable(field_bench
+    src/field_bench.cpp
+    src/metrics.cpp
+)
+target_link_libraries(field_bench PRIVATE geomlib)
+target_include_directories(field_bench PRIVATE src)
+
 install(TARGETS quad_compare RUNTIME DESTINATION bin OPTIONAL)

@@ -55,11 +55,39 @@ void geomlib_orientation_field_free(geomlib_orientation_field *f);
 int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                                       geomlib_orientation_field *out);
 
+/* MIQ-style refinement of the orientation field: integer matching, index
+ * repair (cancel +/- singularity pairs) and a least-squares angle lift with
+ * the repaired matching. Produces the same 4-RoSy representation, with a
+ * singularity set consistent with the mesh's Euler characteristic. */
+int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
+                                          geomlib_orientation_field *out);
+
+/* Singularity index per vertex in quarter turns (0 = regular). Built from the
+ * integer matching of the field plus the transport holonomy, with an
+ * index-consistent rounding, so sum(index) = 4 * Euler characteristic of a
+ * closed mesh. Caller frees *index_out. */
+int geomlib_orientation_field_index(const geomlib_trimesh *mesh,
+                                    const geomlib_orientation_field *field,
+                                    int32_t **index_out);
+
+/* Cone set used by the MIQ stage: |4 chi| unit cones (sign from chi) at the
+ * vertices with the largest holonomy, as a per-vertex index array (0 = not a
+ * cone). Sum of entries = 4 * chi. Caller frees *cones_out. */
+int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
+                                    const geomlib_orientation_field *field,
+                                    int32_t **cones_out, size_t *ncones_out);
+
 /* Parallel-transport angle from the frame of vertex b into the frame of
  * vertex a along edge (a, b), for the per-vertex frames built from the mesh
  * normals. Exposed for testing the transport (holonomy checks). */
 int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
                             float *angle_out);
+
+/* Batched transport: n independent (from[i], to[i]) pairs, frames built once.
+ * angles[i] receives the transport angle from to[i]'s frame into from[i]'s
+ * frame (same convention as geomlib_transport_angle). */
+int geomlib_transport_angles(const geomlib_trimesh *mesh, const uint32_t *from,
+                             const uint32_t *to, size_t n, float *angles);
 
 #ifdef __cplusplus
 }

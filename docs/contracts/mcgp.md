@@ -181,26 +181,47 @@ required.
   expansion was checked against its exact sum: single layers agree to
   about 0.1%, double layers to 3–6% at ρ/D ≈ 0.35.
 
-## Performance: batched walks (evaluated, not adopted)
+## Performance: batched walks and the point-query bound
 
 A wavefront rewrite was benchmarked: each thread would advance 64 walks
 together and issue their distance queries as a batch. The keep-or-drop bar
 was 1.5x. Setup: unit sphere with 261k triangles, lightrt backend.
 
-- **Profile.** 94.6% of solve time is in `lrt_tri_closest_point_bound`.
-  Throughput is 5.0k walks/s on one thread and 97k walks/s on 32 threads,
-  at about 18 steps per walk.
+- **Profile.** 94.6% of solve time is in `lrt_tri_closest_point_bound`
+  (measured before the pruning change below). Throughput is 5.0k walks/s on
+  one thread and 97k walks/s on 32 threads, at about 18 steps per walk.
 - **Query order.** The same 346k recorded walk queries were replayed in
   per-walk order and in 64-wide wavefront order: 11.4 µs vs 11.2 µs per
-  query, a 1.01x difference. Batching only reorders queries, and lightrt
-  has no SIMD point-query batch, so there is nothing for it to gain.
+  query, a 1.01x difference. Batching alone only reorders queries.
+- **SIMD point-query batch.** `lrt_tri_closest_point_bound_batch` queries
+  four points per shared BVH traversal (per-lane box and point-triangle
+  tests vectorized, shared stack). On coherent packets (points within a
+  small neighbourhood) it is 1.4x on the 12k-triangle sphere and 2.0x on
+  the 196k-triangle sphere at ratio 0.9, measured against four scalar
+  queries. Packets whose points diverge across the surface are slower
+  (0.4-0.9x), because each leaf is then tested for lanes that do not need
+  it. The walk is not rewired: its trajectories diverge after a few steps
+  and its RNG streams are sequential per point, so batching would change
+  every sample for a marginal gain.
+- **Pruning at ratio^2 * best.** The lightrt bound query used to prune nodes
+  at `best`, so from inside a closed surface nearly every node stayed in play
+  (box distance converges to the true distance from below). It now prunes
+  at `ratio^2 * best` and reports `ratio^2 * best`, which still satisfies
+  `ratio^2 d^2 <= bound <= d^2`. Deep-inside queries at ratio 0.9 on the
+  196k-triangle sphere drop from 287 µs to 7.2 µs per query (scalar, one
+  thread); on the 12k sphere from 53 µs to 7.4 µs. `test_mcgp` runs 11%
+  faster end to end (58.2 s → 51.6 s). The cost is a step radius up to
+  1/ratio^2 smaller, so the number of walk steps grows; on the mcgp
+  fixtures the net effect is a win, and the ratio stays 0.9 by default.
+  The builtin BVH keeps `best` pruning: its BVC eval accuracy check
+  regressed at ratio^2 pruning in the serial build.
 - **Lower-bound ratio.** End-to-end walk time for ratios 0.95, 0.9, 0.7,
-  0.5 and 0.3 was 4.24, 4.13, 3.94, 3.67 and 3.50 s. Cheaper queries mean
-  more steps (18 → 43), so the best case is 1.2x. The default stays at 0.9.
-- **Conclusion.** The cost is the query itself. Seen from inside a closed
-  surface, every BVH node is at a similar distance and little is pruned.
-  Faster walks would need a better closest-point query, for example
-  caching nearby triangles across steps, not a different walk schedule.
+  0.5 and 0.3 was 4.24, 4.13, 3.94, 3.67 and 3.50 s (before the pruning
+  change). Cheaper queries mean more steps (18 → 43), so the best case is
+  1.2x. The default stays at 0.9.
+- **Conclusion.** The cost is the query itself. The pruning change is the
+  large win; the SIMD batch is a modest win that the walk cannot use
+  because its sample paths diverge.
 
 ## tinyvdb export
 

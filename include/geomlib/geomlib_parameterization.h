@@ -142,6 +142,15 @@ void geomlib_pin_boundary_square(
  * receives undirected vertex pairs (2 * seam_count entries, owned by the
  * caller), suitable for geomlib_cut_mesh.
  */
+/* Cut graph through a prescribed cone set: shortest-path tree (Dijkstra)
+ * connecting the cones by an MST, so the cut spans every cone without a
+ * cycle. For genus > 0 union with geomlib_compute_cut_graph for the homology
+ * generators. cones is a per-vertex array (nonzero = cone). Caller frees
+ * *seam_edges (2 vertex ids per seam edge). */
+int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
+                                    const int32_t *cones,
+                                    uint32_t **seam_edges, size_t *seam_count);
+
 int geomlib_compute_cut_graph(
     const geomlib_trimesh *mesh,
     uint32_t **seam_edges,

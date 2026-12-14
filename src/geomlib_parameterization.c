@@ -1122,6 +1122,132 @@ done:
     return rc;
 }
 
+/* Shortest-path tree through the cone set: a Steiner-like cut graph for the
+ * cone prescription. Dijkstra runs from every cone (unit edge weights), an
+ * MST connects the cones, and the union of the tree paths is the cut. It spans
+ * all cones and has no cycle, so a sphere cut along it becomes a disk. */
+int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
+                                    const int32_t *cones,
+                                    uint32_t **seam_edges, size_t *seam_count)
+{
+    cut_edge *e = NULL;
+    uint32_t *fe = NULL;
+    uint32_t *cv = NULL;
+    size_t ne = 0, nc = 0, i, j, k, ns = 0;
+    int rc;
+
+    if (!mesh || !cones || !seam_edges || !seam_count || mesh->vertex_count == 0 ||
+        mesh->triangle_count == 0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    *seam_edges = NULL;
+    *seam_count = 0;
+    cv = (uint32_t *)malloc(mesh->vertex_count * sizeof(uint32_t));
+    if (!cv) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < mesh->vertex_count; ++i)
+        if (cones[i] != 0) cv[nc++] = (uint32_t)i;
+    if (nc < 2) { free(cv); return GEOMLIB_MESH_SUCCESS; }
+    rc = build_cut_edges(mesh, &e, &ne, &fe);
+    if (rc != GEOMLIB_MESH_SUCCESS) { free(cv); return rc; }
+    {
+        size_t nv = mesh->vertex_count;
+        float *dist = (float *)malloc((size_t)nc * nv * sizeof(float));
+        uint32_t *pedge = (uint32_t *)malloc((size_t)nc * nv * sizeof(uint32_t));
+        uint8_t *used = (uint8_t *)calloc(nv, 1);
+        uint8_t *settled = (uint8_t *)calloc(nv, 1);
+        uint32_t *vadj = (uint32_t *)malloc((ne ? 2 * ne : 1) * sizeof(uint32_t));
+        uint32_t *voff = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+        uint32_t *vcnt = (uint32_t *)calloc(nv, sizeof(uint32_t));
+        int in_mst[1];
+        (void)in_mst;
+        if (!dist || !pedge || !used || !settled || !vadj || !voff || !vcnt) {
+            free(dist); free(pedge); free(used); free(settled); free(vadj); free(voff); free(vcnt);
+            free(e); free(fe); free(cv);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (i = 0; i < ne; ++i) { vcnt[e[i].a]++; vcnt[e[i].b]++; }
+        voff[0] = 0;
+        for (i = 0; i < nv; ++i) voff[i + 1] = voff[i] + vcnt[i];
+        memset(vcnt, 0, nv * sizeof(uint32_t));
+        for (i = 0; i < ne; ++i) {
+            vadj[voff[e[i].a] + vcnt[e[i].a]++] = (uint32_t)i;
+            vadj[voff[e[i].b] + vcnt[e[i].b]++] = (uint32_t)i;
+        }
+        /* Dijkstra (O(V^2), unit weights) from every cone. */
+        for (k = 0; k < nc; ++k) {
+            float *d = &dist[k * nv];
+            uint32_t *pe = &pedge[k * nv];
+            uint32_t src = cv[k], u;
+            for (i = 0; i < nv; ++i) { d[i] = 1e30f; pe[i] = UINT32_MAX; }
+            memset(settled, 0, nv);
+            d[src] = 0.0f;
+            for (;;) {
+                float best = 1e30f;
+                size_t v = nv;
+                for (i = 0; i < nv; ++i)
+                    if (!settled[i] && d[i] < best) { best = d[i]; v = i; }
+                if (v == nv) break;
+                settled[v] = 1;
+                for (j = voff[v]; j < voff[v + 1]; ++j) {
+                    uint32_t ei = vadj[j];
+                    uint32_t w = e[ei].a == v ? e[ei].b : e[ei].a;
+                    if (settled[w]) continue;
+                    if (d[v] + 1.0f < d[w]) { d[w] = d[v] + 1.0f; pe[w] = ei; }
+                }
+            }
+            (void)u;
+        }
+        /* Prim over the cones, marking the tree paths. */
+        used[cv[0]] = 1;
+        for (size_t t = 1; t < nc; ++t) {
+            size_t bk = 0, bj = 0;
+            float bd = 1e30f;
+            for (k = 0; k < nc; ++k) {
+                if (!used[cv[k]]) continue;
+                for (j = 0; j < nc; ++j) {
+                    if (used[cv[j]]) continue;
+                    if (dist[k * nv + cv[j]] < bd) { bd = dist[k * nv + cv[j]]; bk = k; bj = j; }
+                }
+            }
+            if (bd >= 1e30f) break;
+            {
+                uint32_t x = cv[bj];
+                while (x != cv[bk] && pedge[bk * nv + x] != UINT32_MAX) {
+                    uint32_t ei = pedge[bk * nv + x];
+                    x = e[ei].a == x ? e[ei].b : e[ei].a;
+                }
+            }
+            used[cv[bj]] = 1;
+            {
+                uint32_t x = cv[bj];
+                while (x != cv[bk] && pedge[bk * nv + x] != UINT32_MAX) {
+                    uint32_t ei = pedge[bk * nv + x];
+                    e[ei].intree = 2; /* marked as cut */
+                    x = e[ei].a == x ? e[ei].b : e[ei].a;
+                }
+            }
+        }
+        for (i = 0; i < ne; ++i) if (e[i].intree == 2) ++ns;
+        *seam_edges = (uint32_t *)malloc((ns ? 2 * ns : 2) * sizeof(uint32_t));
+        if (!*seam_edges) { ns = 0; rc = GEOMLIB_MESH_ERROR_MEMORY; }
+        else {
+            size_t w = 0;
+            for (i = 0; i < ne; ++i)
+                if (e[i].intree == 2) {
+                    (*seam_edges)[2 * w] = e[i].a;
+                    (*seam_edges)[2 * w + 1] = e[i].b;
+                    ++w;
+                }
+            *seam_count = w;
+            rc = GEOMLIB_MESH_SUCCESS;
+        }
+        free(dist); free(pedge); free(used); free(settled); free(vadj); free(voff); free(vcnt);
+    }
+    free(e);
+    free(fe);
+    free(cv);
+    return rc;
+}
+
 int geomlib_compute_cut_graph(const geomlib_trimesh *mesh, uint32_t **seam_edges, size_t *seam_count)
 {
     cut_edge *e = NULL;

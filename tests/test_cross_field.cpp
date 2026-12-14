@@ -5,8 +5,11 @@
 #include <geomlib/geomlib_cross_field.h>
 #include <geomlib/geomlib_topology.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -87,6 +90,32 @@ int main(void)
             if (orc != GEOMLIB_MESH_SUCCESS) continue;
             check(of.count == m->vertex_count, "orientation field covers every vertex");
             geomlib_trimesh_compute_normals(m);
+            /* The batched transport builds the frames once and must agree
+             * with the per-pair call. */
+            {
+                geomlib_vertex_adjacency adj = geomlib_build_vertex_adjacency(m);
+                size_t ne = 0, k = 0;
+                for (size_t i = 0; i < of.count; ++i) ne += adj.neighbor_counts[i];
+                std::vector<uint32_t> fa(ne), fb(ne);
+                std::vector<float> an(ne);
+                for (size_t i = 0; i < of.count; ++i)
+                    for (size_t j = 0; j < adj.neighbor_counts[i]; ++j) {
+                        fa[k] = (uint32_t)i;
+                        fb[k] = adj.neighbors[i][j];
+                        ++k;
+                    }
+                check(geomlib_transport_angles(m, fa.data(), fb.data(), ne, an.data()) ==
+                          GEOMLIB_MESH_SUCCESS,
+                      "batched transport succeeds");
+                size_t mism = 0;
+                for (size_t t = 0; t < ne; ++t) {
+                    float one = 0.0f;
+                    geomlib_transport_angle(m, fa[t], fb[t], &one);
+                    if (std::fabs(one - an[t]) > 1e-4f) ++mism;
+                }
+                check(mism == 0, "batched transport matches per-pair transport");
+                geomlib_vertex_adjacency_free(&adj);
+            }
             bool finite = true, unit = true, tangent = true;
             for (size_t i = 0; i < of.count; ++i) {
                 geomlib_vec3 d = of.directions[i];
@@ -136,6 +165,121 @@ int main(void)
                 check(edges > 0, "orientation field has edges");
                 check(bad <= edges / 4, "orientation field residual is bounded");
                 geomlib_vertex_adjacency_free(&adj);
+            }
+            /* MIQ refinement: integer matching + index repair + angle lift. */
+            {
+                geomlib_orientation_field mf = geomlib_orientation_field_create(0);
+                check(geomlib_compute_orientation_field_miq(m, &mf) == GEOMLIB_MESH_SUCCESS,
+                      "MIQ refinement succeeds");
+                if (mf.count == m->vertex_count) {
+                    bool ok = true;
+                    for (size_t i = 0; i < mf.count; ++i) {
+                        float l = geomlib_vec3_length(mf.directions[i]);
+                        if (!std::isfinite(l) || std::fabs(l - 1.0f) > 1e-3f) ok = false;
+                        if (std::fabs(geomlib_vec3_dot(mf.directions[i], m->normals[i])) > 1e-2f)
+                            ok = false;
+                    }
+                    check(ok, "MIQ directions are finite unit tangents");
+                    /* Intrinsic smoothness: same residual metric as the plain
+                     * field above (informational, and it must be bounded). */
+                    {
+                        geomlib_vertex_adjacency adj2 = geomlib_build_vertex_adjacency(m);
+                        int bad2 = 0, edges2 = 0;
+                        for (size_t i = 0; i < mf.count; ++i)
+                            for (size_t k2 = 0; k2 < adj2.neighbor_counts[i]; ++k2) {
+                                uint32_t nbb = adj2.neighbors[i][k2];
+                                float delta = 0.0f;
+                                if (i >= nbb) continue;
+                                if (geomlib_transport_angle(m, (uint32_t)i, nbb, &delta) !=
+                                    GEOMLIB_MESH_SUCCESS)
+                                    continue;
+                                float ai = atan2f(geomlib_vec3_dot(mf.directions[i], mf.frame_y[i]),
+                                                 geomlib_vec3_dot(mf.directions[i], mf.frame_x[i]));
+                                float aj = atan2f(geomlib_vec3_dot(mf.directions[nbb], mf.frame_y[nbb]),
+                                                 geomlib_vec3_dot(mf.directions[nbb], mf.frame_x[nbb]));
+                                float diff = aj + delta - ai;
+                                float qq = 1.57079632679f;
+                                diff -= floorf(diff / qq + 0.5f) * qq;
+                                ++edges2;
+                                if (std::fabs(diff) > 0.2f) ++bad2;
+                            }
+                        std::printf("%s MIQ field: %d/%d edges above 20 deg residual\n",
+                                    names[mi], bad2, edges2);
+                        check(bad2 <= edges2 / 4, "MIQ field residual is bounded");
+                        geomlib_vertex_adjacency_free(&adj2);
+                    }
+                    /* The MIQ field keeps the exact index total. */
+                    int32_t *midx = nullptr;
+                    if (geomlib_orientation_field_index(m, &mf, &midx) == GEOMLIB_MESH_SUCCESS) {
+                        std::vector<uint64_t> edges;
+                        long long sum = 0, chi;
+                        for (size_t i = 0; i < m->triangle_count; ++i)
+                            for (int c = 0; c < 3; ++c) {
+                                uint32_t a = m->indices[3 * i + c];
+                                uint32_t b = m->indices[3 * i + (c + 1) % 3];
+                                edges.push_back(a < b ? ((uint64_t)a << 32) | b
+                                                      : ((uint64_t)b << 32) | a);
+                            }
+                        std::sort(edges.begin(), edges.end());
+                        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+                        chi = (long long)m->vertex_count - (long long)edges.size() +
+                              (long long)m->triangle_count;
+                        for (size_t i = 0; i < m->vertex_count; ++i) sum += midx[i];
+                        std::printf("%s MIQ index sum=%lld (4*chi=%lld)\n", names[mi], sum, 4 * chi);
+                        check(sum == 4 * chi, "MIQ quarter index sum equals 4*chi");
+                        std::free(midx);
+                        {
+                            int32_t *cones = nullptr;
+                            size_t ncones = 0;
+                            check(geomlib_orientation_field_cones(m, &mf, &cones, &ncones) ==
+                                      GEOMLIB_MESH_SUCCESS,
+                                  "cone set succeeds");
+                            if (cones) {
+                                long long csum = 0;
+                                size_t nc = (size_t)(4 * chi >= 0 ? 4 * chi : -4 * chi), i2, nz = 0;
+                                for (i2 = 0; i2 < mf.count; ++i2) {
+                                    csum += cones[i2];
+                                    nz += cones[i2] != 0;
+                                }
+                                std::printf("%s cone set: %zu cones, sum=%lld\n", names[mi], nz, csum);
+                                check(csum == 4 * chi, "cone set sums to 4*chi");
+                                check(nz == nc, "cone set has |4chi| unit cones");
+                                std::free(cones);
+                            }
+                        }
+                    } else {
+                        check(false, "MIQ index computation succeeds");
+                    }
+                } else {
+                    check(false, "MIQ field covers every vertex");
+                }
+                geomlib_orientation_field_free(&mf);
+            }
+            /* Index-consistent singularity set: quarter indices sum to
+             * 4 * Euler characteristic. */
+            {
+                int32_t *idx = nullptr;
+                check(geomlib_orientation_field_index(m, &of, &idx) == GEOMLIB_MESH_SUCCESS,
+                      "singularity index computation succeeds");
+                if (idx) {
+                    std::vector<uint64_t> edges;
+                    long long sum = 0, chi;
+                    for (size_t i = 0; i < m->triangle_count; ++i)
+                        for (int c = 0; c < 3; ++c) {
+                            uint32_t a = m->indices[3 * i + c];
+                            uint32_t b = m->indices[3 * i + (c + 1) % 3];
+                            edges.push_back(a < b ? ((uint64_t)a << 32) | b
+                                                  : ((uint64_t)b << 32) | a);
+                        }
+                    std::sort(edges.begin(), edges.end());
+                    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+                    chi = (long long)m->vertex_count - (long long)edges.size() +
+                          (long long)m->triangle_count;
+                    for (size_t i = 0; i < m->vertex_count; ++i) sum += idx[i];
+                    std::printf("%s index sum=%lld (4*chi=%lld)\n", names[mi], sum, 4 * chi);
+                    check(sum == 4 * chi, "quarter index sum equals 4*chi");
+                    std::free(idx);
+                }
             }
             geomlib_orientation_field_free(&of);
         }

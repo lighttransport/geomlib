@@ -2305,54 +2305,55 @@ static int fq_singular_vertices(const geomlib_trimesh *m,
                                 const geomlib_orientation_field *field,
                                 int32_t **quart_out)
 {
-    size_t V = m->vertex_count, v, cap = 0, i;
-    fq_diredge *de = NULL, *de2 = NULL;
+    size_t V = m->vertex_count, v, i;
+    fq_diredge *de = NULL;
     size_t nde = 0;
+    enum { RING_CAP = 64 };
     uint32_t *ring = NULL;
+    uint32_t *from = NULL, *to = NULL;
+    float *ta = NULL;
     int32_t *quart = NULL;
     int rc = GEOMLIB_MESH_SUCCESS;
 
-    for (v = 0; v < m->triangle_count * 3; ++v) (void)v;
-    ring = (uint32_t *)malloc(64 * sizeof(uint32_t));
+    if (field->count != V) return GEOMLIB_MESH_ERROR_INVALID;
+    ring = (uint32_t *)malloc(RING_CAP * sizeof(uint32_t));
+    from = (uint32_t *)malloc(RING_CAP * sizeof(uint32_t));
+    to = (uint32_t *)malloc(RING_CAP * sizeof(uint32_t));
+    ta = (float *)malloc(RING_CAP * sizeof(float));
     quart = (int32_t *)calloc(V ? V : 1, sizeof(int32_t));
-    if (!ring || !quart) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    if (!ring || !from || !to || !ta || !quart) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     rc = fq_build_diredges(m, &de, &nde);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     for (v = 0; v < V; ++v) {
-        size_t n = fq_ring(m, de, nde, (uint32_t)v, ring, 64), k;
+        size_t n = fq_ring(m, de, nde, (uint32_t)v, ring, RING_CAP), k;
         double sum = 0.0;
         if (n < 3) continue;
+        /* Transport every ring neighbour's frame into v's frame once. */
+        for (k = 0; k < n; ++k) { from[k] = (uint32_t)v; to[k] = ring[k]; }
+        if (geomlib_transport_angles(m, from, to, n, ta) != GEOMLIB_MESH_SUCCESS) continue;
         for (k = 0; k < n; ++k) {
             uint32_t a = ring[k], b = ring[(k + 1) % n];
-            float da = 0.0f, db = 0.0f;
-            if (field->count != V) continue;
-            /* transport_angle(a, b) maps b's frame into a's, so ask for
-             * (v, neighbour) to bring the neighbour's angle into v's frame. */
-            if (geomlib_transport_angle(m, (uint32_t)v, a, &da) != GEOMLIB_MESH_SUCCESS) continue;
-            if (geomlib_transport_angle(m, (uint32_t)v, b, &db) != GEOMLIB_MESH_SUCCESS) continue;
-            {
-                /* Field angles in each vertex's own frame, transported into
-                 * v's frame, then the 4-fold winding increment. */
-                float tha = atan2f(geomlib_vec3_dot(field->directions[a], field->frame_y[a]),
-                                   geomlib_vec3_dot(field->directions[a], field->frame_x[a])) + da;
-                float thb = atan2f(geomlib_vec3_dot(field->directions[b], field->frame_y[b]),
-                                   geomlib_vec3_dot(field->directions[b], field->frame_x[b])) + db;
-                float d = 4.0f * (thb - tha);
-                d -= floorf(d / (2.0f * (float)M_PI) + 0.5f) * 2.0f * (float)M_PI;
-                sum += (double)d;
-            }
+            /* Field angles in each vertex's own frame, transported into v's. */
+            float tha = atan2f(geomlib_vec3_dot(field->directions[a], field->frame_y[a]),
+                               geomlib_vec3_dot(field->directions[a], field->frame_x[a])) + ta[k];
+            float thb = atan2f(geomlib_vec3_dot(field->directions[b], field->frame_y[b]),
+                               geomlib_vec3_dot(field->directions[b], field->frame_x[b])) + ta[(k + 1) % n];
+            float d = 4.0f * (thb - tha);
+            d -= floorf(d / (2.0f * (float)M_PI) + 0.5f) * 2.0f * (float)M_PI;
+            sum += (double)d;
         }
         quart[v] = (int32_t)lround(sum / (2.0 * M_PI));
-        if (getenv("FQ_DEBUG") && v < 4)
-            fprintf(stderr, "fq idx v=%zu ring=%zu sum=%.4f quart=%d\n", v, n, sum, quart[v]);
     }
+
 done:
-    free(de2);
     free(de);
     free(ring);
+    free(from);
+    free(to);
+    free(ta);
     if (rc != GEOMLIB_MESH_SUCCESS) free(quart);
     else *quart_out = quart;
-    (void)cap; (void)i;
+    (void)i;
     return rc;
 }
 
@@ -2545,6 +2546,187 @@ done:
     return rc;
 }
 
+/* Foldover-free local optimization of the UV map.
+ *
+ * Interior vertices move toward the average of their neighbours, but the step
+ * is shortened to the largest fraction that keeps every incident triangle
+ * positively oriented (the signed area is linear in the moved vertex, so the
+ * limit is exact). The boundary is fixed. Each pass can only remove or keep
+ * flips, never create one, and the Laplacian direction reduces distortion, so
+ * this is a monotone local-global step with a hard injectivity guard. */
+static void fq_untangle(const geomlib_trimesh *m, const uint8_t *isb,
+                        double *u, double *v, int passes)
+{
+    size_t V = m->vertex_count, F = m->triangle_count, i, f, k;
+    uint32_t *toff = NULL, *tf = NULL;
+    uint32_t *cnt = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+    if (!cnt) return;
+    for (f = 0; f < F; ++f)
+        for (k = 0; k < 3; ++k) cnt[m->indices[3 * f + k]]++;
+    toff = (uint32_t *)malloc((V + 1) * sizeof(uint32_t));
+    tf = (uint32_t *)malloc((F ? 3 * F : 1) * sizeof(uint32_t));
+    if (!toff || !tf) { free(cnt); free(toff); free(tf); return; }
+    toff[0] = 0;
+    for (i = 0; i < V; ++i) toff[i + 1] = toff[i] + cnt[i];
+    memset(cnt, 0, V * sizeof(uint32_t));
+    for (f = 0; f < F; ++f)
+        for (k = 0; k < 3; ++k) {
+            uint32_t v = m->indices[3 * f + k];
+            tf[toff[v] + cnt[v]++] = (uint32_t)f;
+        }
+    for (int pass = 0; pass < passes; ++pass) {
+        int moved = 0;
+        size_t flipped = 0;
+        for (f = 0; f < F; ++f) {
+            uint32_t a = m->indices[3 * f], b = m->indices[3 * f + 1], c = m->indices[3 * f + 2];
+            if ((u[b] - u[a]) * (v[c] - v[a]) - (u[c] - u[a]) * (v[b] - v[a]) < 0.0) ++flipped;
+        }
+        if (flipped == 0 && pass > 0) break;
+        for (i = 0; i < V; ++i) {
+            double du = 0.0, dv = 0.0, tmax = 1.0;
+            size_t j;
+            if (isb[i] || cnt[i] == 0) continue;
+            for (j = 0; j < cnt[i]; ++j) {
+                uint32_t t = tf[toff[i] + j];
+                uint32_t a = m->indices[3 * t], b = m->indices[3 * t + 1],
+                         c = m->indices[3 * t + 2];
+                du += (u[a] + u[b] + u[c]) / 3.0 - u[i];
+                dv += (v[a] + v[b] + v[c]) / 3.0 - v[i];
+            }
+            du /= (double)cnt[i];
+            dv /= (double)cnt[i];
+            if (fabs(du) + fabs(dv) < 1e-12) continue;
+            for (j = 0; j < cnt[i]; ++j) {
+                uint32_t t = tf[toff[i] + j];
+                uint32_t a = m->indices[3 * t], b = m->indices[3 * t + 1],
+                         c = m->indices[3 * t + 2];
+                double ux[3] = {u[a], u[b], u[c]}, vx[3] = {v[a], v[b], v[c]};
+                uint32_t vv[3] = {a, b, c};
+                int kk;
+                for (kk = 0; kk < 3; ++kk) if (vv[kk] == i) break;
+                if (kk == 3) continue;
+                double a0 = (ux[1] - ux[0]) * (vx[2] - vx[0]) - (ux[2] - ux[0]) * (vx[1] - vx[0]);
+                /* Derivative of the signed area when vertex kk moves by (du,dv). */
+                double a1;
+                if (kk == 0) a1 = (vx[1] - vx[2]) * du + (ux[2] - ux[1]) * dv;
+                else if (kk == 1) a1 = (vx[2] - vx[0]) * du + (ux[0] - ux[2]) * dv;
+                else a1 = (vx[0] - vx[1]) * du + (ux[1] - ux[0]) * dv;
+                if (a0 > 0.0 && a1 < 0.0) {
+                    double lim = 0.9 * a0 / (-a1);
+                    if (lim < tmax) tmax = lim;
+                }
+            }
+            if (tmax > 1e-9) {
+                u[i] += tmax * du;
+                v[i] += tmax * dv;
+                moved = 1;
+            }
+        }
+        if (!moved) break;
+    }
+    free(cnt);
+    free(toff);
+    free(tf);
+}
+
+/* (edge key, quad) pair for the extraction cleanup. */
+typedef struct fq_qkey {
+    uint64_t key;
+    uint32_t quad;
+} fq_qkey;
+
+static int fq_qkey_cmp(const void *pa, const void *pb)
+{
+    const fq_qkey *x = (const fq_qkey *)pa;
+    const fq_qkey *y = (const fq_qkey *)pb;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    if (x->quad != y->quad) return x->quad < y->quad ? -1 : 1;
+    return 0;
+}
+
+/* Tutte fallback for a degenerate LSCM (e.g. a flat disk): map the boundary
+ * loop to a circle by arc length and relax the interior to the average of its
+ * neighbours. With a convex (circular) boundary and positive weights this is
+ * injective for a disk. */
+static int fq_tutte(const geomlib_trimesh *m, const uint8_t *isb,
+                    double *u, double *v)
+{
+    size_t V = m->vertex_count, F = m->triangle_count, i, f, k;
+    uint32_t *cnt = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+    uint32_t *off = NULL, *nbr = NULL;
+    size_t iter;
+    if (!cnt) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (f = 0; f < F; ++f)
+        for (k = 0; k < 3; ++k) cnt[m->indices[3 * f + k]] += 2;
+    off = (uint32_t *)malloc((V + 1) * sizeof(uint32_t));
+    if (!off) { free(cnt); return GEOMLIB_MESH_ERROR_MEMORY; }
+    off[0] = 0;
+    for (i = 0; i < V; ++i) off[i + 1] = off[i] + cnt[i];
+    nbr = (uint32_t *)malloc((off[V] ? off[V] : 1) * sizeof(uint32_t));
+    if (!nbr) { free(cnt); free(off); return GEOMLIB_MESH_ERROR_MEMORY; }
+    memset(cnt, 0, V * sizeof(uint32_t));
+    for (f = 0; f < F; ++f)
+        for (k = 0; k < 3; ++k) {
+            uint32_t a = m->indices[3 * f + k], b = m->indices[3 * f + (k + 1) % 3];
+            nbr[off[a] + cnt[a]++] = b;
+            nbr[off[b] + cnt[b]++] = a;
+        }
+    {
+        uint32_t *bnext = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
+        size_t nbound = 0;
+        if (!bnext) { free(cnt); free(off); free(nbr); return GEOMLIB_MESH_ERROR_MEMORY; }
+        for (i = 0; i < V; ++i) bnext[i] = UINT32_MAX;
+        for (f = 0; f < F; ++f)
+            for (k = 0; k < 3; ++k) {
+                uint32_t a = m->indices[3 * f + k], b = m->indices[3 * f + (k + 1) % 3];
+                size_t ff, kk, c2 = 0;
+                for (ff = 0; ff < F; ++ff)
+                    for (kk = 0; kk < 3; ++kk)
+                        if (m->indices[3 * ff + kk] == a &&
+                            m->indices[3 * ff + (kk + 1) % 3] == b)
+                            ++c2;
+                if (c2 == 1) bnext[a] = b;
+            }
+        {
+            uint32_t start = UINT32_MAX, cur;
+            for (i = 0; i < V; ++i)
+                if (isb[i] && bnext[i] != UINT32_MAX) { start = (uint32_t)i; break; }
+            if (start != UINT32_MAX) {
+                cur = start;
+                do { ++nbound; cur = bnext[cur]; } while (cur != start && cur != UINT32_MAX && nbound < V);
+                cur = start;
+                for (size_t t = 0; t < nbound; ++t) {
+                    double ang = 2.0 * M_PI * (double)t / (double)nbound;
+                    u[cur] = cos(ang);
+                    v[cur] = sin(ang);
+                    cur = bnext[cur];
+                    if (cur == UINT32_MAX) break;
+                }
+            }
+        }
+        free(bnext);
+    }
+    for (iter = 0; iter < 20000; ++iter) {
+        double maxd = 0.0;
+        for (i = 0; i < V; ++i) {
+            size_t j;
+            double su = 0.0, sv = 0.0;
+            if (isb[i] || cnt[i] == 0) continue;
+            for (j = 0; j < cnt[i]; ++j) { su += u[nbr[off[i] + j]]; sv += v[nbr[off[i] + j]]; }
+            su /= (double)cnt[i];
+            sv /= (double)cnt[i];
+            if (fabs(su - u[i]) + fabs(sv - v[i]) > maxd) maxd = fabs(su - u[i]) + fabs(sv - v[i]);
+            u[i] = su;
+            v[i] = sv;
+        }
+        if (maxd < 1e-10) break;
+    }
+    free(cnt);
+    free(off);
+    free(nbr);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output)
@@ -2596,7 +2778,10 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     /* Field on the original surface: the cut seam is not a real boundary and
      * must not pull the field. Cut copies inherit their source vertex field. */
-    rc = geomlib_compute_orientation_field(&work, &field);
+    if (getenv("FQ_MIQ"))
+        rc = geomlib_compute_orientation_field_miq(&work, &field);
+    else
+        rc = geomlib_compute_orientation_field(&work, &field);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     /* Branch cuts through singular vertices so the field is trivial on the cut. */
     rc = fq_branch_cuts(&work, &field, &seams, &ns);
@@ -2729,6 +2914,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             qm_edgeset_free(&bes);
         }
         if (pin1 == 0) pin1 = V > 1 ? 1 : 0;
+        if (pin1 == pin0) pin1 = (pin0 + 1) % (V ? V : 1);
         if (geomlib_parameterize_lscm_free(&cut, (uint32_t)pin0, (uint32_t)pin1, &lscm) !=
             GEOMLIB_MESH_SUCCESS) {
             free(isb); geomlib_uv_coords_free(&lscm);
@@ -2855,13 +3041,41 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     if (!isb[i]) { u[i] = xu[iidx[i]]; v[i] = xv[iidx[i]]; }
                 free(xu); free(xv); free(bu_red); free(bv_red);
                 if (s1 != GEOMLIB_SPARSE_SUCCESS || s2 != GEOMLIB_SPARSE_SUCCESS) {
-                    if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: cg failed u=%d v=%d\n", s1, s2);
-                    free(iidx); free(isb); geomlib_uv_coords_free(&lscm);
-                    rc = GEOMLIB_MESH_ERROR_INVALID;
-                    goto done;
+                    if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: cg failed u=%d v=%d, Tutte fallback\n", s1, s2);
+                    if (fq_tutte(&cut, isb, u, v) != GEOMLIB_MESH_SUCCESS) {
+                        free(iidx); free(isb); geomlib_uv_coords_free(&lscm);
+                        rc = GEOMLIB_MESH_ERROR_INVALID;
+                        goto done;
+                    }
                 }
             }
             free(iidx);
+        }
+        /* Local injectivity pass on the interior: no triangle may flip. */
+        {
+            size_t before = 0, after = 0, f;
+            for (f = 0; f < cut.triangle_count; ++f) {
+                uint32_t a = cut.indices[3 * f], b = cut.indices[3 * f + 1], c = cut.indices[3 * f + 2];
+                double ar = (u[b] - u[a]) * (v[c] - v[a]) - (u[c] - u[a]) * (v[b] - v[a]);
+                if (ar < 0.0) ++before;
+            }
+            fq_untangle(&cut, isb, u, v, 50);
+            for (f = 0; f < cut.triangle_count; ++f) {
+                uint32_t a = cut.indices[3 * f], b = cut.indices[3 * f + 1], c = cut.indices[3 * f + 2];
+                double ar = (u[b] - u[a]) * (v[c] - v[a]) - (u[c] - u[a]) * (v[b] - v[a]);
+                if (ar < 0.0) ++after;
+            }
+            if (getenv("FQ_DEBUG"))
+                fprintf(stderr, "fq: untangle flips %zu -> %zu\n", before, after);
+        }
+        {
+            double auv2 = 0.0;
+            size_t ff;
+            for (ff = 0; ff < cut.triangle_count; ++ff) {
+                uint32_t a = cut.indices[3 * ff], b = cut.indices[3 * ff + 1], cc2 = cut.indices[3 * ff + 2];
+                auv2 += fabs((u[b] - u[a]) * (v[cc2] - v[a]) - (u[cc2] - u[a]) * (v[b] - v[a]));
+            }
+            if (!(auv2 > 1e-12)) fq_tutte(&cut, isb, u, v);
         }
         if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: boundary nb=%zu interior=%zu scale=%.4f rot=%.3f\n", nb, nint, sc, th);
         free(isb);
@@ -3010,6 +3224,83 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
     }
 
+    /* Keep only the significant components: isolated 1-2 quad sheets are
+     * extraction noise (they overlap the main patch) and inflate the Euler
+     * characteristic. Vertices left unreferenced are removed, so the reported
+     * topology describes the actual quad set. */
+    if (nquads > 1 && nverts > 0) {
+        fq_qkey *qk = (fq_qkey *)malloc(4 * nquads * sizeof(fq_qkey));
+        uint32_t *qf = (uint32_t *)malloc(nquads * sizeof(uint32_t));
+        if (qk && qf) {
+            size_t nk = 0, zq, zi, zqq = 0, zv = 0, zlargest = 0;
+            uint32_t *used = (uint32_t *)calloc(nverts ? nverts : 1, sizeof(uint32_t));
+            uint32_t *rmap = (uint32_t *)malloc(nverts * sizeof(uint32_t));
+            if (used && rmap) {
+                for (zq = 0; zq < nquads; ++zq)
+                    for (zi = 0; zi < 4; ++zi) {
+                        uint32_t a = oquads[4 * zq + zi], b = oquads[4 * zq + (zi + 1) % 4];
+                        qk[nk].key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+                        qk[nk].quad = (uint32_t)zq;
+                        ++nk;
+                    }
+                qsort(qk, nk, sizeof(fq_qkey), fq_qkey_cmp);
+                for (zq = 0; zq < nquads; ++zq) qf[zq] = (uint32_t)zq;
+                for (zq = 1; zq < nk; ++zq)
+                    if (qk[zq].key == qk[zq - 1].key) {
+                        uint32_t r1 = qk[zq].quad, r2 = qk[zq - 1].quad;
+                        while (qf[r1] != r1) r1 = qf[r1];
+                        while (qf[r2] != r2) r2 = qf[r2];
+                        if (r1 != r2) qf[r1] = r2;
+                    }
+                {
+                    uint32_t *sz = (uint32_t *)calloc(nquads, sizeof(uint32_t));
+                    if (sz) {
+                        for (zq = 0; zq < nquads; ++zq) {
+                            uint32_t r = (uint32_t)zq;
+                            while (qf[r] != r) r = qf[r];
+                            sz[r]++;
+                        }
+                        for (zq = 0; zq < nquads; ++zq)
+                            if (sz[zq] > zlargest) zlargest = sz[zq];
+                        for (zq = 0; zq < nquads; ++zq) {
+                            uint32_t r = (uint32_t)zq;
+                            geomlib_vec3 c0, c1, c2, c3, n1, n2, navg;
+                            while (qf[r] != r) r = qf[r];
+                            if ((size_t)sz[r] * 4 < zlargest) continue;
+                            c0 = overts[oquads[4 * zq + 0]];
+                            c1 = overts[oquads[4 * zq + 1]];
+                            c2 = overts[oquads[4 * zq + 2]];
+                            c3 = overts[oquads[4 * zq + 3]];
+                            n1 = geomlib_vec3_cross(geomlib_vec3_sub(c1, c0), geomlib_vec3_sub(c2, c0));
+                            n2 = geomlib_vec3_cross(geomlib_vec3_sub(c2, c0), geomlib_vec3_sub(c3, c0));
+                            navg = geomlib_vec3_add(n1, n2);
+                            if (geomlib_vec3_dot(n1, navg) <= 0.0 ||
+                                geomlib_vec3_dot(n2, navg) <= 0.0 ||
+                                geomlib_vec3_length(navg) < 1e-6 * (double)quad * (double)quad)
+                                continue;
+                            for (zi = 0; zi < 4; ++zi) oquads[4 * zqq + zi] = oquads[4 * zq + zi];
+                            ++zqq;
+                        }
+                        free(sz);
+                    }
+                }
+                for (zq = 0; zq < 4 * zqq; ++zq) used[oquads[zq]] = 1;
+                for (zq = 0; zq < nverts; ++zq)
+                    if (used[zq]) {
+                        rmap[zq] = (uint32_t)zv;
+                        overts[zv] = overts[zq];
+                        ++zv;
+                    }
+                for (zq = 0; zq < 4 * zqq; ++zq) oquads[zq] = rmap[oquads[zq]];
+                nquads = zqq;
+                nverts = zv;
+            }
+            free(used);
+            free(rmap);
+        }
+        free(qk);
+        free(qf);
+    }
     output->vertices = overts;
     output->vertex_count = nverts;
     output->quads = oquads;

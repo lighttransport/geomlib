@@ -15,6 +15,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -222,19 +223,14 @@ static float transport_angle(const geomlib_vec3 *nrm, const geomlib_vec3 *t1s,
     return atan2f(geomlib_vec3_dot(t, t2s[a]), geomlib_vec3_dot(t, t1s[a]));
 }
 
-int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
-                            float *angle_out)
-{
+static int build_transport_frames(const geomlib_trimesh *mesh,
+                                  geomlib_vec3 **nrm_out, geomlib_vec3 **t1_out,
+                                  geomlib_vec3 **t2_out) {
     geomlib_vec3 *nrm, *t1s, *t2s;
-    size_t V, i, f;
-    int rc = GEOMLIB_MESH_SUCCESS;
-    if (!mesh || !mesh->vertices || !mesh->indices || !angle_out || a >= mesh->vertex_count ||
-        b >= mesh->vertex_count)
-        return GEOMLIB_MESH_ERROR_INVALID;
-    V = mesh->vertex_count;
-    nrm = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
-    t1s = (geomlib_vec3 *)malloc(V * sizeof(geomlib_vec3));
-    t2s = (geomlib_vec3 *)malloc(V * sizeof(geomlib_vec3));
+    size_t V = mesh->vertex_count, i, f;
+    nrm = (geomlib_vec3 *)calloc(V ? V : 1, sizeof(geomlib_vec3));
+    t1s = (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3));
+    t2s = (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3));
     if (!nrm || !t1s || !t2s) {
         free(nrm); free(t1s); free(t2s);
         return GEOMLIB_MESH_ERROR_MEMORY;
@@ -252,9 +248,45 @@ int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
         nrm[i] = l > 1e-12f ? geomlib_vec3_mul(nrm[i], 1.0f / l) : geomlib_vec3_create(0, 0, 1);
         frame_from_normal(nrm[i], &t1s[i], &t2s[i]);
     }
+    *nrm_out = nrm;
+    *t1_out = t1s;
+    *t2_out = t2s;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
+                            float *angle_out)
+{
+    geomlib_vec3 *nrm, *t1s, *t2s;
+    int rc;
+    if (!mesh || !mesh->vertices || !mesh->indices || !angle_out || a >= mesh->vertex_count ||
+        b >= mesh->vertex_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = build_transport_frames(mesh, &nrm, &t1s, &t2s);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     *angle_out = transport_angle(nrm, t1s, t2s, mesh->vertices, a, b);
     free(nrm); free(t1s); free(t2s);
-    return rc;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_transport_angles(const geomlib_trimesh *mesh, const uint32_t *from,
+                             const uint32_t *to, size_t n, float *angles)
+{
+    geomlib_vec3 *nrm, *t1s, *t2s;
+    size_t i;
+    int rc;
+    if (!mesh || !mesh->vertices || !mesh->indices) return GEOMLIB_MESH_ERROR_INVALID;
+    if (n == 0) return GEOMLIB_MESH_SUCCESS;
+    if (!from || !to || !angles) return GEOMLIB_MESH_ERROR_INVALID;
+    for (i = 0; i < n; ++i)
+        if (from[i] >= mesh->vertex_count || to[i] >= mesh->vertex_count)
+            return GEOMLIB_MESH_ERROR_INVALID;
+    rc = build_transport_frames(mesh, &nrm, &t1s, &t2s);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    for (i = 0; i < n; ++i)
+        angles[i] = transport_angle(nrm, t1s, t2s, mesh->vertices, from[i], to[i]);
+    free(nrm); free(t1s); free(t2s);
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 /* Mark vertices that lie on a boundary edge (odd edge count). */
@@ -528,5 +560,620 @@ done:
     if (adj.neighbor_counts) geomlib_vertex_adjacency_free(&adj);
     free(nrm); free(t1s); free(t2s); free(theta); free(seed); free(pull);
     free(isb); free(ea); free(eb);
+    return rc;
+}
+
+/* ---------------------------------------------------------------------------
+ * MIQ-style refinement: integer matching, index repair, angle lift
+ *
+ * The power iteration above finds the smoothest unit field, but leaves its
+ * singularities wherever the topology forces them plus wherever the roughness
+ * creates spurious pairs. The refinement works on the lift:
+ *
+ *   1. per-edge integer matching k_e: theta_b + T_ab - theta_a ~ (pi/2) k_e;
+ *   2. per-vertex real index r_v = K_v + H_v, where K_v is the circulation of
+ *      k around v and H_v = 2 * angle_defect / pi is the transport holonomy in
+ *      quarter-turn units (sum_v r_v = 4 * chi on a closed mesh);
+ *   3. index-consistent rounding q_v = integer near r_v with sum q = 4 * chi
+ *      (independent rounding loses the Euler charge);
+ *   4. cancel +/- pairs: add -1 to k along a shortest path from a positive to
+ *      a negative index vertex (K changes by -1/+1 at the ends only);
+ *   5. least-squares lift: min sum_e (theta_b - theta_a - c_e)^2 with the fixed
+ *      matching, c_e = (pi/2) k_e - T_ab, then psi = exp(i 4 theta).
+ *
+ * Step 5 is a convex sparse solve, so unlike the power iteration it cannot
+ * stall in a local minimum; the integer matching decides the singularity set.
+ * ------------------------------------------------------------------------- */
+
+/* Corner angle sum per vertex (for the angle defect). */
+static void corner_angle_sums(const geomlib_trimesh *m, double *sum)
+{
+    size_t f;
+    for (f = 0; f < m->triangle_count; ++f)
+        for (int c = 0; c < 3; ++c) {
+            uint32_t i0 = m->indices[3 * f + c];
+            uint32_t i1 = m->indices[3 * f + (c + 1) % 3];
+            uint32_t i2 = m->indices[3 * f + (c + 2) % 3];
+            geomlib_vec3 a = geomlib_vec3_sub(m->vertices[i1], m->vertices[i0]);
+            geomlib_vec3 b = geomlib_vec3_sub(m->vertices[i2], m->vertices[i0]);
+            float la = geomlib_vec3_length(a), lb = geomlib_vec3_length(b);
+            float cs = la > 0.0f && lb > 0.0f ? geomlib_vec3_dot(a, b) / (la * lb) : 1.0f;
+            cs = cs > 1.0f ? 1.0f : (cs < -1.0f ? -1.0f : cs);
+            sum[i0] += acos((double)cs);
+        }
+}
+
+/* Per-vertex connection data: unique edges, vertex adjacency, transport,
+ * integer matching, holonomy and index. */
+typedef struct orient_conn {
+    size_t V, ne;
+    uint32_t *ea, *eb;      /* unique undirected edge endpoints */
+    uint32_t *voff, *nb;    /* vertex adjacency (voff[v] .. voff[v+1]) */
+    uint32_t *cnt;         /* per-vertex slot count (= voff step) */
+    float *T;              /* transport from eb's frame into ea's frame */
+    int32_t *kdir;         /* matching per directed slot (antisymmetric) */
+    double *holo;          /* quarter-turn holonomy per vertex */
+    int32_t *q;            /* index per vertex (consistent-rounded) */
+    geomlib_vec3 *nrm, *t1s, *t2s; /* per-vertex frames */
+} orient_conn;
+
+static void orient_conn_free(orient_conn *c)
+{
+    free(c->ea); free(c->eb); free(c->voff); free(c->nb); free(c->cnt);
+    free(c->T); free(c->kdir); free(c->holo); free(c->q);
+    free(c->nrm); free(c->t1s); free(c->t2s);
+    memset(c, 0, sizeof(*c));
+}
+
+/* Field angle per vertex in its own frame. */
+static void orient_theta(const orient_conn *c, const geomlib_orientation_field *field,
+                         float *theta)
+{
+    size_t v;
+    for (v = 0; v < c->V; ++v)
+        theta[v] = atan2f(geomlib_vec3_dot(field->directions[v], c->t2s[v]),
+                         geomlib_vec3_dot(field->directions[v], c->t1s[v]));
+}
+
+/* Recompute the integer matching from the angles. */
+static void orient_matching(orient_conn *c, const float *theta)
+{
+    size_t k, s;
+    for (k = 0; k < c->ne; ++k) {
+        uint32_t a = c->ea[k], b = c->eb[k];
+        uint32_t sa = c->voff[a], sb = c->voff[b];
+        float d = theta[b] + c->T[k] - theta[a]; /* b's angle in a's frame */
+        int32_t kk = (int32_t)lroundf(2.0f * d / (float)PI_F);
+        for (s = 0; s < c->cnt[a]; ++s)
+            if (c->nb[c->voff[a] + s] == b) { sa = c->voff[a] + s; break; }
+        for (s = 0; s < c->cnt[b]; ++s)
+            if (c->nb[c->voff[b] + s] == a) { sb = c->voff[b] + s; break; }
+        c->kdir[sa] = kk;
+        c->kdir[sb] = -kk;
+    }
+}
+
+/* Recompute the index: r_v = K_v + H_v, then carry the 4*chi charge with a
+ * largest-remainder rounding. */
+static void orient_round_index(orient_conn *c, int64_t expect)
+{
+    size_t v, j;
+    double *frac = (double *)malloc((c->V ? c->V : 1) * sizeof(double));
+    int64_t sum = 0;
+    if (!frac) return;
+    for (v = 0; v < c->V; ++v) {
+        int64_t K = 0;
+        double r;
+        for (j = 0; j < c->cnt[v]; ++j) K += c->kdir[c->voff[v] + j];
+        r = (double)K + c->holo[v];
+        c->q[v] = (int32_t)floor(r);
+        frac[v] = r - (double)c->q[v];
+        sum += c->q[v];
+    }
+    sum = expect - sum;
+    while (sum > 0) {
+        size_t best = 0;
+        for (v = 1; v < c->V; ++v)
+            if (frac[v] > frac[best]) best = v;
+        if (frac[best] < 0.0) break;
+        c->q[best] += 1;
+        frac[best] = -1.0;
+        --sum;
+    }
+    free(frac);
+}
+
+/* Build the connection from a field and derive its index. */
+static int orient_conn_build(const geomlib_trimesh *m,
+                             const geomlib_orientation_field *field,
+                             orient_conn *c)
+{
+    size_t i, j, n = 0, cap = 3 * m->triangle_count;
+    uint32_t *pairs = NULL;
+    float *theta = NULL;
+    uint8_t *isb = NULL;
+    int64_t expect;
+    int rc = GEOMLIB_MESH_SUCCESS;
+
+    memset(c, 0, sizeof(*c));
+    c->V = m->vertex_count;
+    pairs = (uint32_t *)malloc((cap ? 2 * cap : 2) * sizeof(uint32_t));
+    if (!pairs) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < m->triangle_count; ++i)
+        for (j = 0; j < 3; ++j) {
+            uint32_t a = m->indices[3 * i + j], b = m->indices[3 * i + (j + 1) % 3];
+            pairs[2 * n] = a < b ? a : b;
+            pairs[2 * n + 1] = a < b ? b : a;
+            ++n;
+        }
+    qsort(pairs, n, 2 * sizeof(uint32_t), cmp_u32_pair);
+    for (i = 0; i < n;) {
+        size_t e = i + 1;
+        while (e < n && pairs[2 * e] == pairs[2 * i] && pairs[2 * e + 1] == pairs[2 * i + 1]) ++e;
+        pairs[2 * c->ne] = pairs[2 * i];
+        pairs[2 * c->ne + 1] = pairs[2 * i + 1];
+        ++c->ne;
+        i = e;
+    }
+    c->ea = (uint32_t *)malloc((c->ne ? c->ne : 1) * sizeof(uint32_t));
+    c->eb = (uint32_t *)malloc((c->ne ? c->ne : 1) * sizeof(uint32_t));
+    c->cnt = (uint32_t *)calloc(c->V ? c->V : 1, sizeof(uint32_t));
+    c->voff = (uint32_t *)malloc((c->V + 1) * sizeof(uint32_t));
+    if (!c->ea || !c->eb || !c->cnt || !c->voff) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < c->ne; ++i) { c->ea[i] = pairs[2 * i]; c->eb[i] = pairs[2 * i + 1]; }
+    for (i = 0; i < c->ne; ++i) { c->cnt[c->ea[i]]++; c->cnt[c->eb[i]]++; }
+    c->voff[0] = 0;
+    for (i = 0; i < c->V; ++i) c->voff[i + 1] = c->voff[i] + c->cnt[i];
+    c->nb = (uint32_t *)malloc((c->voff[c->V] ? c->voff[c->V] : 1) * sizeof(uint32_t));
+    if (!c->nb) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    memset(c->cnt, 0, c->V * sizeof(uint32_t));
+    for (i = 0; i < c->ne; ++i) {
+        c->nb[c->voff[c->ea[i]] + c->cnt[c->ea[i]]++] = c->eb[i];
+        c->nb[c->voff[c->eb[i]] + c->cnt[c->eb[i]]++] = c->ea[i];
+    }
+    c->T = (float *)malloc((c->ne ? c->ne : 1) * sizeof(float));
+    c->kdir = (int32_t *)calloc(c->voff[c->V] ? c->voff[c->V] : 1, sizeof(int32_t));
+    c->q = (int32_t *)calloc(c->V ? c->V : 1, sizeof(int32_t));
+    c->holo = (double *)calloc(c->V ? c->V : 1, sizeof(double));
+    theta = (float *)malloc(c->V * sizeof(float));
+    if (!c->T || !c->kdir || !c->q || !c->holo || !theta) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    rc = geomlib_transport_angles(m, c->ea, c->eb, c->ne, c->T);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    rc = build_transport_frames(m, &c->nrm, &c->t1s, &c->t2s);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    orient_theta(c, field, theta);
+    /* Holonomy H_v = 2 * angle_defect / pi (quarter-turn units). */
+    corner_angle_sums(m, c->holo);
+    isb = boundary_vertices(m);
+    for (i = 0; i < c->V; ++i) {
+        double D = (isb && isb[i] ? (double)PI_F : 2.0 * (double)PI_F) - c->holo[i];
+        c->holo[i] = 2.0 * D / (double)PI_F;
+    }
+    orient_matching(c, theta);
+    expect = 4 * ((int64_t)c->V - (int64_t)c->ne + (int64_t)m->triangle_count);
+    /* The holonomy sign is geometric, but the matching sign depends on the
+     * transport convention: pick the sign whose index sum is closest to
+     * 4*chi (the true real-valued sum is exactly 4*chi). */
+    {
+        int64_t s1 = 0, s2 = 0;
+        for (i = 0; i < c->V; ++i) {
+            int64_t K = 0;
+            for (j = 0; j < c->cnt[i]; ++j) K += c->kdir[c->voff[i] + j];
+            s1 += (int64_t)llround((double)K + c->holo[i]);
+            s2 += (int64_t)llround((double)K - c->holo[i]);
+        }
+        if (llabs(s2 - expect) < llabs(s1 - expect))
+            for (i = 0; i < c->V; ++i) c->holo[i] = -c->holo[i];
+    }
+    orient_round_index(c, expect);
+done:
+    free(pairs);
+    free(theta);
+    free(isb);
+    if (rc != GEOMLIB_MESH_SUCCESS) orient_conn_free(c);
+    return rc;
+}
+
+int geomlib_orientation_field_index(const geomlib_trimesh *mesh,
+                                    const geomlib_orientation_field *field,
+                                    int32_t **index_out)
+{
+    orient_conn c;
+    int rc;
+    if (!mesh || !field || !index_out || field->count != mesh->vertex_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = orient_conn_build(mesh, field, &c);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    *index_out = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
+    if (*index_out) {
+        memcpy(*index_out, c.q, c.V * sizeof(int32_t));
+    } else {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    orient_conn_free(&c);
+    return rc;
+}
+
+/* Integer cycle search: flipping the matching by +/-1 around a fundamental
+ * cycle of the vertex graph preserves every vertex circulation (so the index
+ * set is untouched) and changes the lift residual r_e by -/+ pi/2 per cycle
+ * edge. Accept the best move while it lowers sum r_e^2: the exact integer
+ * improvement over the greedy repair within the 1-exchange neighbourhood.
+ * A cycle is the non-tree edge a->b plus the tree path b -> LCA -> a. */
+static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
+{
+    size_t V = c->V, nn = c->voff[V];
+    uint32_t *slot_edge = (uint32_t *)malloc((nn ? nn : 1) * sizeof(uint32_t));
+    uint32_t *slot_rev = (uint32_t *)malloc((nn ? nn : 1) * sizeof(uint32_t));
+    uint32_t *slot_vert = (uint32_t *)malloc((nn ? nn : 1) * sizeof(uint32_t));
+    uint32_t *parent = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
+    uint32_t *queue = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
+    uint32_t *mark = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+    uint32_t *cyc = (uint32_t *)malloc((2 * V + 1) * sizeof(uint32_t));
+    uint32_t *best_cyc = (uint32_t *)malloc((2 * V + 1) * sizeof(uint32_t));
+    int64_t *k0 = (int64_t *)calloc(V ? V : 1, sizeof(int64_t));
+    double q2 = (double)PI_F * (double)PI_F / 4.0;
+    double energy0 = 0.0, energy1 = 0.0, last_best = 0.0;
+    uint32_t stamp = 0;
+    size_t i, k, j;
+    int round, applied = 0, bad = 0;
+    if (!slot_edge || !slot_rev || !slot_vert || !parent || !queue || !mark || !cyc ||
+        !best_cyc || !k0) {
+        free(slot_edge); free(slot_rev); free(slot_vert); free(parent);
+        free(queue); free(mark); free(cyc); free(best_cyc); free(k0);
+        return;
+    }
+    for (i = 0; i < V; ++i) {
+        for (j = c->voff[i]; j < c->voff[i + 1]; ++j) {
+            slot_vert[j] = (uint32_t)i;
+            k0[i] += c->kdir[j];
+        }
+    }
+    {
+        /* Initial energy of the lift residual. */
+        for (k = 0; k < c->ne; ++k) {
+            uint32_t a = c->ea[k], b = c->eb[k], sl;
+            double r;
+            for (sl = c->voff[a]; sl < c->voff[a + 1]; ++sl)
+                if (c->nb[sl] == b) break;
+            r = (double)theta[b] - (double)theta[a] -
+                (((double)PI_F / 2.0) * (double)c->kdir[sl] - (double)c->T[k]);
+            energy0 += r * r;
+        }
+    }
+    for (k = 0; k < c->ne; ++k) {
+        uint32_t a = c->ea[k], b = c->eb[k], s, sa = UINT32_MAX, sb = UINT32_MAX;
+        for (s = c->voff[a]; s < c->voff[a + 1]; ++s)
+            if (c->nb[s] == b) { sa = s; break; }
+        for (s = c->voff[b]; s < c->voff[b + 1]; ++s)
+            if (c->nb[s] == a) { sb = s; break; }
+        if (sa == UINT32_MAX || sb == UINT32_MAX) continue;
+        slot_edge[sa] = slot_edge[sb] = (uint32_t)k;
+        slot_rev[sa] = sb;
+        slot_rev[sb] = sa;
+    }
+    for (round = 0; round < rounds; ++round) {
+        size_t head = 0, tail = 0, best_n = 0;
+        double best = -1e-12;
+        int best_sign = 0;
+        for (i = 0; i < V; ++i) parent[i] = UINT32_MAX;
+        if (V == 0) break;
+        parent[0] = 0;
+        queue[tail++] = 0;
+        while (head < tail) {
+            uint32_t x = queue[head++];
+            for (j = c->voff[x]; j < c->voff[x + 1]; ++j) {
+                uint32_t y = c->nb[j];
+                if (parent[y] != UINT32_MAX) continue;
+                parent[y] = x;
+                queue[tail++] = y;
+            }
+        }
+        for (k = 0; k < c->ne; ++k) {
+            uint32_t a = c->ea[k], b = c->eb[k], x, lca;
+            size_t nc = 0, t;
+            double sr = 0.0;
+            if (parent[a] == b || parent[b] == a) continue; /* tree edge */
+            if (parent[a] == UINT32_MAX || parent[b] == UINT32_MAX) continue;
+            ++stamp;
+            for (x = a;; x = parent[x]) { mark[x] = stamp; if (parent[x] == x) break; }
+            for (x = b; mark[x] != stamp; x = parent[x]) {}
+            lca = x;
+            /* Cycle edges, each in the loop direction: a->b, b->...->lca,
+             * lca->...->a (the last enumerated upward from a, recording the
+             * downward direction). Order does not matter for the sum. */
+            {
+                uint32_t sl;
+                for (sl = c->voff[a]; sl < c->voff[a + 1]; ++sl)
+                    if (c->nb[sl] == b) break;
+                if (nc < 2 * V) cyc[nc++] = sl;
+            }
+            for (x = b; x != lca; x = parent[x]) {
+                uint32_t sl;
+                for (sl = c->voff[x]; sl < c->voff[x + 1]; ++sl)
+                    if (c->nb[sl] == parent[x]) break;
+                if (nc < 2 * V) cyc[nc++] = sl;
+            }
+            for (x = a; x != lca; x = parent[x]) {
+                uint32_t sl, row = parent[x];
+                for (sl = c->voff[row]; sl < c->voff[row + 1]; ++sl)
+                    if (c->nb[sl] == x) break;
+                if (nc < 2 * V) cyc[nc++] = sl;
+            }
+            for (t = 0; t < nc; ++t) {
+                uint32_t sl = cyc[t], xx = slot_vert[sl], yy = c->nb[sl], e = slot_edge[sl];
+                double Td = (xx == c->ea[e]) ? (double)c->T[e] : -(double)c->T[e];
+                sr += (double)theta[yy] - (double)theta[xx] -
+                      (((double)PI_F / 2.0) * (double)c->kdir[sl] - Td);
+            }
+            if (fabs(sr) * (double)PI_F > (double)nc * q2 + 1e-12) {
+                double dE = -(double)PI_F * fabs(sr) + (double)nc * q2;
+                if (dE < best) {
+                    best = dE;
+                    best_sign = sr > 0 ? 1 : -1;
+                    best_n = nc;
+                    memcpy(best_cyc, cyc, nc * sizeof(uint32_t));
+                }
+            }
+        }
+        last_best = best;
+        if (best_sign == 0) break;
+        for (j = 0; j < best_n; ++j) {
+            c->kdir[best_cyc[j]] += best_sign;
+            c->kdir[slot_rev[best_cyc[j]]] -= best_sign;
+        }
+        ++applied;
+    }
+    for (i = 0; i < V; ++i) {
+        int64_t K = 0;
+        for (j = c->voff[i]; j < c->voff[i + 1]; ++j) K += c->kdir[j];
+        if (K != k0[i]) ++bad;
+    }
+    for (k = 0; k < c->ne; ++k) {
+        uint32_t a = c->ea[k], b = c->eb[k], sl;
+        double r;
+        for (sl = c->voff[a]; sl < c->voff[a + 1]; ++sl)
+            if (c->nb[sl] == b) break;
+        r = (double)theta[b] - (double)theta[a] -
+            (((double)PI_F / 2.0) * (double)c->kdir[sl] - (double)c->T[k]);
+        energy1 += r * r;
+    }
+    if (getenv("FQ_DEBUG")) {
+        /* Min-cost-flow optimality certificate: the last round found no
+         * negative cycle, i.e. the integer subproblem is solved exactly. */
+        fprintf(stderr,
+                "miq: cycle moves applied=%d circulation-changed=%d "
+                "energy=%.6g->%.6g min-cycle-dE=%.3g\n",
+                applied, bad, energy0, energy1, last_best);
+    }
+    free(slot_edge);
+    free(slot_rev);
+    free(slot_vert);
+    free(parent);
+    free(queue);
+    free(mark);
+    free(cyc);
+    free(best_cyc);
+    free(k0);
+}
+
+/* Cone set of the MIQ stage: |4 chi| unit cones (sign from chi) at the
+ * vertices with the largest holonomy. */
+int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
+                                    const geomlib_orientation_field *field,
+                                    int32_t **cones_out, size_t *ncones_out)
+{
+    orient_conn c;
+    int32_t *cones = NULL;
+    uint8_t *chosen = NULL;
+    int64_t expect;
+    size_t ncone, t, i;
+    int rc;
+    if (!mesh || !field || !cones_out || !ncones_out || field->count != mesh->vertex_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = orient_conn_build(mesh, field, &c);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    expect = 4 * ((int64_t)c.V - (int64_t)c.ne + (int64_t)mesh->triangle_count);
+    ncone = (size_t)(expect > 0 ? expect : -expect);
+    if (ncone > c.V) ncone = c.V;
+    cones = (int32_t *)calloc(c.V ? c.V : 1, sizeof(int32_t));
+    chosen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
+    if (!cones || !chosen) { free(cones); free(chosen); orient_conn_free(&c);
+                            return GEOMLIB_MESH_ERROR_MEMORY; }
+    for (t = 0; t < ncone; ++t) {
+        size_t pick = 0;
+        double best = -1.0;
+        for (i = 0; i < c.V; ++i)
+            if (!chosen[i] && fabs(c.holo[i]) > best) { best = fabs(c.holo[i]); pick = i; }
+        chosen[pick] = 1;
+        cones[pick] = expect >= 0 ? 1 : -1;
+    }
+    free(chosen);
+    orient_conn_free(&c);
+    *cones_out = cones;
+    *ncones_out = ncone;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
+                                          geomlib_orientation_field *out)
+{
+    orient_conn c;
+    float *theta = NULL;
+    int32_t *target = NULL;
+    size_t i, j;
+    int rc, pass;
+
+    if (!mesh || !out || !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = geomlib_compute_orientation_field(mesh, out);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    rc = orient_conn_build(mesh, out, &c);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    theta = (float *)malloc(c.V * sizeof(float));
+    if (!theta) { orient_conn_free(&c); return GEOMLIB_MESH_ERROR_MEMORY; }
+
+    /* Alternating passes: round the matching from the current field, repair
+     * the index set, lift. Each lift is convex; the matching is re-estimated
+     * from its result, as in MIQ. */
+    for (pass = 0; pass < 3; ++pass) {
+        int64_t expect = 4 * ((int64_t)c.V - (int64_t)c.ne + (int64_t)mesh->triangle_count);
+        /* Repair the index set. First pass: pair the rounded indices as they
+         * are and freeze the result as the cone set. Later passes: drive the
+         * matching toward that fixed set, so the lifted field carries exactly
+         * the prescribed cones instead of fresh pairs. */
+        {
+            int32_t *delta = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
+            uint32_t *parent = (uint32_t *)malloc((c.V ? c.V : 1) * sizeof(uint32_t));
+            uint32_t *queue = (uint32_t *)malloc((c.V ? c.V : 1) * sizeof(uint32_t));
+            uint8_t *seen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
+            uint8_t *frozen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
+            int guard = 0;
+            if (!delta || !parent || !queue || !seen || !frozen) {
+                free(delta); free(parent); free(queue); free(seen); free(frozen);
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto done;
+            }
+            for (i = 0; i < c.V; ++i) delta[i] = target ? c.q[i] - target[i] : c.q[i];
+            while (guard++ < 100000) {
+                size_t head = 0, tail = 0, pos = c.V;
+                for (i = 0; i < c.V; ++i)
+                    if (delta[i] < 0) { parent[i] = (uint32_t)i; queue[tail++] = (uint32_t)i; }
+                if (tail == 0) break;
+                for (i = 0; i < c.V; ++i)
+                    if (delta[i] > 0 && !frozen[i]) { pos = i; break; }
+                if (pos == c.V) break;
+                memset(seen, 0, c.V);
+                for (i = 0; i < tail; ++i) seen[queue[i]] = 1;
+                while (head < tail) {
+                    uint32_t x = queue[head++];
+                    for (j = 0; j < c.cnt[x]; ++j) {
+                        uint32_t y = c.nb[c.voff[x] + j];
+                        if (seen[y]) continue;
+                        seen[y] = 1;
+                        parent[y] = x;
+                        queue[tail++] = (uint32_t)y;
+                    }
+                }
+                if (!seen[pos]) { frozen[pos] = 1; continue; }
+                {
+                    uint32_t x = (uint32_t)pos;
+                    delta[x] -= 1;
+                    c.q[x] -= 1;
+                    while (parent[x] != x) {
+                        uint32_t y = parent[x];
+                        for (j = 0; j < c.cnt[x]; ++j)
+                            if (c.nb[c.voff[x] + j] == y) { c.kdir[c.voff[x] + j] -= 1; break; }
+                        for (j = 0; j < c.cnt[y]; ++j)
+                            if (c.nb[c.voff[y] + j] == x) { c.kdir[c.voff[y] + j] += 1; break; }
+                        x = y;
+                    }
+                    delta[x] += 1;
+                    c.q[x] += 1;
+                }
+            }
+            if (!target) {
+                /* Prescribe |4 chi| unit cones, farthest-point sampled so they
+                 * spread over the surface instead of clustering where the
+                 * pairing happened to leave the charge. */
+                size_t ncone = (size_t)(expect > 0 ? expect : -expect);
+                int32_t sign = expect >= 0 ? 1 : -1;
+                double *dmin = (double *)malloc((c.V ? c.V : 1) * sizeof(double));
+                uint8_t *chosen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
+                target = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
+                if (!dmin || !chosen || !target) {
+                    free(dmin); free(chosen);
+                    free(delta); free(parent); free(queue); free(seen); free(frozen);
+                    rc = GEOMLIB_MESH_ERROR_MEMORY; goto done;
+                }
+                if (ncone > c.V) ncone = c.V;
+                for (i = 0; i < c.V; ++i) { target[i] = 0; dmin[i] = 1e300; }
+                /* Cones at the vertices with the largest |holonomy| (the
+                 * field's natural singular spots): farthest-point spreading
+                 * was measured rougher (sphere 614 vs 392 rough edges,
+                 * cylinder 84 vs 0). */
+                for (size_t t = 0; t < ncone; ++t) {
+                    size_t pick = 0;
+                    double best = -1.0;
+                    for (i = 0; i < c.V; ++i)
+                        if (!chosen[i] && fabs(c.holo[i]) > best) {
+                            best = fabs(c.holo[i]);
+                            pick = i;
+                        }
+                    chosen[pick] = 1;
+                    target[pick] = sign;
+                }
+                free(dmin); free(chosen);
+                if (getenv("FQ_DEBUG"))
+                    fprintf(stderr, "miq: cone set has %zu vertices (sign %d)\n", ncone, sign);
+            }
+            free(delta); free(parent); free(queue); free(seen); free(frozen);
+        }
+        /* Integer improvement over the repaired matching (circulation
+         * preserving). */
+        orient_theta(&c, out, theta);
+        orient_cycle_search(&c, theta, 64);
+
+        /* Least-squares lift with the repaired matching. */
+        {
+            geomlib_spmat A = {0};
+            geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
+            size_t cap = 4 * c.ne + c.V, nnz = 0;
+            uint32_t *rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+            uint32_t *cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+            double *vals = (double *)malloc(cap * sizeof(double));
+            double *rhs = (double *)calloc(c.V, sizeof(double));
+            double *x = (double *)calloc(c.V, sizeof(double));
+            if (!rows || !cols || !vals || !rhs || !x) {
+                free(rows); free(cols); free(vals); free(rhs); free(x);
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto done;
+            }
+            for (i = 0; i < c.V; ++i)
+                theta[i] = atan2f(geomlib_vec3_dot(out->directions[i], c.t2s[i]),
+                                  geomlib_vec3_dot(out->directions[i], c.t1s[i]));
+            for (i = 0; i < c.ne; ++i) {
+                uint32_t a = c.ea[i], b = c.eb[i];
+                uint32_t sa = c.voff[a], sl;
+                double cc;
+                for (sl = 0; sl < c.cnt[a]; ++sl)
+                    if (c.nb[c.voff[a] + sl] == b) { sa = c.voff[a] + sl; break; }
+                cc = (double)PI_F / 2.0 * (double)c.kdir[sa] - (double)c.T[i];
+                rows[nnz] = a; cols[nnz] = a; vals[nnz] = 1.0; ++nnz;
+                rows[nnz] = b; cols[nnz] = b; vals[nnz] = 1.0; ++nnz;
+                rows[nnz] = a; cols[nnz] = b; vals[nnz] = -1.0; ++nnz;
+                rows[nnz] = b; cols[nnz] = a; vals[nnz] = -1.0; ++nnz;
+                rhs[a] -= cc;
+                rhs[b] += cc;
+            }
+            for (i = 0; i < c.V; ++i) { /* gauge anchor */
+                rows[nnz] = (uint32_t)i; cols[nnz] = (uint32_t)i; vals[nnz] = 1e-3; ++nnz;
+                rhs[i] += 1e-3 * (double)theta[i];
+            }
+            sp.tolerance = 1e-6;
+            if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, c.V, c.V, &A) == GEOMLIB_SPARSE_SUCCESS &&
+                geomlib_solve_cg_sparse(&A, rhs, x, &sp) == GEOMLIB_SPARSE_SUCCESS) {
+                for (i = 0; i < c.V; ++i) {
+                    float th = (float)x[i];
+                    out->directions[i] = geomlib_vec3_add(
+                        geomlib_vec3_mul(c.t1s[i], cosf(th)),
+                        geomlib_vec3_mul(c.t2s[i], sinf(th)));
+                }
+            } else {
+                rc = GEOMLIB_MESH_ERROR_INVALID;
+            }
+            geomlib_spmat_free(&A);
+            free(rows); free(cols); free(vals); free(rhs); free(x);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+        }
+        /* Re-estimate the matching from the lifted field for the next pass. */
+        orient_theta(&c, out, theta);
+        orient_matching(&c, theta);
+        orient_round_index(&c, expect);
+    }
+done:
+    free(theta);
+    free(target);
+    orient_conn_free(&c);
     return rc;
 }
