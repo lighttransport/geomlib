@@ -211,6 +211,20 @@ def main(prefix):
             q = (p[0] + d[0], p[1] + d[1])
             if q in covered:
                 uf.union(p, q)
+    # Full affine generators (R^k, t) and inverses: cone holonomy is a
+    # rotation, which pure translations cannot close on the sphere.
+    gens = []
+    for (a0, b0, a1, b1, k, oa, ob), tt in zip(pairs, pair_t):
+        gens.append((k, tt[0], tt[1]))
+        rk = (-k) % 4
+        rx, ry = rot(rk, tt[0], tt[1])
+        gens.append((rk, -rx, -ry))
+    for p in covered:
+        for (k, tx, ty) in gens:
+            rx, ry = rot(k, p[0], p[1])
+            q = (int(round(rx + tx)), int(round(ry + ty)))
+            if q in covered:
+                uf.union(p, q)
     cset = set(uf.find(p) for p in covered)
     # --- 4. cells and topology.
     cells = []
@@ -218,23 +232,42 @@ def main(prefix):
         c = [(ix, iy), (ix + 1, iy), (ix + 1, iy + 1), (ix, iy + 1)]
         if all(uf.find(q) in cset for q in c):
             cells.append((ix, iy))
-    # Digital variant: a cell exists when its centre is covered, and cells
-    # are quotiented by the periods as well.
-    cells_d = set()
-    for (ix, iy) in centers:
-        cells_d.add(uf.find((ix, iy)))
-    cells_d = sorted(cells_d)
-    if cells_d:
-        Vd, Ed = set(), set()
-        for ix, iy in cells_d:
-            c = [uf.find((ix, iy)), uf.find((ix + 1, iy)),
-                 uf.find((ix + 1, iy + 1)), uf.find((ix, iy + 1))]
-            Vd.update(c)
-            for k in range(4):
-                a, b = c[k], c[(k + 1) % 4]
-                Ed.add((a, b) if a < b else (b, a))
-        print(f"digital cells {len(cells_d)} V {len(Vd)} E {len(Ed)} "
-              f"chi {len(Vd) - len(Ed) + len(cells_d)}")
+    # Close the cell set under the integer grid: a cell sharing an edge with
+    # an existing cell is added when its remaining corners are covered. This
+    # removes the staircase trimming of the rasterized boundary.
+    cellset = set(cells)
+    for _ in range(16):
+        added = 0
+        for (ix, iy) in list(cellset):
+            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (ix + ddx, iy + ddy)
+                if nb in cellset:
+                    continue
+                c = [(nb[0], nb[1]), (nb[0] + 1, nb[1]),
+                     (nb[0] + 1, nb[1] + 1), (nb[0], nb[1] + 1)]
+                if all(uf.find(q) in cset for q in c):
+                    cellset.add(nb)
+                    added += 1
+        if not added:
+            break
+    # Quotient the cells themselves: two cells with the same canonical corner
+    # cycle are one cell.
+    canon_cells = {}
+    for (ix, iy) in cellset:
+        c = (uf.find((ix, iy)), uf.find((ix + 1, iy)),
+             uf.find((ix + 1, iy + 1)), uf.find((ix, iy + 1)))
+        if len(set(c)) < 4:
+            continue
+        key = min(tuple(c[i:] + c[:i]) for i in range(4))
+        canon_cells[key] = c
+    Vc, Ec = set(), set()
+    for c in canon_cells.values():
+        Vc.update(c)
+        for k in range(4):
+            a, b = c[k], c[(k + 1) % 4]
+            Ec.add((a, b) if a < b else (b, a))
+    print(f"closed cells {len(canon_cells)} V {len(Vc)} E {len(Ec)} "
+          f"chi {len(Vc) - len(Ec) + len(canon_cells)}")
     Vset, Eset = set(), set()
     edge_use = defaultdict(int)
     for ix, iy in cells:
