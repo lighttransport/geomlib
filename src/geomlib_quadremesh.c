@@ -11617,6 +11617,23 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         free(qk);
         free(qf);
     }
+    /* Diagnostic: dump the QEx output before hole filling (FQ_DUMP_QUADS=path). */
+    if (qex_done && getenv("FQ_DUMP_QUADS")) {
+        FILE *dfp = fopen(getenv("FQ_DUMP_QUADS"), "w");
+        if (dfp) {
+            size_t zq2, zk2;
+            for (zq2 = 0; zq2 < nverts; ++zq2)
+                fprintf(dfp, "v %.9g %.9g %.9g\n", (double)overts[zq2].x,
+                        (double)overts[zq2].y, (double)overts[zq2].z);
+            for (zq2 = 0; zq2 < nquads; ++zq2) {
+                fprintf(dfp, "f");
+                for (zk2 = 0; zk2 < 4; ++zk2)
+                    fprintf(dfp, " %u", oquads[4 * zq2 + zk2] + 1);
+                fprintf(dfp, "\n");
+            }
+            fclose(dfp);
+        }
+    }
     /* P5: fill remaining boundary loops of the QEx output with fan quads. */
     if (qex_done && nquads > 0 && nverts > 0) {
         uint64_t *dkeys = (uint64_t *)malloc(4 * nquads * sizeof(uint64_t));
