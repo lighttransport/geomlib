@@ -634,7 +634,7 @@ squared residuals in radians; cone-cut is the seam-edge count of
   | fixture | row | measured | topology | valence |
   |---|---|---|---|---|
   | sphere-16x8 | field | Q=49 chi=0 bnd=6 irr=13 | fail (open) | fail |
-  | sphere-16x8 | MIQ | Q=327 chi=2 closed irr=147 jacmin 0 | pass | fail |
+  | sphere-16x8 | MIQ | Q=312 chi=2 closed irr=73 jacmin 5.0e-4 (prints 0.000) | pass | fail |
   | sphere-64x32 | field | Q=2491 chi=-4 bnd=18 irr=964 | fail | fail |
   | sphere-64x32 | MIQ | Q=3377 chi=0 nm=1 closed irr=1350 | fail (handle) | fail |
   | torus-16x8 | MIQ | Q=235 chi=2 closed irr=42 | fail (chi must be 0) | fail |
