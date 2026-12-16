@@ -9205,7 +9205,14 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             fq_untangle(&cut, isb, u, v, 50);
             after = getenv("FQ_NO_REPAIR") ? fq_count_flips(&cut, u, v)
                                            : fq_repair_flips(&cut, isb, u, v, 50);
-            if ((!(auv2 > 1e-12) || after > 0) && !getenv("FQ_NO_TUTTE_FALLBACK")) {
+            /* Never overwrite a hard-seam map with the Tutte map: Tutte does
+             * not preserve the seam transitions u(side1) = R^k u(side0) + t,
+             * so QEx can no longer identify the seam sides (measured on the
+             * torus: seam unmatched and deg1 jump, the leftover seam loop is
+             * then capped into a sphere). FQ_HARD_TUTTE restores the old
+             * behaviour for A/B testing. */
+            if ((!(auv2 > 1e-12) || after > 0) && !getenv("FQ_NO_TUTTE_FALLBACK") &&
+                !(hard_seam_applied && !getenv("FQ_HARD_TUTTE"))) {
                 double *tu = (double *)malloc((V ? V : 1) * sizeof(double));
                 double *tv = (double *)malloc((V ? V : 1) * sizeof(double));
                 if (tu && tv) {
