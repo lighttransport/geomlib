@@ -12078,6 +12078,30 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 qq3[2] = poly3[fi13 + 1];
                                 qq3[3] = poly3[(fi13 + 2) % npoly3];
                                 if (qq3[1] == qq3[2] || qq3[2] == qq3[3] || qq3[3] == qq3[0] || qq3[0] == qq3[1]) continue;
+                                /* Never create a non-manifold edge: an edge
+                                 * already used by two output quads (a repeated
+                                 * hole vertex) is left open instead. */
+                                {
+                                    int kk13, skipq13 = 0;
+                                    for (kk13 = 0; kk13 < 4 && !skipq13; ++kk13) {
+                                        uint32_t a13 = qq3[kk13], b13 = qq3[(kk13 + 1) % 4];
+                                        size_t zq13;
+                                        int cnt13 = 0;
+                                        for (zq13 = 0; zq13 < nquads; ++zq13) {
+                                            int zk13;
+                                            for (zk13 = 0; zk13 < 4; ++zk13) {
+                                                uint32_t c13 = oquads[4 * zq13 + zk13];
+                                                uint32_t d13 = oquads[4 * zq13 + (zk13 + 1) % 4];
+                                                if ((c13 == a13 && d13 == b13) || (c13 == b13 && d13 == a13)) {
+                                                    ++cnt13;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (cnt13 >= 2) skipq13 = 1;
+                                    }
+                                    if (skipq13) continue;
+                                }
                                 memcpy(&oquads[4 * nquads], qq3, sizeof(qq3));
                                 ++nquads;
                             }

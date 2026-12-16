@@ -656,6 +656,15 @@ squared residuals in radians; cone-cut is the seam-edge count of
   accepts a fold-free Tutte map) stays at `alpha=0.0` and all bench rows are
   unchanged; the walk itself no longer fails.
 
+  Hole-fill manifold guard (gated QEx): the filler never emits a fan quad
+  whose edge already has two output faces (a repeated hole vertex); such a
+  quad is left out and the hole stays open instead. `FQ_DUMP_QUADS` showed
+  the pre-fill mesh has no non-manifold edge, so the final `nm=1` on
+  sphere-64x32 came from the filler: with the guard, 64x32 MIQ becomes
+  `nm=0 bnd=6 chi=-2` (previously `nm=1 bnd=0 chi=0 closed`), the honest
+  trade of a non-manifold edge for an open hole; sphere-16x8 MIQ is
+  unchanged (closed, chi=2).
+
   Doublet removal (kept, gated QEx, `FQ_NO_DOUBLET` disables): a
   valence-2 interior vertex between exactly two quads q1=(v,x,o1,y),
   q2=(v,y,o2,x) is merged into one quad (x,o1,y,o2) when that strictly
