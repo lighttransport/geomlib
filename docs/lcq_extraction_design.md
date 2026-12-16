@@ -26,6 +26,24 @@ by measurement; the extraction is not yet solved.
   edge incidences over 216 edges (160 edges used twice, 56 once), i.e. the
   two sheets are not exactly coincident after rasterization.
 
+## Cut-mesh topology (measured 2026-12-17, regenerated dumps)
+
+| cut mesh | V | E | F | chi | boundary | predicted chi after seam gluing |
+|---|---|---|---|---|---|---|
+| torus-16x8 | 162 | 417 | 256 | 1 | one simple loop, 66 half-edges, 33 seam pairs | 1 - (66-32) + 33 = **0** |
+| sphere-16x8 | 126 | 350 | 224 | 0 | one pinched component, 27 vertices in 16 classes, 11 seam pairs | 0 - (27-16) + 11 = 0 (but a sphere must be 2) |
+
+The torus cut is a genuine disk, so a correct exact extraction there must
+give chi = 0. The sphere cut is NOT a disk: `fq_unpinch` takes it from chi = 1
+(boundary 22) to chi = 0 with a pinched boundary. Skipping it
+(`FQ_NO_UNPINCH`, measured then reverted) is mixed: sphere MIQ irregulars
+72 -> 98 (worse) but the torus field becomes a sane map (Q 11942 -> 689)
+instead of a runaway one. A disk-preserving unpinch is the needed variant.
+
+The best offline torus quotient so far is V=27, E=55, F=28 (chi = 0) but with
+one boundary cell (two edges used once), i.e. one cell short of a manifold
+torus (a closed quad torus needs E = 2F).
+
 ## Formulation
 
 The surface is the cut mesh (a disk) with its boundary sides identified by
