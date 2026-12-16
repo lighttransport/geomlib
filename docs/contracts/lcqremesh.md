@@ -115,6 +115,16 @@ need a per-face matching/index layer (`matching[h] = round((theta_f - theta_g
 `_prescribe` refit) that geomlib does not have yet for face fields. Rim
 clearance is the simpler consumer and should precede dipole cancellation.
 
+### Per-face matching and index (landed)
+
+`geomlib_lcq_field_matching` computes the integer quarter-turn matching per
+interior half-edge (`round((theta_f - theta_g - kappa)/ (pi/2))`, decided once
+per edge and mirrored, boundary zero) and the per-vertex index
+(`round((sum residuals + angle defect)/(pi/2))`, boundary vertices forced 0).
+Verified: sphere index sum 8 = 4*chi, torus 0, open-cylinder rim vertices 0,
+matching exactly antisymmetric across every edge. This is the layer rim
+clearance and dipole cancellation need (both still not landed).
+
 Still not landed: plates/symmetry-held faces, dipole cancellation, rim
 clearance, protrusion collars, and the loop-constrained MIQ parameterization
 itself.

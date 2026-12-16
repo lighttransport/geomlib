@@ -211,6 +211,38 @@ int geomlib_face_field_blend_curvature(const geomlib_trimesh *mesh,
                                        size_t *taken_count);
 
 /* ============================================================================
+ * Per-face integer matching and singularity index
+ *
+ * The matching is the integer quarter-turn branch choice across every
+ * interior half-edge, matching[h] = round((theta_f - theta_g - kappa_h) /
+ * (pi/2)), decided once per edge from the lower half-edge and mirrored
+ * (exactly antisymmetric); boundary half-edges hold zero. The vertex index
+ * in quarter turns is rint((sum of residuals at the vertex + angle defect) /
+ * (pi/2)), forced to zero on boundary vertices. A closed mesh's indices sum
+ * to 4 * Euler characteristic.
+ * ============================================================================ */
+
+typedef struct {
+    int32_t *matching; /* [3F] quarter turns per half-edge */
+    int32_t *index;    /* [V] quarter turns per vertex, boundary = 0 */
+    size_t face_count;
+    size_t vertex_count;
+} geomlib_lcq_matching;
+
+void geomlib_lcq_matching_free(geomlib_lcq_matching *m);
+
+/*
+ * Compute the matching and index of a per-face field. `out` is overwritten
+ * (freed first) and zeroed on error. Returns GEOMLIB_MESH_ERROR_INVALID for
+ * NULL arguments, a face-count mismatch, out-of-range indices, or a field
+ * with no usable face frames; GEOMLIB_MESH_ERROR_MEMORY on allocation
+ * failure.
+ */
+int geomlib_lcq_field_matching(const geomlib_trimesh *mesh,
+                               const geomlib_face_field *field,
+                               geomlib_lcq_matching *out);
+
+/* ============================================================================
  * Collars round openings
  *
  * Rings of faces round every opening (concentric level sets of the heat

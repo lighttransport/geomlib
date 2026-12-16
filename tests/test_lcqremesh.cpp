@@ -856,6 +856,126 @@ static void test_collar(void)
     geomlib_trimesh_free(&cyl);
 }
 
+static geomlib_trimesh make_torus(int nu, int nv, float r, float tube)
+{
+    geomlib_trimesh m = {};
+    geomlib_trimesh_init(&m, (size_t)nu * nv, (size_t)nu * nv * 2);
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            float a = 2.0f * kPi * (float)i / (float)nu;
+            float b = 2.0f * kPi * (float)j / (float)nv;
+            float rr = r + tube * std::cos(b);
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create(rr * std::cos(a), rr * std::sin(a),
+                                    tube * std::sin(b)), 0, 0);
+        }
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            uint32_t a = (uint32_t)(j * nu + i);
+            uint32_t b = (uint32_t)(j * nu + (i + 1) % nu);
+            uint32_t c = (uint32_t)(((j + 1) % nv) * nu + (i + 1) % nu);
+            uint32_t d = (uint32_t)(((j + 1) % nv) * nu + i);
+            geomlib_trimesh_add_triangle(&m, a, b, c);
+            geomlib_trimesh_add_triangle(&m, a, c, d);
+        }
+    return m;
+}
+
+static void test_matching_index(void)
+{
+    /* Closed sphere: indices sum to 4*chi = 8. */
+    geomlib_trimesh sphere = {};
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_orientation_field of = geomlib_orientation_field_create(0);
+    check(geomlib_compute_orientation_field(&sphere, &of) ==
+              GEOMLIB_MESH_SUCCESS,
+          "matching: sphere field succeeds");
+    geomlib_face_field ff = geomlib_face_field_create(0);
+    check(geomlib_face_field_from_vertex_field(&sphere, &of, &ff) ==
+              GEOMLIB_MESH_SUCCESS,
+          "matching: sphere face field");
+    geomlib_lcq_matching mt = {};
+    check(geomlib_lcq_field_matching(&sphere, &ff, &mt) ==
+              GEOMLIB_MESH_SUCCESS,
+          "matching: sphere succeeds");
+    check(mt.face_count == sphere.triangle_count &&
+              mt.vertex_count == sphere.vertex_count,
+          "matching: sizes");
+    long sum = 0;
+    for (size_t v = 0; v < mt.vertex_count; ++v) sum += mt.index[v];
+    std::printf("matching: sphere index sum=%ld (4*chi=8)\n", sum);
+    check(sum == 8, "matching: sphere sum is 8");
+    /* Antisymmetry of the matching across every interior half-edge. */
+    bool antisym = true;
+    for (size_t f = 0; f < mt.face_count; ++f)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = sphere.indices[3 * f + k];
+            uint32_t b = sphere.indices[3 * f + (k + 1) % 3];
+            for (size_t g = f + 1; g < mt.face_count; ++g)
+                for (int l = 0; l < 3; ++l) {
+                    uint32_t c = sphere.indices[3 * g + l];
+                    uint32_t d = sphere.indices[3 * g + (l + 1) % 3];
+                    if (a == d && b == c &&
+                        mt.matching[3 * f + k] != -mt.matching[3 * g + l])
+                        antisym = false;
+                }
+        }
+    check(antisym, "matching: antisymmetric across edges");
+    geomlib_lcq_matching_free(&mt);
+
+    /* Torus: sum 0. */
+    geomlib_trimesh torus = make_torus(24, 16, 1.0f, 0.35f);
+    geomlib_orientation_field tof = geomlib_orientation_field_create(0);
+    geomlib_face_field tff = geomlib_face_field_create(0);
+    geomlib_lcq_matching tmt = {};
+    if (geomlib_compute_orientation_field(&torus, &tof) ==
+            GEOMLIB_MESH_SUCCESS &&
+        geomlib_face_field_from_vertex_field(&torus, &tof, &tff) ==
+            GEOMLIB_MESH_SUCCESS &&
+        geomlib_lcq_field_matching(&torus, &tff, &tmt) == GEOMLIB_MESH_SUCCESS) {
+        long tsum = 0;
+        for (size_t v = 0; v < tmt.vertex_count; ++v) tsum += tmt.index[v];
+        std::printf("matching: torus index sum=%ld (4*chi=0)\n", tsum);
+        check(tsum == 0, "matching: torus sum is 0");
+    } else {
+        check(false, "matching: torus pipeline succeeds");
+    }
+    geomlib_lcq_matching_free(&tmt);
+    geomlib_face_field_free(&tff);
+    geomlib_orientation_field_free(&tof);
+    geomlib_trimesh_free(&torus);
+
+    /* Open cylinder: every rim vertex reads index 0. */
+    geomlib_trimesh cyl = make_open_cylinder(16, 6);
+    geomlib_orientation_field cof = geomlib_orientation_field_create(0);
+    geomlib_face_field cff = geomlib_face_field_create(0);
+    geomlib_lcq_matching cmt = {};
+    if (geomlib_compute_orientation_field(&cyl, &cof) ==
+            GEOMLIB_MESH_SUCCESS &&
+        geomlib_face_field_from_vertex_field(&cyl, &cof, &cff) ==
+            GEOMLIB_MESH_SUCCESS &&
+        geomlib_lcq_field_matching(&cyl, &cff, &cmt) == GEOMLIB_MESH_SUCCESS) {
+        bool rim_zero = true;
+        for (int r = 0; r < 6; r += 5)
+            for (int i = 0; i < 16; ++i)
+                if (cmt.index[r * 16 + i] != 0) rim_zero = false;
+        check(rim_zero, "matching: rim vertices have index 0");
+    } else {
+        check(false, "matching: cylinder pipeline succeeds");
+    }
+    geomlib_lcq_matching_free(&cmt);
+    geomlib_face_field_free(&cff);
+    geomlib_orientation_field_free(&cof);
+    geomlib_trimesh_free(&cyl);
+
+    check(geomlib_lcq_field_matching(&sphere, nullptr, &mt) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "matching: NULL field rejected");
+    geomlib_face_field_free(&ff);
+    geomlib_orientation_field_free(&of);
+    geomlib_trimesh_free(&sphere);
+}
+
 static void test_rosy(void)
 {
     const char *path = "test_lcqremesh_tmp.rosy";
@@ -919,6 +1039,7 @@ int main(void)
     test_boundary_align();
     test_curvature_blend();
     test_collar();
+    test_matching_index();
     test_rosy();
 
     if (failures != 0) {

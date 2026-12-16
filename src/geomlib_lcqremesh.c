@@ -1844,6 +1844,142 @@ done:
     return rc;
 }
 
+void geomlib_lcq_matching_free(geomlib_lcq_matching *m)
+{
+    if (!m) return;
+    free(m->matching);
+    free(m->index);
+    memset(m, 0, sizeof(*m));
+}
+
+int geomlib_lcq_field_matching(const geomlib_trimesh *mesh,
+                               const geomlib_face_field *field,
+                               geomlib_lcq_matching *out)
+{
+    const double half_pi = 1.5707963267948966;
+    lcq_halfedges he;
+    geomlib_lcq_matching res;
+    double *theta = NULL, *residual = NULL, *total = NULL, *defect = NULL;
+    unsigned char *on_rim = NULL;
+    size_t nf, nv, i, k, e;
+    int rc;
+
+    if (!out) return GEOMLIB_MESH_ERROR_INVALID;
+    geomlib_lcq_matching_free(out);
+    rc = lcq_validate_face_field_mesh(mesh, field);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    nf = mesh->triangle_count;
+    nv = mesh->vertex_count;
+    if (nf == 0) return GEOMLIB_MESH_SUCCESS;
+    memset(&he, 0, sizeof(he));
+    memset(&res, 0, sizeof(res));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    res.face_count = nf;
+    res.vertex_count = nv;
+    res.matching = (int32_t *)calloc(3 * nf, sizeof(int32_t));
+    res.index = (int32_t *)calloc(nv, sizeof(int32_t));
+    theta = (double *)malloc(nf * sizeof(double));
+    residual = (double *)calloc(3 * nf, sizeof(double));
+    total = (double *)calloc(nv, sizeof(double));
+    defect = (double *)malloc(nv * sizeof(double));
+    on_rim = (unsigned char *)calloc(nv, sizeof(unsigned char));
+    if (!res.matching || !res.index || !theta || !residual || !total ||
+        !defect || !on_rim) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < nf; ++i) {
+        int ok = 0;
+        theta[i] = he.valid[i] ? lcq_dir_angle(&he, i, field->directions[i], &ok)
+                               : 0.0;
+    }
+    /* Matching: one decision per canonical edge, mirrored to the twin. */
+    for (e = 0; e < he.ne; ++e) {
+        uint32_t fa = he.ea[e], fb = he.eb[e];
+        int64_t ha = -1, hb = -1;
+        int32_t q;
+        for (k = 0; k < 3; ++k) {
+            int32_t opp;
+            if (mesh->indices[3 * (size_t)fa + k] != he.etail[e] ||
+                mesh->indices[3 * (size_t)fa + (k + 1) % 3] != he.ehead[e])
+                continue;
+            ha = (int64_t)(3 * fa + k);
+            opp = he.opp[3 * (size_t)fa + k];
+            if (opp >= 0) hb = (int64_t)opp;
+            break;
+        }
+        if (ha < 0 || hb < 0) continue;
+        q = (int32_t)llround((theta[fa] - theta[fb] - he.kappa[e]) / half_pi);
+        if (ha < hb) {
+            res.matching[ha] = q;
+            res.matching[hb] = -q;
+        } else {
+            res.matching[hb] = -q;
+            res.matching[ha] = q;
+        }
+    }
+    /* Residuals per half-edge. */
+    for (e = 0; e < he.ne; ++e) {
+        uint32_t fa = he.ea[e], fb = he.eb[e];
+        for (k = 0; k < 3; ++k) {
+            int32_t opp;
+            if (mesh->indices[3 * (size_t)fa + k] != he.etail[e] ||
+                mesh->indices[3 * (size_t)fa + (k + 1) % 3] != he.ehead[e])
+                continue;
+            opp = he.opp[3 * (size_t)fa + k];
+            if (opp < 0) break;
+            residual[3 * fa + k] =
+                theta[fa] - theta[fb] - he.kappa[e] -
+                half_pi * (double)res.matching[3 * fa + k];
+            residual[opp] =
+                theta[fb] - theta[fa] + he.kappa[e] -
+                half_pi * (double)res.matching[opp];
+            break;
+        }
+    }
+    for (i = 0; i < 3 * nf; ++i) total[mesh->indices[i]] += residual[i];
+    /* Angle defect and rim flag. */
+    for (i = 0; i < nv; ++i) defect[i] = 2.0 * acos(-1.0);
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *idx = &mesh->indices[3 * i];
+        for (k = 0; k < 3; ++k) {
+            geomlib_vec3 p = mesh->vertices[idx[k]];
+            geomlib_vec3 a = geomlib_vec3_sub(mesh->vertices[idx[(k + 1) % 3]], p);
+            geomlib_vec3 b = geomlib_vec3_sub(mesh->vertices[idx[(k + 2) % 3]], p);
+            double ang = atan2((double)geomlib_vec3_length(geomlib_vec3_cross(a, b)),
+                               (double)geomlib_vec3_dot(a, b));
+            defect[idx[k]] -= ang;
+        }
+    }
+    for (i = 0; i < 3 * nf; ++i) {
+        size_t j = (i % 3 + 1) % 3;
+        if (he.opp[i] < 0) {
+            on_rim[mesh->indices[3 * (i / 3) + (i % 3)]] = 1;
+            on_rim[mesh->indices[3 * (i / 3) + j]] = 1;
+        }
+    }
+    for (i = 0; i < nv; ++i) {
+        if (on_rim[i]) {
+            res.index[i] = 0;
+            continue;
+        }
+        res.index[i] = (int32_t)llround((total[i] + defect[i]) / half_pi);
+    }
+    *out = res;
+    memset(&res, 0, sizeof(res));
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(theta);
+    free(residual);
+    free(total);
+    free(defect);
+    free(on_rim);
+    geomlib_lcq_matching_free(&res);
+    lcq_halfedges_free(&he);
+    return rc;
+}
+
 int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
                                       geomlib_face_field *field,
                                       const geomlib_lcq_boundary_options *opts)
