@@ -66,6 +66,7 @@
 #include "geomlib_harmonics.h"
 #include "geomlib_shape_detection.h"
 #include "geomlib_quadremesh.h"
+#include "geomlib_lcqremesh.h"
 #include "geomlib_anisotropic.h"
 #include "geomlib_marching_tets.h"
 #include "geomlib_dual_contouring.h"

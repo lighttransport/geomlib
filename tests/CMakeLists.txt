@@ -905,3 +905,7 @@ add_test(NAME test_bvh_robust COMMAND test_bvh_robust)
 add_executable(test_mcgp2d test_mcgp2d.cpp)
 target_link_libraries(test_mcgp2d PRIVATE geomlib)
 add_test(NAME test_mcgp2d COMMAND test_mcgp2d)
+
+add_executable(test_lcqremesh test_lcqremesh.cpp)
+target_link_libraries(test_lcqremesh PRIVATE geomlib)
+add_test(NAME test_lcqremesh COMMAND test_lcqremesh)

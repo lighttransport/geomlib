@@ -17,3 +17,6 @@
 [submodule "third_party/quadriflow"]
 	path = third_party/quadriflow
 	url = https://github.com/hjwdzh/QuadriFlow.git
+[submodule "third_party/lcqremesh"]
+	path = third_party/lcqremesh
+	url = https://github.com/lighttransport/lcqremesh.git

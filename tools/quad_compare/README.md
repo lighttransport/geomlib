@@ -59,6 +59,7 @@ against the original mesh. Results are appended to `out/metrics.csv`.
 | Baseline | Output | Comparison class |
 |---|---|---|
 | QuadriFlow | direct quad mesh | direct quad remesher |
+| lcqremesh | direct quad mesh | direct quad remesher (external process; GPL-licensed extraction code inside upstream, so it stays external and is never linked into libgeomlib) |
 | libigl `copyleft/comiso` MIQ (v2.4) | direct quad mesh | direct quad remesher (GPL) |
 | CGAL `isotropic_remeshing` / `surface_Delaunay_remeshing` | triangle mesh | triangle remesh, then geomlib pairing |
 | Geogram `remesh_smooth` (CVT) | triangle mesh | triangle remesh, then geomlib pairing |
@@ -84,3 +85,49 @@ git submodule update --init third_party/quadriflow
 
 Build each baseline in its own tree and expose the resulting binary through
 `EXTERNAL_RUNNERS`; no baseline source is read or copied into geomlib.
+
+## Closed edge-loop metrics (lcqremesh baseline)
+
+lcqremesh (<https://github.com/lighttransport/lcqremesh>) is measured like
+the other external baselines: it runs as its own process and its OBJ output
+is passed to `quad_compare --method metrics`, optionally with
+`--label lcqremesh` and `--reference` for Hausdorff distance:
+
+```sh
+# Run lcqremesh separately (its own process) to produce lcq_mesh.obj, then:
+quad_compare --method metrics --label lcqremesh \
+             --input lcq_mesh.obj --reference mesh.obj
+```
+
+In addition to the previously reported statistics (`irregular_vertices` and
+the all-vertex `valence_histogram` are unchanged), every report now appends
+closed edge-loop metrics computed on the quad mesh:
+
+| Metric | Meaning |
+|---|---|
+| `closed_loops` | number of closed straight-through edge loops |
+| `loop_edges` | distinct edges belonging to a closed loop |
+| `loop_edge_fraction` | `loop_edges / edge_count` (0 when there are no edges) |
+| `loop_length_min` / `loop_length_mean` / `loop_length_max` | closed-loop length in edges (0 when there are no loops) |
+| `loop_family_count` | number of loop families (0 when there are no loops) |
+| `loop_family_sizes` | family sizes, JSON only, sorted descending |
+| `loop_family_max` | largest family size |
+| `loop_family_variety` | sum over families of `min(size, 5) + 0.1 * max(size - 5, 0)` |
+| `interior_valence_histogram` | valence histogram over interior vertices only (JSON, 16 bins, last bin `>= 15`); the CSV instead carries `interior_valence_3`, `interior_valence_5`, and `interior_valence_ge6` |
+
+Method: at each interior (non-boundary) valence-4 vertex, an entry edge
+`<a, v>` continues to the unique other quad edge that shares no quad face
+at `v` with the entry edge — for a quad corner, the diagonally opposite
+edge — when that choice is mutual. Linking edges this way gives maximal
+straight-through chains; a chain that is a cycle and touches no boundary
+vertex is a closed loop (boundary chains are not counted). Purely
+triangular meshes have no quad edges, so they report `closed_loops = 0`.
+
+Loop families group parallel loops: two loops are linked when every vertex
+of each loop is within graph distance 3 edges (BFS rings in the mesh graph)
+of the other loop, and families are the connected components of that
+relation. Singletons count as families of size 1.
+
+Existing JSON fields and CSV columns keep their names and order; the fields
+above are appended (JSON: before the unchanged trailing
+`valence_histogram`; CSV: after `hausdorff_upper`).

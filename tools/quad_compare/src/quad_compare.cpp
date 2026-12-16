@@ -126,6 +126,7 @@ int main(int argc, char **argv)
             geomlib_quadmesh_free(&qm);
             return 1;
         }
+        add_loop_metrics(result, qm);
         if (output) {
             std::string werr;
             if (!save_obj_poly(output, poly, werr)) {
@@ -188,6 +189,7 @@ int main(int argc, char **argv)
             geomlib_trimesh_free(&input_mesh);
             return 1;
         }
+        add_loop_metrics(result, out);
         if (output) {
             PolyMesh poly;
             std::string err;
