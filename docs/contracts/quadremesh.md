@@ -147,6 +147,9 @@ for large inputs.
 - odd triangle count (3-triangle fan): mixed element conservation and all-quad
   mode output;
 - welded cylinder: valid, no non-manifold edges;
+- field pipeline at 16x8: valid manifold all-quad patch;
+- field pipeline at 64x32: valid, manifold, one boundary loop and `chi = 1`
+  (a single disk patch, cleared of the LSCM folds);
 - optional pre-remeshing still yields a valid mesh.
 
 `web/smoke.mjs` continues to check a nonzero quad count through the unchanged
@@ -161,6 +164,12 @@ for large inputs.
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
+- The field-aligned path (`geomlib_quadrangulate_field`) is a single-chart open
+  patch, not a closed atlas: the seam is not stitched and the pairing path
+  remains the default. Its output can contain a few geometrically twisted
+  (bow-tie) cells kept for patch connectivity, so the minimum scaled Jacobian
+  can be 0 even though `geomlib_quadmesh_validate` passes; the seamless solve
+  in `plan.md` Phases 3-5 is what removes them.
 
 ## Field-aligned quadrangulation (experimental)
 
@@ -174,8 +183,9 @@ grid (a quad per covered UV cell, corners lifted to 3D barycentrically).
 Status: end-to-end and produces a valid manifold all-quad mesh (a
 single-chart patch with a boundary, not a closed seamless atlas - the closure
 of that boundary is unsolved, see below), but not yet competitive with the
-triangle-pairing path. Fixture comparison (mean scaled
-Jacobian / mean planarity error / Hausdorff upper):
+triangle-pairing path. The 2026-12-14 baseline below is superseded by the
+2026-12-15 refresh table later in this document. Fixture comparison (mean
+scaled Jacobian / mean planarity error / Hausdorff upper):
 
 | Fixture | Pairing path | Field pipeline |
 |---|---|---|
@@ -195,27 +205,30 @@ Local injectivity pass: after the harmonic interior solve, `fq_untangle`
 moves each interior vertex toward its incident triangles' centroid, shortened
 to the largest step that keeps every incident triangle positively oriented
 (the signed area is linear in the moved vertex, so the limit is exact; the
-boundary is fixed). Each pass can only keep or remove flips. Measured on the
-sphere fixture (default params): UV flips 16/224 -> 0, quads 71 -> 77, mean
-scaled Jacobian 0.543 -> 0.596, mean planarity error 0.00749 -> 0.00647,
-Hausdorff lower bound 0.700 -> 0.327; torus 80 -> 79 quads, mean Jacobian
-0.675 -> 0.670, planarity 0.0247 -> 0.0232, Hausdorff 0.578 -> 0.579.
-A min-angle phase (incenter and circumcentre/longest-edge targets under the
-same fold-free guard) was measured and not kept: it changed the extracted
-metrics by under 2% and left the minimum scaled Jacobian unchanged (0.052).
-After the pass the UV minimum triangle area is 0.042 against a 0.307 mean, so
-the remaining seamless-solve difficulty is not dominated by sliver triangles.
+boundary is fixed). Each pass can only keep or remove flips. The pass is now
+followed by a fold-repair pass and, if folds survive, a minimal blend toward an
+arc-length Tutte map (see the refresh section). Measured on the sphere fixture
+(default params, 2026-12-15): UV flips 12/224 -> 0 after untangling; at 64x32
+the LSCM has 222 folds, untangle leaves 40, fold repair 18, and the Tutte blend
+clears the rest. Sphere-16x8: 70 quads, mean scaled Jacobian 0.625, planarity
+0.00604, Hausdorff 0.456(0.891); torus-16x8: 67 quads, 0.704, 0.01454,
+1.011(1.430). A min-angle phase (incenter and circumcentre/longest-edge targets
+under the same fold-free guard) was measured and not kept: it changed the
+extracted metrics by under 2% and left the minimum scaled Jacobian unchanged
+(0.052 at the time). After the pass the UV minimum triangle area is 0.042
+against a 0.307 mean, so the remaining seamless-solve difficulty is not
+dominated by sliver triangles.
 
 Pieces in place:
 - cut graph, seam-tip unpinching, simple boundary walk;
 - 4-RoSy orientation field with parallel transport;
-- singularity detection from the field holonomy (quarter indices; the sum
-  equals `4*chi` only where the field is smooth enough that the per-edge
-  branch wrapping is unambiguous - it is exact on the torus fixture, while
-  rough fans on the sphere still mis-count) and branch cuts from singular
-  vertices to the seam;
+- exact singularity index (`geomlib_orientation_field_index`, sum = `4*chi`)
+  and branch cuts from those singular vertices to the seam (since 2026-12-15,
+  replacing the raw ring-angle detector);
 - per-triangle rotation combing, Poisson UV solve with an LSCM-derived
-  boundary, grid-density normalization, post-relaxation with the seam locked.
+  boundary, fold repair plus a minimal arc-length Tutte blend (see the refresh
+  section below), grid-density normalization, post-relaxation with the seam
+  locked.
 
 Remaining gap: the UV is still a single continuous function, so the rotational
 part of the field can only be absorbed along seams. A fully seamless
@@ -242,13 +255,16 @@ field is refined on its angle lift: per-edge integer matching, per-vertex real
 index `K_v + H_v` (matching circulation plus `2 * angle_defect / pi`), rounding
 to integers whose sum is exactly `4 * chi`, pairing +/- singularities along
 shortest paths, and a convex least-squares lift `theta_b - theta_a = c_e` with
-the repaired matching (three rounds). On the sphere fixture the index set is
-`8` (4*chi, versus a raw detector sum of -24) with 2-3 singularities left after
-pairing, and the torus is singularity-free. In the pipeline it reduces flips
-from 16 to 10 (same extraction). With the fold-free UV pass the comparison is
-mixed: sphere 82Q, mean Jacobian 0.634 and Hausdorff 0.292 but minimum
-Jacobian 0.000 (one degenerate quad); torus 80Q, 0.652 mean, planarity
-0.01191, Hausdorff 0.977. It is therefore not the default.
+the repaired matching (three rounds). The sphere's index set is `8` (4*chi,
+versus the raw detector's -24) and the torus is singularity-free. With the
+fold-free UV and the exact-index cuts the pipeline comparison is (2026-12-15,
+see the refresh table): sphere-16x8 79Q, 0.049/0.593, chi = 1, one boundary
+loop; sphere-64x32 1414Q, min/mean 0.037/0.742, one boundary loop, chi = 1;
+torus-16x8 91Q, 0.000/0.386, chi = 1; genus-2 2129Q, chi = 1 (one disk patch).
+The MIQ field is still intrinsically rougher than the power iteration (sphere
+64x32 residual energy 102.2 vs 36.5; rough edges 516/11904 vs 160), so it stays
+opt-in. A failed lift solve now keeps the previous valid pass instead of
+invalidating the field.
 
 Seamless retry (2026-12-14, later session): the quadremesh part of the saved
 patch re-applies cleanly to the current tree (only its obsolete cross-field
@@ -277,40 +293,366 @@ Next steps to finish it:
 3. Compare against the triangle-pairing path on the fixtures; keep the better
    one as the default.
 
-## Field benchmark baseline (tools/quad_compare/field_bench)
+## Field benchmark refresh (2026-12-15)
 
-Both paths on the same fixtures, default parameters (min/mean scaled Jacobian,
-mean planarity, Hausdorff lower(upper), boundary edges, non-manifold edges,
-Euler characteristic):
+`tools/quad_compare/field_bench` now prints the pairing path, the field
+pipeline with the default field and with the MIQ field (`FQ_MIQ=1`), the field
+diagnostics (cones, quarter index sum, rough edges above 20 degrees, residual
+energy, cone-cut edges) and the patch topology (boundary loops, closed, Euler).
+Fixtures: welded cube, sphere 16x8/64x32, torus 16x8/64x32, cylinder, a curved
+open disk, a plane and a genus-2 surface (union of two SDF tori, chi = -2).
 
-| Fixture | Path | Quads | Jacobian min/mean | Planarity | Hausdorff | Boundary | Non-manifold | Euler |
-|---|---|---|---|---|---|---|---|---|
-| cube | pair |  | 0.828/0.828 | 0.00000 | 0.000(1.414) |  | 0 |  |
-| cube | field |  | 0.163/0.595 | 0.02703 | 0.509(1.617) |  | 0 |  |
-| sphere-16x8 | pair |  | 0.502/0.659 | 0.00047 | 0.017(0.589) |  | 0 |  |
-| sphere-16x8 | field |  | 0.052/0.594 | 0.00647 | 0.327(1.039) |  | 0 |  |
-| sphere-64x32 | pair | 1920 | 0.183/0.643 | 0.00000 | 0.000(0.140) |  | 0 |  |
-| sphere-64x32 | field | 1292 | 0.000/0.663 | 0.00045 | 0.728(0.784) |  | 0 | 17 |
-| torus-16x8 | pair |  | 0.571/0.703 | 0.00081 | 0.052(0.621) |  | 0 |  |
-| torus-16x8 | field |  | 0.040/0.670 | 0.02320 | 0.579(0.800) |  | 0 |  |
-| torus-64x32 | pair | 2048 | 0.697/0.762 | 0.00000 | 0.001(0.151) |  | 0 |  |
-| torus-64x32 | field |  | 0.008/0.745 | 0.00141 | 0.693(0.783) |  | 0 | 49 |
-| cylinder | pair |  | 0.186/0.298 | 0.00000 | 0.000(1.005) |  | 0 |  |
-| cylinder | field |  | 0.039/0.732 | 0.03758 | 0.465(1.180) |  | 0 |  |
-| plane | pair |  | 0.828/0.828 | 0.00000 | 0.000(0.177) |  | 0 |  |
-| plane | field | failed | | | | | | |
+Geometry, default parameters (scaled Jacobian min/mean, mean planarity,
+Hausdorff lower(upper), irregular vertices, boundary edges, boundary loops,
+non-manifold edges, Euler characteristic):
 
-The baseline table above was recorded before the singularity-index change
-below; it is the reference for later phases.
+| Fixture | Path | Quads (+tri) | Jacobian min/mean | Planarity | Hausdorff | Irr | Bnd | Loops | NM | Chi |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cube | pair | 6 | 0.828/0.828 | 0.00000 | 0.000(1.414) | 8 | 0 | 0 | 0 | 2 |
+| cube | field | 5 | 0.248/0.520 | 0.05296 | 0.987(2.121) | 0 | 10 | 1 | 0 | 1 |
+| sphere-16x8 | pair | 96 (+32) | 0.502/0.659 | 0.00047 | 0.017(0.589) | 2 | 0 | 0 | 0 | 2 |
+| sphere-16x8 | field | 70 | 0.066/0.625 | 0.00604 | 0.456(0.891) | 0 | 78 | 1 | 0 | 0 |
+| sphere-64x32 | pair | 1920 (+128) | 0.183/0.643 | 0.00000 | 0.000(0.140) | 2 | 0 | 0 | 0 | 2 |
+| sphere-64x32 | field | 1401 | 0.000/0.692 | 0.00044 | 1.114(1.201) | 0 | 184 | 1 | 0 | 1 |
+| torus-16x8 | pair | 128 | 0.571/0.703 | 0.00081 | 0.052(0.621) | 0 | 0 | 0 | 0 | 0 |
+| torus-16x8 | field | 67 | 0.045/0.704 | 0.01454 | 1.011(1.430) | 0 | 74 | 2 | 0 | 2 |
+| torus-64x32 | pair | 2048 | 0.697/0.762 | 0.00000 | 0.001(0.151) | 0 | 0 | 0 | 0 | 0 |
+| torus-64x32 | field | 1348 | 0.011/0.756 | 0.00159 | 0.549(0.618) | 0 | 550 | 10 | 0 | -19 |
+| cylinder | pair | 32 (+64) | 0.186/0.298 | 0.00000 | 0.000(1.005) | 2 | 128 | 4 | 0 | 2 |
+| cylinder | field | 16 | 0.039/0.732 | 0.03758 | 0.465(1.180) | 0 | 24 | 1 | 0 | 1 |
+| disk | pair | 80 (+16) | 0.519/0.642 | 0.00000 | 0.001(0.405) | 1 | 16 | 1 | 0 | 1 |
+| disk | field | 64 | 0.113/0.691 | 0.00051 | 0.207(0.573) | 0 | 40 | 1 | 0 | 1 |
+| plane | pair | 64 | 0.828/0.828 | 0.00000 | 0.000(0.177) | 0 | 32 | 1 | 0 | 1 |
+| plane | field | 51 | 0.020/0.659 | 0.00000 | 0.177(0.284) | 0 | 32 | 1 | 0 | 1 |
+| genus-2 | pair | 2368 (+1112) | 0.223/0.770 | 0.00206 | 0.016(0.190) | 981 | 0 | 0 | 0 | -2 |
+| genus-2 | field | 1124 | 0.000/0.710 | 0.00053 | 2.174(2.324) | 0 | 596 | 14 | 0 | -15 |
 
-Branch cuts now use `geomlib_orientation_field_index` (integer matching plus
-transport holonomy, index-consistent rounding) instead of the raw angle-sum
-detector. On the sphere fixture the detected quarter-index sum goes from -24
-(24 vertices, impossible by Poincare-Hopf) to exactly 8 = 4*chi with 33
-vertices, and the field-pipeline extraction changes from 77 quads with
-chi = 2 / min Jacobian 0.052 to 80 quads with chi = -2 / min Jacobian 0.066.
-The correct total exposes how many spurious pairs remain; removing them is
-the cone-placement phase.
+MIQ field rows (`FQ_MIQ=1`, same metrics):
+
+| Fixture | Quads | Jacobian min/mean | Planarity | Hausdorff | Bnd | Loops | Chi |
+|---|---|---|---|---|---|---|---|
+| cube | 5 | 0.442/0.581 | 0.04708 | 0.500(1.715) | 12 | 1 | 1 |
+| sphere-16x8 | 79 | 0.049/0.593 | 0.00925 | 0.197(1.061) | 48 | 1 | 1 |
+| sphere-64x32 | 1414 | 0.037/0.742 | 0.00053 | 0.017(0.316) | 196 | 1 | 1 |
+| torus-16x8 | 91 | 0.000/0.386 | 0.01940 | 0.512(0.915) | 42 | 1 | 1 |
+| torus-64x32 | 1505 | 0.001/0.503 | 0.00207 | 0.172(0.324) | 174 | 1 | 1 |
+| cylinder | 16 | 0.356/0.780 | 0.03684 | 0.465(1.106) | 24 | 1 | 1 |
+| disk | 64 | 0.113/0.691 | 0.00051 | 0.207(0.573) | 40 | 1 | 1 |
+| plane | 51 | 0.020/0.659 | 0.00000 | 0.177(0.284) | 32 | 1 | 1 |
+| genus-2 | 2129 | 0.000/0.510 | 0.00220 | 0.684(0.783) | 222 | 1 | 1 |
+
+Field diagnostics (quarter index sum is `4*chi` by construction; rough edges
+are edges whose transported residual exceeds 20 degrees; energy is the sum of
+squared residuals in radians; cone-cut is the seam-edge count of
+`geomlib_cut_graph_through_cones` on the cone set):
+
+| Fixture | Field | Cones | Index | Rough | Energy | Cone-cut |
+|---|---|---|---|---|---|---|
+| cube | default | 8 | 8 | 16/36 | 3.128 | 7 |
+| cube | MIQ | 8 | 8 | 28/36 | 6.783 | 7 |
+| sphere-16x8 | default | 8 | 8 | 80/672 | 19.631 | 11 |
+| sphere-16x8 | MIQ | 8 | 8 | 236/672 | 49.002 | 11 |
+| sphere-64x32 | default | 8 | 8 | 160/11904 | 36.488 | 39 |
+| sphere-64x32 | MIQ | 8 | 8 | 516/11904 | 102.216 | 39 |
+| torus-16x8 | default | 0 | 0 | 144/768 | 35.343 | 0 |
+| torus-16x8 | MIQ | 0 | 0 | 392/768 | 73.119 | 0 |
+| torus-64x32 | default | 0 | 0 | 320/12288 | 66.132 | 0 |
+| torus-64x32 | MIQ | 0 | 0 | 896/12288 | 176.317 | 0 |
+| cylinder | default | 8 | 8 | 0/384 | 0.000 | 4 |
+| cylinder | MIQ | 8 | 8 | 0/384 | 0.000 | 4 |
+| disk | default | 4 | 4 | 16/528 | 6.190 | 7 |
+| disk | MIQ | 4 | 4 | 120/528 | 21.846 | 7 |
+| plane | default | 4 | 4 | 0/384 | 0.000 | 24 |
+| plane | MIQ | 4 | 4 | 0/384 | 0.000 | 24 |
+| genus-2 | default | 8 | -8 | 376/17544 | 89.392 | 46 |
+| genus-2 | MIQ | 8 | -8 | 1160/17544 | 238.514 | 46 |
+
+### What changed in this refresh
+
+- **Exact singularity index in the pipeline.** `fq_branch_cuts` now calls
+  `geomlib_orientation_field_index` (matches to `4*chi`) instead of the raw
+  ring-angle detector, which sums to -24 on the sphere. `FQ_RAWINDEX` restores
+  the old detector for comparison. Sphere-16x8 default: 74Q / min Jacobian
+  0.052 -> 70Q / 0.066, same chi = 0 patch; sphere-16x8 MIQ: 71Q with 3
+  boundary loops and chi = -2 -> 78Q with one loop and chi = 1.
+- **Fold-free UV guarantee.** After `fq_untangle`, a new fold-repair pass
+  (`fq_repair_flips`) moves one interior corner along the gradient of a flipped
+  triangle's signed area, guarded so no incident triangle flips. On sphere-64x32
+  it takes 40 residual folds to 18 (the LSCM map has 222 before untangling);
+  the remaining folds are cleared by an arc-length Tutte map blended in as
+  little as needed (alpha = 1.0 at 64x32, 0 on 16x8). This is what turns the
+  64x32 output from 6 boundary loops / chi = -8 into one loop / chi = +1.
+- **Extraction robustness.** The big-edge filter is now 5x the target cell
+  (3x dropped mildly stretched cells and punched holes: the plane lost its disk
+  property at 3x). Bow-tie cells are topologically valid, so only *boundary*
+  bow-ties are dropped; an interior one is kept because dropping it punches a
+  hole (measured on sphere-64x32: 11 interior drops take one boundary loop to
+  8). `FQ_DROP_BOWTIE` restores the old filter.
+- **Open meshes.** A mesh that is already a disk (chi = 1 with a boundary) skips
+  the tree-cotree cut graph: its "keep at least one edge" rule opens an interior
+  slit and leaves an annulus (the plane's UV had no boundary loop and produced
+  zero quads). Cone branch cuts are seeded from the input boundary too, so the
+  cut tree attaches to it and cutting keeps a disk.
+- **Solver robustness.** An LSCM failure falls back to the Tutte boundary; an
+  empty reduced system (a cut mesh whose vertices are all boundary, e.g. the
+  cube) no longer fails; a failed MIQ lift keeps the previous (valid) field
+  pass instead of invalidating the whole field.
+- **Cone placement experiments (both kept opt-in, measured negative).**
+  Restricting cones to interior valence 4-6 vertices (`FQ_CONE_INTERIOR`) is
+  neutral on the sphere (the picked cones are already valence 6 with holonomy
+  0.006) and worse on the disk (MIQ energy 21.8 -> 36.6, rough edges 120 ->
+  237). Scoring cones by the rounded index instead of the holonomy
+  (`FQ_CONE_INDEX`) is worse on the sphere (energy 102.2 -> 146.8, rough edges
+  516 -> 754). The MIQ energy gap against the unconstrained field (36.5 on the
+  64x32 sphere) is the hard-cone trade-off, not a placement artifact; closing
+  it needs the trivial-connection / mixed-integer field stage.
+
+- **Cone cut graph wired (P2, 2026-12-15).** For closed genus-0 surfaces
+  (chi == 2, no boundary) the MIQ path (`FQ_MIQ`) uses
+  `geomlib_cut_graph_through_cones` instead of the tree-cotree + branch-cuts
+  path, reducing the seam from 65 to 11 edges on sphere-16x8 (42 -> 11 for the
+  MIQ field) and from 787 to 39 on sphere-64x32. `FQ_CONECUT` forces it for the
+  default field; `FQ_TREECUT` forces the legacy path. The legacy path remains
+  the default for the plain field and for open/genus>0 meshes. Result:
+  sphere-64x32 MIQ 1414Q, 0.037/0.742, one loop, chi = 1 (was 1370Q, two loops,
+  chi = 0); sphere-16x8 MIQ 79Q, 0.049/0.593, chi = 1.
+  `geomlib_orientation_field_seam_jumps` exposes the integer period jump k per
+  seam edge (tested in `test_cross_field`).
+- **Hard-transition MIQ UV (P3, gated).** `FQ_HARD_SEAM` enforces
+  `u(side1) = R^k u(side0) + t` with integer `t` after scale/rotate, via a
+  DSU-substitution constrained solve: seam copies are expressed through reps
+  (`u_copy = R u_rep + T` from integer `t`), back-edge cycle defects are
+  solved jointly for integer `t` (Newton least squares over the defect
+  Jacobian), rotation-holonomy cycles pin their rep, cone reps snap to the
+  integer lattice, and every rep is pinned to the integer lattice (root
+  copies keep their scaled-LSCM values). The Poisson interior solve and the
+  final area rescale are skipped on the gated path so congruence is preserved
+  in the output UVs. Measured (`FQ_CONECUT=1 FQ_HARD_SEAM=1`): sphere-64x32
+  field and MIQ both reach conflicts=0/39, max_residual=0, with flips before
+  the injectivity (untangle) pass of 67/3968 (1.7%) and 59/3968 (1.5%);
+  sphere-16x8 residual 0 (flips 8/224, 15/224). Gated-path quad quality is
+  still below the default (sphere-64x32 Q=514/422, chi=-4/-2, vs default
+  1401/1414Q, chi=1), so the default path is unchanged.
+- **Seam-aware extraction (P5, attempted, blocked).** Two gated variants were
+  implemented and measured on the hard-seam path, then left opt-in
+  (`FQ_SEAM_WELD` / `FQ_SEAM_FOLD`, off by default): (1) canonical corner/cell
+  keys via inverse seam transitions (association by best-triangle side1
+  incidence, then by BFS nearest-segment partition): sphere-64x32 field
+  boundary 200 -> 188 (best-triangle keys, Q=490, chi=-3) or 138 (BFS keys,
+  Q=350, chi=-1, drop(no corners)=130); strip folding plus BFS weld closes
+  the field output (bnd=0, chi=0) but with degenerate quads (jac=0, INVALID);
+  MIQ is unchanged in all variants (bnd=158, chi=-2, zero welds). Grid points
+  on opposite sides of a seam coincide only on the seam line itself, so
+  key welding cannot close the strip boundary ring. The remaining work is
+  true QEx-style grid-edge tracing: trace integer grid edges through cut
+  triangles, continue across seam edges by applying the transition to the
+  traced endpoint, and emit quads as traced edge cycles. A second gated
+  variant (strip triangles generated both raw and folded, BFS-distance weld,
+  duplicate/degenerate quad removal) was also measured: field welds
+  656->592 corners but topology worsens (nm=11, chi=-9, bnd=175) from
+  over-welding collisions near region borders/cones, and MIQ still welds
+  nothing (folded cells coincide with existing disk coverage in the narrow
+  seam corridor). Both variants stay opt-in; the gated extraction behavior
+  is otherwise the P3 baseline. A third variant implements actual QEx-style
+  tracing behind `FQ_QEX`: integer grid edges are traced through cut
+  triangles on the original surface (edge-intersection nodes merged across
+  seams by edge parameter, interior lattice nodes per triangle), faces are
+  walked as half-edge cycles with seam-frame rotation at seam nodes, and
+  quads are emitted from traced cycles with collinear nodes removed.
+  Measured (`FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_QEX=1`): sphere-64x32 field
+  reaches chi=2 (from -4) with bnd=142 (from 200), Q=444; MIQ reaches chi=-1
+  (from -2) with bnd=190 (from 158), Q=558. About 700 (field) / 900 (MIQ)
+  face walks still fail (dead ends / repeats), concentrated in folded UV
+  regions where continuation segments fold back - those need the P4
+  injectivity solve (0 flips) before tracing can close the manifold.
+  `FQ_QEX` stays opt-in; default and gated-baseline outputs are unchanged.
+  Follow-ups to the tracing variant (same gate): face-walk angles moved to a
+  3D rotation system (per-node tangent bases from incident triangle normals),
+  which makes every walk close (dead/repeat = 0; the earlier UV-angle walk
+  failed ~700-900 times in overlap regions); non-quad traced faces are
+  fan-filled from a centroid (even faces directly, odd faces via a longest-
+  edge midpoint), digon faces get midpoint quads with neighbor edge splits,
+  and remaining output boundary loops are fan-filled after cleanup.
+  Measured: sphere-64x32 field bnd=40->36, chi=-11; MIQ bnd=18->6, chi=-2,
+  loops=2. Remaining boundary comes from pruned dangling-segment holes and
+  T-junctions at fan/digon split points (boundary graph not Eulerian), plus
+  ~18-24 flipped triangles still present after reduced-variable flip repair
+  (which itself cut gated flips 67->23 field / 59->18 MIQ in the DSU solve).
+  Further injectivity work on the reduced variables (coordinated pair moves,
+  pocket-cluster simultaneous gradient moves, stochastic escape with
+  incremental flipped list + displacement caps + annealing acceptance, and
+  the SLIM-lite polish gated on 0 flips) reaches field=15 / MIQ=8 flips on
+  sphere-64x32 (sphere-16x8: 1-3). The remaining flips cluster in one folded
+  pocket (tris ~1860-1884, incl. a pinned cone rep) where no single, pair,
+  cluster-gradient, or annealed random move improves incident flip counts;
+  with `FQ_QEX` the output there is field bnd=24/chi=-6, MIQ bnd=6/chi=0.
+  Closed-manifold exit (bnd=0, chi=2, valence 4 except cones) remains unmet.
+  Exit criteria (closed, chi=2, valence 4 except cones) are still unmet;
+  `FQ_QEX` remains opt-in and the default/gated paths are unchanged.
+  Injectivity work on the DSU-reduced variables (same gated solve): single-
+  variable flip repair (gradient + centroid trials, recount acceptance),
+  coordinated pair moves, stochastic escape (incremental flipped list,
+  displacement-capped acceptance, best-state snapshot/restarts), and a
+  SLIM-lite gradient descent that only runs at 0 flips. Measured flips in
+  the gated UV: field 95 -> 11, MIQ 122 -> 12 (sphere-64x32; sphere-16x8
+  reaches 1-3). With `FQ_QEX` on the repaired UV: field bnd=24, MIQ bnd=6.
+  Remaining flips cluster in one folded pocket (tris ~1860-1884) where no
+  single/pair move improves incident flip counts; closing the manifold
+  (bnd=0, chi=2, valence 4 except cones) still requires unfolding that
+  pocket (coordinated cluster moves) plus eliminating fan-center/T-junction
+  irregular vertices. Default path unchanged (1401Q/1414Q, chi=1).
+  Cone reps were then temporarily unpinned during stochastic/pocket/SLIM
+  phases (re-snapped to the lattice afterward) and per-chart pocket-expansion
+  moves were added; measured: sphere-16x8 flips reach 1 (field) / 1 (MIQ),
+  sphere-64x32 stays at 15 (field) / 8 (MIQ) - the pocket tris ~1860-1884
+  (including a cone rep) reject all single, pair, cluster-gradient,
+  expansion, and annealed moves. With `FQ_QEX`: field bnd=24/chi=-6,
+  MIQ bnd=6/chi=0. Exit criteria remain unmet. The stochastic<->t-resolve
+  rounds oscillate (flips 0 -> pin recompute -> 4-6 -> stochastic -> 1)
+  because holonomy rep positions reachable with residual 0 form a discrete
+  lattice (fixed points of cycle transforms as integer t varies): the
+  unfolded continuous rep positions from free stochastic moves are generally
+  not on that lattice, and snapping back re-folds the pocket. A joint
+  (reps,t) search scoring flips + rotation-defect magnitude together, or a
+  lattice search over cycle-edge t deltas nearest the unfolded reps, is the
+  remaining ingredient. Target-guided lattice descent (scored by
+  flips*1000 + holonomy-fixed-point distance to the unfolded rep positions
+  captured after free stochastic) plus the joint search reaches transient
+  flips=0 states on sphere-16x8 (enough for the SLIM polish to run,
+  energy 22242 -> 174), but cone re-snap and later phases reintroduce
+  flips there (final 1 flip, bnd=12), and sphere-64x32 remains at
+  flips ~8-19 round-dependent. Penalized joint stochastic acceptance (score =
+  flips*10 + rotation-defect magnitude, defects maintained incrementally
+  per root) was also tried: it reaches flips=0 on sphere-16x8 field but
+  t-resolve pin recompute (moving holonomy reps by ~0.1-0.5 units to cycle
+  fixed points) re-folds 4-12 near-degenerate pocket triangles, so the
+  rounds oscillate without a joint fixed point (final flips: 16x8 1/1,
+  64x32 field 11-19 round-dependent, MIQ 8; residual 0 at round ends).
+  Ramping the defect weight 1->60 over stochastic iterations does not
+  break the oscillation either (pin snap still re-folds near-degenerate
+  pocket tris). The remaining step is a lattice search over cycle-edge
+  integer t deltas (coordinate descent scored by post-snap flips). That
+  lattice descent (single + pair integer t deltas, defect-preserving by
+  construction, scored by post-snap global flips) was also implemented and
+  reduces flips within rounds (e.g. sphere-16x8 field rounds converge to
+  flips=1-2) but the outer stochastic<->resolve cycle still oscillates
+  (sphere-64x32 stays at flips ~8-19 round-dependent; with `FQ_QEX` MIQ
+  bnd=6/chi=0, field bnd=24/chi=-6). Exit criteria remain unmet. A joint
+  penalized (reps,t) stochastic search (interleaved rep moves and integer
+  t deltas, score = flips*10 + rotation-defect magnitude, best snapshot)
+  reaches joint states with flips=1 and residual 0 on sphere-16x8, but the
+  outer rounds still oscillate (final flips 1/1 on 16x8, 11-19/8 on 64x32).
+  Cone reps snapped inside acceptance evaluations (stochastic/joint/
+  lattice/SLIM) so re-snap is a no-op on the final state: no change in
+  outcome (final flips 16x8 1/1, 64x32 field 11-19/MIQ 8). With lattice
+  passes raised to 12, sphere-16x8 field reaches sustained flips=0 (SLIM
+  polish runs to completion there); its QEx output is bnd=12/chi=-2 from
+  traced-face skips and T-junctions. Sphere-64x32 remains oscillatory
+  (field flips 11-19, MIQ 8; QEx MIQ bnd=6/chi=0). A per-root analytic
+  lattice solve (finite-difference t contributions to holonomy fixed points,
+  coordinate descent placing fixed points at unfolded rep positions) reduces
+  sphere-64x32 field flips across rounds (23 -> 18 -> 9) but does not reach
+  a sustained joint fixed point.
+  Triple-var lattice moves over finite-difference-identified cycle-relevant
+  t variables (all-vars fallback when no holonomy roots exist) were added to
+  the lattice descent: sphere-16x8 field reaches sustained flips=0 with SLIM
+  polish (QEx bnd=6, chi=0); sphere-16x8 MIQ stays at flips=1 (bnd=6, chi=0);
+  sphere-64x32 unchanged (field flips 11-19, MIQ 8; QEx field bnd=30/chi=-9,
+  MIQ bnd=6/chi=0).
+  A flip-aware SLIM continuation (softened symmetric-Dirichlet barrier,
+  lambda annealed 0.02->1, holonomy reps movable, cone reps lattice-projected
+  per iteration) was also tried before t-resolve: it drives flips *up*
+  (2 -> 114, 8 -> 127 per round) as the softened energy's minimizer is a
+  collapsed/tangled harmonic-like state, and is disabled by default
+  (`FQ_SLIMCONT` opt-in). Best sustained states remain: sphere-16x8 field
+  flips=0 with SLIM polish (QEx bnd=6, chi=0), MIQ flips=1 (bnd=6, chi=0);
+  sphere-64x32 field flips 11-19 oscillatory / MIQ 8 (QEx field bnd=30,
+  chi=-9; MIQ bnd=6, chi=0).
+  QEx bad-face handling was then improved (all behind `FQ_QEX`):
+  chord-splitting of merged faces (ncorn>4 faces split by a chord between
+  straight-through boundary nodes into two quads, 4+4 corners), deferred
+  merging of adjacent ncorn=1/3 faces (edge symmetric-difference union cycle,
+  corner recomputation with pair-search seam transport for frame=-1 seam
+  vertices), and splitting of grid-line/coincident-edge segments at
+  edge-crossing nodes. Measured: sphere-16x8 MIQ now closes
+  (bnd=0, loops=0, chi=2, nm=0, Q=342) though with fan-fill irregular
+  vertices (irr=183) and a degenerate quad (jac min 0); sphere-16x8 field
+  improves to irr=13 but remains open (bnd=6, loops=2, chi=-2) - the two
+  remaining loops are the deferred ncorn=1/3 seam-vertex faces, whose union
+  is a digon/triangle in transported UV (cone/seam-vertex sectors) and
+  cannot emit as a conforming quad without neighbour splitting.
+  Disabling the dangling-segment prune (now opt-in `FQ_PRUNE`; it cascaded
+  deletions from segment-gap nodes) improves all fixtures: sphere-16x8 field
+  chi=-2 -> 0, irr=11; sphere-64x32 field bnd=24 -> 18, chi=-4. A generalized
+  recursive chord-split planner (endpoint-vertex splits for ncorn=6/10 faces,
+  with 3D chord-inside guard) was tried and reverted: it reduced fan-center
+  irregulars (MIQ-16 irr 170 -> 120) but broke topology (MIQ-16 chi=3/nm=1
+  unguarded, bnd=12 guarded; MIQ-64 chi=3/nm=6) because chords across
+  non-convex merged faces can lie outside the face, overlapping neighbours.
+  Segment-graph audit (degree histogram, `FQ_DEBUG`) pinpointed the
+  remaining degree-1 traced nodes: enodes on the three unpinch slit orig
+  edges (38,53), (63,64), (64,65) that are cut-boundary edges but not in
+  the cone-cut seams list (11 edges; boundary has 28 edges = 14 orig x 2).
+  Fam crossings on the two slit copies occur at different orig parameters
+  (the slit transition is not rigid-integer in the DSU solution), so no
+  traced segment continues across slits. Three fixes were tried and
+  reverted: (a) appending slit edges to `seams` so DSU enforces rigid
+  transitions there - residual 0/14 and degree-1 count 8->1, but the UV
+  explodes (field-16x8 flips 0->1, area 43->262, Q45->323 irr130);
+  (b) QEx-only pair augmentation with UV-derived k - fam crossings still
+  unmatched by parameter, dead walks 0->73; (c) slit-edge connector
+  segments between consecutive enodes of both copies - degree-1 resolved
+  but slit faces become fan-filled pentagons (field-16x8 bnd 6->12,
+  MIQ-16x8 closed -> bnd=6). Best-known state restored after each.
+  Slit-pair rank aliasing (kept, gated `FQ_QEX`, `FQ_NO_SLIT_ALIAS=1`
+  disables): detected slit pairs (boundary orig pair occurring twice,
+  absent from `pairsq`; detector finds exactly 3 on both sphere fixtures)
+  have their fam crossings aliased by rank in the QEx node merge, nearest-t
+  greedy with |dt| <= 0.15 in orig parameter (0.35 distorted field-16x8
+  slit-adjacent quads, irr 10->20; 0.15 gives irr=13). Measured: MIQ rows
+  deg1 -> 0 and dead walks -> 0 on 16x8 and 64x32 (irr 170->167,
+  1522->1518, topology unchanged, MIQ-16 still closed chi=2); field rows
+  deg1 8->4 (16x8) with bnd/chi unchanged. Remaining P5 blockers are the
+  64x32 pocket flips and fan-fill irregulars, not the slits.
+  Deferred merged faces whose boundary contains exactly four lattice
+  nodes (integer stored UV) emit those as quad corners (cell corners are
+  lattice points even when transported-UV corner detection misses
+  seam-vertex turns): field-16x8 irr=11 -> 10, chi=0, no topology change
+  anywhere. A lattice-endpoint recursive chord planner for ncorn>4 faces
+  (chords only between lattice points, midpoint-to-boundary guard,
+  walk-simplicity check) was tried and reverted on the same evidence:
+  MIQ-16x8 chi=3/nm=1, field-64x32 nm=10/chi=6 - chords inside the face
+  in the midpoint sense still overlap neighbours on folded walks.
+  sphere-64x32: field flips=8, bnd=18, chi=-4; MIQ flips=12 (bnd=0,
+  loops=0 but chi=0 with one non-manifold edge - fan fills create a spurious
+  handle identification; irr>1000 from fan fills both).
+  Position-based traced-node merging (3D coincidence at tol=2e-6, plus
+  vnode prefill from existing nodes at original vertices, nalias compression)
+  was added behind `FQ_QEX`: it merges seam-paired enodes whose parameter
+  match failed (|dt|>1e-6) and enodes coinciding with original vertices.
+  At tol=1e-4 it regresses MIQ-64x32 (bnd 6->12, merging distinct traced
+  nodes in folded regions); at tol=2e-6 it improves 64x32 topology as above
+  and leaves 16x8 unchanged (field bnd=6, MIQ closed chi=2).
+  Pocket re-seeding (collapse
+  the flipped component's interior variables to per-chart centroids and
+  Tutte-relax with boundary fixed) was also tried: rejected on all fixtures
+  (flips increase, e.g. 15 -> 20 on sphere-64x32 field) because the pocket
+  boundary polygon itself is tangled in UV, so the harmonic re-seed stays
+  folded. A two-ring variant (boundary fixed two layers out, holonomy reps
+  movable inside, centroid collapse + Tutte) is rejected likewise
+  (flips increase on every fixture, e.g. 2 -> 20): the tangled region
+  extends past the second ring, so no fixed-boundary harmonic re-seed from
+  the current DSU basin unfolds it. Remaining flips: sphere-16x8 1/1
+  (field reaches sustained flips=0 via lattice descent + SLIM, QEx bnd=6),
+  sphere-64x32 field 11-19 oscillatory / MIQ 8 (QEx MIQ bnd=6, chi=0). Remaining flips: sphere-16x8 1/1, sphere-64x32 15/8, clustered in
+  tris ~1860-1884 including holonomy-pinned reps whose motion would break
+  seam residual. Unfolding that pocket (topological moves that temporarily
+  relax holonomy pins with cycle re-solve afterward, or barrier-crossing
+  cluster moves) is the remaining blocker for bnd=0/chi=2.
+
+The `pair` path remains the default and the closed, chi-correct reference on
+every fixture. The field path is a single-chart open patch; the seamless
+closure is still unsolved (see below).
 
 Extraction closure (investigated, not solved). The sphere field output is one
 70-quad annulus (chi = 0) plus eight 1-2 quad fragment disks, with 60 of 103
@@ -332,22 +674,22 @@ their corners with the best rotation, drop the duplicate) was also measured:
 at 0.3 quad tolerance the sphere reaches chi = 2 but still has 100 boundary
 edges; at 0.5-1.0 chi is 6-8 and at 1.5 the mesh is invalid. It was reverted.
 
-Kept instead: a validity cleanup of the extraction (drop 1-2 quad fragment
-components and bow-tie/degenerate quads, remove unreferenced vertices). The
-field output is now a valid manifold quad patch on every fixture: sphere-16x8
-74Q bnd=78 chi=0, sphere-64x32 1158Q bnd=522 chi=-15 (previously invalid),
-torus-16x8 75Q bnd=74 chi=1, torus-64x32 603Q bnd=300 chi=-2, cylinder 17Q
-chi=1, cube 5Q chi=1, and the open plane 23Q chi=1 (a disk, the correct Euler
-characteristic) via a Tutte fallback: when the LSCM UV collapses (a flat disk
-is a degenerate conformal problem) the boundary loop is mapped to a circle and
-the interior relaxed to its neighbours' average, which is injective for a
-disk. The
-boundary is expected for a single-chart atlas; the seamless closure of that
-boundary remains unproven. All were
-reverted. Stitching or rekeying
-grid points that are offset by a fraction of a cell necessarily degenerates
-quads; the integer grid has to be consistent across the seam by construction,
-i.e. this remains blocked on a seamless UV.
+Earlier measured negatives (2026-12-14, kept for reference). Extraction closure:
+a validity cleanup of the extraction (drop 1-2 quad fragment components and
+bow-tie/degenerate quads, remove unreferenced vertices). Tried and measured:
+a wider global 3D weld (boundary 114 -> 46 at 0.5 tolerance but chi 8-16 instead
+of 2); a targeted closure pass (torus chi 4 -> 0 but sphere chi -2 -> -6, cube
+fails, quads halved); canonical cell/corner keys derived from the aligned seam
+transitions (boundary 114 -> 34 on the sphere but mean Jacobian 0.593 -> 0.169
+and chi = 3, because the seam constraints are inconsistent: 28 conflicts); a
+better MIQ field only moves 55 pairs / 26 conflicts to 39 pairs / 22 conflicts;
+taking `k` from the field representatives changes the distribution but leaves
+the conflict count at 26 (the conflicts are translation-driven); cell-level
+seam pairing reaches chi = 2 at 0.3 tolerance but still has 100 boundary edges,
+chi 6-8 at 0.5-1.0 and is invalid at 1.5. Stitching or rekeying grid points
+offset by a fraction of a cell necessarily degenerates quads; the integer grid
+has to be consistent across the seam by construction, i.e. this remains blocked
+on a seamless UV (Phases 3-5 in `plan.md`).
 
 ## Baseline Comparisons
 

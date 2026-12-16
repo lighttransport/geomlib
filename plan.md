@@ -1,27 +1,129 @@
 # Plan: seamless parameterization research (Track B)
 
 Status: in progress.
-- Phase 0: done. `tools/quad_compare/src/field_bench.cpp` + baseline table in
+- Phase 0: done, refreshed 2026-12-15. `tools/quad_compare/src/field_bench.cpp`
+  now prints pair / field-default / field-MIQ rows with cones, index sum, rough
+  edges, residual energy, cone-cut edges, boundary loops and closedness, on
+  cube/spheres/tori/cylinder/disk/plane/genus-2. Baseline table in
   `docs/contracts/quadremesh.md`.
 - Phase 1, step 1: done. `geomlib_orientation_field_index` (exact quarter
   index, sums to 4*chi; tested on sphere/torus/cylinder) is the single source
-  of truth for singularities.
+  of truth for singularities, and `fq_branch_cuts` now uses it in the pipeline.
 - Phase 1, step 2: done in the MIQ stage (`geomlib_compute_orientation_field_miq`):
   cones at the largest-holonomy vertices, integer-flow repair, exact
   cycle-canceling integer solve (min-cost-flow certificate), convex lift.
   Sphere 73 -> 8 singular vertices (the minimum), torus 104 -> 0. Opt-in:
   intrinsic roughness is still higher than the power iteration.
+- Phase 1, step 4 (cones): the valence/index-scored placement alternatives were
+  measured and are opt-in negatives; see P1 below. The remaining min-Jacobian 0
+  is an extraction artifact (kept interior bow-tie cells), not cone placement.
 - Exact seam-variable elimination: implemented and measured (condensed
   `S^T L S y = S^T (b - L T)` with chain resolution). The constrained optimum
   is folded: 75/224 flips on the sphere with a ~20-cell per-pair residual
   (chains compose the constraints, so individual pairs do not hold). Reverted.
 - Closure (the extraction): not achieved. The field output is a valid manifold
-  quad patch on all fixtures (plane included, via a Tutte fallback), but the
-  seam is not closed and chi of the patch is not yet consistent. Every welding,
-  rekeying and optimization variant was measured; the seam translations are
-  the inconsistent part.
+  quad patch on every fixture and is one disk patch on sphere-64x32 (1401Q, one
+  boundary loop, chi=1) and on sphere-16x8 (70Q, one loop), but the seam is not
+  closed and higher-genus/higher-resolution patches are still fragmented
+  (torus-64x32 10 boundary loops, genus-2 14). Every welding, rekeying and
+  optimization variant was measured; the seam translations are the
+  inconsistent part.
 - Phases 2-6 (seamless atlas): not achieved. The seamless UV solve folds
-  whenever the transitions are enforced.
+  whenever the transitions are enforced. Additional measured negatives:
+  SLAM/SLIM local-global (87-104 flips, oversized UV); trivial connection on
+  the MIQ cone set (MIQ singular 8 -> 113 on the sphere, 0 -> 153 on the torus,
+  though some extraction metrics improved); canonicalisation on the 11-edge
+  cone cut (14 transition groups, 44 corner merges, bnd 54 -> 30 with chi = 1
+  but quads 78 -> 35); the 0.449-cell seam offset is the fractional part of the
+  UV mismatch and is irreducible by integer rounding.
+- Cone set and cone cut graph APIs are done (`geomlib_orientation_field_cones`,
+  `geomlib_cut_graph_through_cones`; the sphere cut is a disk).
+
+## Next items, ordered (recorded 2026-12-15)
+
+Evidence says the critical path is the field and the extraction, not more UV
+tuning: 26 seam conflicts survive switching `k` from face angles to field
+values, the MIQ field only moves seam pairs 55 -> 39 with 22 conflicts, and the
+64x32 field output was not one patch before this pass (331 boundary edges, chi
+= -17). The harness therefore comes first, then the extraction, then the field,
+then the seamless variables.
+
+| # | Item | Work | Exit | Status |
+|---|---|---|---|---|
+| P0 | Measurement truth | Rebuild `field_bench` against the tree; add genus-2 and open-disk fixtures; print pair / field-default / field-MIQ rows; add cones, index sum, rough edges (>20 deg), cone-cut pairs, boundary loops and closed columns | One command reproduces the contract table; stale rows replaced | done |
+| P1b | 64x32 extraction robustness | Diagnose the folds / dropped cells; make the higher-resolution output one disk patch | sphere-64x32: one boundary loop, `chi = 1`, valid, no non-manifold edges; 16x8 unchanged | done (1401Q, one loop, chi=1) |
+| P1 | Field cones and smoothness | Exact-index branch cuts; fold-repair + minimal Tutte blend; cone-candidate restriction and index-scored placement measured | sphere-64x32: 8 cones, sum 8; roughness/energy measured; degenerate quad traced to extraction, not placement | done (placement negatives; min Jacobian 0 deferred to P4) |
+| P2 | Seam data from the field | Wire `geomlib_cut_graph_through_cones` (plus homology generators for genus > 0) and derive `k` per seam pair from the field matching; holonomy test around cones and handles | sphere-16x8 pairs 55 -> ~22; holonomy passes on sphere/torus/cube | done (genus-0 closed MIQ path; genus>0/open fallback) |
+| P3 | Hard-transition MIQ UV | `u(side1) = R^k u(side0) + t` with integer `t` per cut arc; alignment + scale energy; Bommes greedy rounding; snap cones to the lattice | residual 0 by construction; sphere-64x32 flips < 2% before injectivity | **met (gated)** behind `FQ_HARD_SEAM`: DSU-substitution constrained solve (integer t via Newton cycle-defect solve, reps pinned to integer lattice incl. cones, root-original assignment): sphere-64x32 field+MIQ conflicts=0/39 max_residual=0, flips before untangle 67/3968 (1.7%) / 59/3968 (1.5%). Gated-path quad quality still below default (Q=514/422 vs 1401/1414); default unchanged. |
+| P4 | Injectivity with hard transitions | Extend `fq_untangle` to seam equivalence classes, then SLIM on the reduced SPD variables with a fold-free line search; the kept bow-tie cells and min-Jacobian 0 are resolved here | 0 flips + residual 0 on sphere/torus/cube at both resolutions | pending |
+| P5 | Seam-aware extraction | QEx-style tracing / canonical seam cell keys so a quad straddling a seam is emitted once | closed manifold; `chi = 2/0/-2`; interior valence 4 except cones | **blocked (gated QEx tracing implemented, exit unmet)**: behind `FQ_QEX` (with `FQ_CONECUT=1 FQ_HARD_SEAM=1`): sphere-16x8 MIQ closed manifold (bnd=0, chi=2, irr=170 fan centers, jac min 0); sphere-16x8 field flips=0 (bnd=6, chi=0, irr=10); sphere-64x32 field flips=8 (bnd=18, chi=-4, irr=1005), MIQ flips=12 (bnd=0, chi=0, nm=1, irr=1522). Root cause of remaining bad faces: unpinch slit edges (3 orig edges absent from seams list) have non-rigid UV transitions, so fam lines cannot continue across them (degree-1 traced nodes); DSU enforcement on slits explodes UV, connectors/chord-splits regress topology (all measured, see docs/contracts/quadremesh.md). Slit rank-aliasing in the QEx node merge (gated `FQ_QEX`, |dt|<=0.15) eliminates slit degree-1/dead walks on MIQ rows (deg1->0 both resolutions, topology unchanged); field-16 irr 10->13. Remaining: 64x32 pocket flips + fan-fill irregulars. Default unchanged; suite green. |
+| P6 | Decision | Full-table comparison against the pairing path | default only if every criterion holds, else flag + documented gap | pending |
+
+### Results (2026-12-15)
+
+- P0: field_bench prints the pair, default-field and MIQ-field rows with the
+  field diagnostics and patch topology; genus-2 is a chi = -2 SDF fixture and
+  the open disk is a curved polar grid.
+- P1b: the 64x32 LSCM map folds (222 triangles), untangle leaves 40, the new
+  fold-repair pass leaves 18, and an arc-length Tutte blend clears the rest.
+  The output is 1401 quads, one boundary loop, chi = 1, valid, no non-manifold
+  edges. The extraction now keeps interior bow-tie cells (dropping 11 of them
+  took the patch from 1 to 8 boundary loops) and drops only boundary ones.
+- P1: cone placement is not the lever. The picked cones are already interior
+  valence-6 vertices with holonomy 0.006; the interior-restriction and
+  index-scoring alternatives are neutral/worse (disk energy 21.8 -> 36.6;
+  sphere energy 102.2 -> 146.8) and stay opt-in. The 8-cone field's residual
+  energy is 102.2 on sphere-64x32 versus 36.5 for the unconstrained field: the
+  hard-cone trade-off belongs to the trivial-connection/MIP stage (P2/P3).
+  The min-Jacobian 0 cells are kept bow-ties/slivers in the extraction and
+  persist with all bow-ties dropped; they are a P4 problem.
+
+- P2: `geomlib_cut_graph_through_cones` is wired into the pipeline for closed
+  genus-0 surfaces (chi==2, no boundary) when MIQ or `FQ_CONECUT` is active;
+  the legacy tree-cotree + branch-cuts path remains the default for the plain
+  field and for genus>0/open meshes (P2b). `geomlib_orientation_field_seam_jumps`
+  returns the integer period jump k per seam edge. Measured (sphere-16x8, MIQ):
+  seam edges 42 -> 11 (22 boundary half-edges) and the output improves to 79Q,
+  0.049/0.593, one loop, chi=1 (was 78Q). sphere-64x32 MIQ improves to 1414Q,
+  0.037/0.742, one loop, chi=1 (was 1370Q, two loops, chi=0). Holonomy/index
+  tests pass for sphere/torus/cube (`test_cross_field` P2 block).
+
+- P3 (gated, exit criteria met on sphere-64x32): hard-seam enforcement behind
+  `FQ_HARD_SEAM` now runs after scale/rotate (integer t in quad units) as a
+  DSU-substitution constrained solve: seam copies are expressed through reps
+  (`u_copy = R*u_rep + T`, T from integer t), cycle defects are solved jointly
+  for integer t by a Newton least-squares iteration over back-edge defects
+  (converges in 1 iteration on sphere-64x32), rotation-holonomy cycles pin
+  their rep, cone reps snap to the integer lattice, root copies keep their
+  scaled-LSCM values, and interior UVs are taken from the scaled LSCM (Poisson
+  interior solve and final rescale are skipped on the gated path so congruence
+  is preserved). Measured (`FQ_CONECUT=1 FQ_HARD_SEAM=1`): sphere-64x32
+  field+MIQ conflicts=0/39, max_residual=0, flips before the injectivity
+  (untangle) pass 67/3968 (1.7%) / 59/3968 (1.5%); sphere-16x8 residual 0
+  (flips 8/224, 15/224). Gated-path output quality is still below the default
+  (sphere-64x32 Q=514/422, chi=-4/-2 vs default 1401/1414Q, chi=1), so the
+  pairing/default path remains the default. Default path unchanged.
+- Regressions found and fixed on the way: the disk path opened a slit and lost
+  its boundary (skip the interior cut graph on a disk, seed cone cuts from the
+  input boundary); the plane lost its disk topology at a 3x big-edge filter
+  (5x now); the cube MIQ failed on an empty reduced system; the disk MIQ failed
+  in the lift solve (keep the previous pass).
+
+Stop rules:
+
+- P1: if roughness does not approach the power-iteration field within 2
+  sessions, switch to manual curvature-based cone prescription and continue.
+  (Triggered: placement alternatives are measured negatives; continue with the
+  MIQ cone set.)
+- P3: if flips exceed 10% at 64x32, return to P1.
+- P4: if no feasible start after 2 sessions, budget the Campen et al. (2019)
+  construction.
+
+Parallel lower-risk track (not on the critical path): exact blossom matching
+for the pairing path, atlas packing/padding, field-guided pre-remeshing then
+pairing. The pairing path is already closed and chi-correct, so it is the safe
+way to improve the default while the seamless work continues. The 3D
+mixed-boundary BVC variance item stays deferred.
 
 ## Phase 1 theory note (why cone prescription needs the MIP, not a matching)
 
@@ -90,6 +192,20 @@ criterion and a stop rule.
   `getenv` switches or in `/tmp/opencode` until they win.
 - At most 8 threads; bench and temp files go to `/mnt/nvme02/tmp/opencode`.
 - No push without explicit approval; all four builds green before any commit.
+
+## Current fast facts (2026-12-15)
+
+- MIQ field: sphere 73 -> 8 singular vertices (sum 8 = 4*chi, the minimum),
+  torus 104 -> 0. Opt-in (`FQ_MIQ=1`); residual energy sphere-64x32 102.2 vs
+  36.5 for the power iteration (rough edges 516/11904 vs 160/11904).
+- Field pipeline output (default): sphere-16x8 70Q jac 0.066/0.625 bnd=78
+  chi=0; sphere-64x32 1401Q jac 0.000/0.692 bnd=184, one boundary loop,
+  chi=1 (a disk); torus-16x8 67Q 0.045/0.704 chi=2 (2 loops); cylinder 16Q
+  chi=1; disk 64Q chi=1; plane 51Q chi=1; genus-2 1124Q chi=-15 (14 loops).
+  All are valid manifold patches; none is closed.
+- Pairing path: closed and chi-correct on every fixture (the reference).
+- `tools/quad_compare/field_bench` is the quality table (full run ~45 s) and
+  its output is recorded in `docs/contracts/quadremesh.md`.
 
 ## Sources (papers)
 

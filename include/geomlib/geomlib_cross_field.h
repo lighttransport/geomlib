@@ -77,6 +77,16 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
                                     const geomlib_orientation_field *field,
                                     int32_t **cones_out, size_t *ncones_out);
 
+/* Integer period jump (matching) per seam edge. For each undirected seam edge
+ * (a,b) returns k in Z with theta_b + T_ab - theta_a ~= (pi/2)*k, i.e. the
+ * 90-degree period jump across that seam. jumps_out has seam_count entries,
+ * one per seam edge, owned by the caller. */
+int geomlib_orientation_field_seam_jumps(const geomlib_trimesh *mesh,
+                                         const geomlib_orientation_field *field,
+                                         const uint32_t *seam_edges,
+                                         size_t seam_count,
+                                         int32_t **jumps_out);
+
 /* Parallel-transport angle from the frame of vertex b into the frame of
  * vertex a along edge (a, b), for the per-vertex frames built from the mesh
  * normals. Exposed for testing the transport (holonomy checks). */

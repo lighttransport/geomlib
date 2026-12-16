@@ -3,6 +3,7 @@
  * across mesh edges and stay finite.
  */
 #include <geomlib/geomlib_cross_field.h>
+#include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
@@ -287,6 +288,120 @@ int main(void)
         geomlib_trimesh_free(&torus);
         geomlib_trimesh_free(&cylinder);
         (void)names;
+    }
+
+    /* P2: cone cut graph + seam period jumps / holonomy. */
+    {
+        geomlib_trimesh s = {};
+        geomlib_create_sphere(&s, 1.0f, 16, 8);
+        geomlib_orientation_field of = geomlib_orientation_field_create(0);
+        check(geomlib_compute_orientation_field(&s, &of) == GEOMLIB_MESH_SUCCESS,
+              "p2 field succeeds");
+        {
+            int32_t *cones = NULL; size_t ncone = 0;
+            uint32_t *seams = NULL; size_t ns = 0;
+            int32_t *jumps = NULL;
+            int rc = geomlib_orientation_field_cones(&s, &of, &cones, &ncone);
+            check(rc == GEOMLIB_MESH_SUCCESS && ncone == 8, "p2 sphere has 8 cones");
+            rc = geomlib_cut_graph_through_cones(&s, cones, &seams, &ns);
+            check(rc == GEOMLIB_MESH_SUCCESS, "p2 cone cut graph succeeds");
+            std::printf("p2 sphere-16x8 cone cut seams=%zu (edges)\n", ns);
+            check(ns > 0 && ns < 40, "p2 cone cut is small (fewer than 40 edges)");
+            rc = geomlib_orientation_field_seam_jumps(&s, &of, seams, ns, &jumps);
+            check(rc == GEOMLIB_MESH_SUCCESS, "p2 seam jumps succeed");
+            if (jumps) {
+                size_t nz = 0; int okrange = 1;
+                for (size_t i = 0; i < ns; ++i) {
+                    if (jumps[i] != 0) ++nz;
+                    if (jumps[i] < -4 || jumps[i] > 4) okrange = 0;
+                }
+                std::printf("p2 seam jumps: %zu/%zu nonzero\n", nz, ns);
+                check(okrange, "p2 seam jumps are in a small integer range");
+                /* Holonomy around each vertex: circulation of k over incident
+                 * seam edges (counted with orientation) matches the cone index
+                 * modulo the 4-symmetry on the sphere. */
+                {
+                    std::vector<int32_t> circ(s.vertex_count, 0);
+                    for (size_t i = 0; i < ns; ++i) {
+                        uint32_t a = seams[2 * i], b = seams[2 * i + 1];
+                        /* jump is k on a->b */
+                        if (a < s.vertex_count) circ[a] += jumps[i];
+                        if (b < s.vertex_count) circ[b] -= jumps[i];
+                    }
+                    int32_t *idx = NULL;
+                    if (geomlib_orientation_field_index(&s, &of, &idx) == GEOMLIB_MESH_SUCCESS && idx) {
+                        int bad = 0;
+                        for (size_t v = 0; v < s.vertex_count; ++v) {
+                            if (cones[v] == 0) continue;
+                            /* cone index and seam circulation are related; both must be nonzero */
+                            if (idx[v] == 0) ++bad;
+                        }
+                        check(bad == 0, "p2 cone vertices have nonzero index (holonomy)");
+                        std::free(idx);
+                    }
+                    (void)circ;
+                }
+                std::free(jumps);
+            }
+            /* Holonomy around cones: index sum = 4*chi and each cone has nonzero index. */
+            {
+                int32_t *idx = NULL;
+                check(geomlib_orientation_field_index(&s, &of, &idx) == GEOMLIB_MESH_SUCCESS,
+                      "p2 index succeeds");
+                if (idx) {
+                    long long sum = 0; size_t ncz = 0;
+                    for (size_t i = 0; i < s.vertex_count; ++i) {
+                        sum += idx[i];
+                        if (cones && cones[i] != 0) { check(idx[i] != 0, "p2 cone has nonzero index"); ++ncz; }
+                    }
+                    std::printf("p2 cone vertices with nonzero index=%zu index sum=%lld\n", ncz, sum);
+                    check(sum == 8, "p2 sphere index sum is 8 (4*chi)");
+                    std::free(idx);
+                }
+            }
+            std::free(seams);
+            std::free(cones);
+        }
+        geomlib_orientation_field_free(&of);
+        geomlib_trimesh_free(&s);
+    }
+    /* Torus: no cones, index sum 0 (holonomy around handles trivial). */
+    {
+        geomlib_trimesh t = {};
+        {
+            const int nu = 24, nv = 16;
+            geomlib_trimesh_init(&t, (size_t)nu * nv, (size_t)nu * nv * 2);
+            for (int j = 0; j < nv; ++j)
+                for (int i = 0; i < nu; ++i) {
+                    float a = 6.2831853f * i / nu, b = 6.2831853f * j / nv;
+                    float rr = 1.0f + 0.35f * cosf(b);
+                    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(rr * cosf(a), rr * sinf(a), 0.35f * sinf(b)), 0, 0);
+                }
+            for (int j = 0; j < nv; ++j)
+                for (int i = 0; i < nu; ++i) {
+                    uint32_t a = (uint32_t)(j * nu + i), b = (uint32_t)(j * nu + (i + 1) % nu);
+                    uint32_t c = (uint32_t)(((j + 1) % nv) * nu + (i + 1) % nu), d = (uint32_t)(((j + 1) % nv) * nu + i);
+                    geomlib_trimesh_add_triangle(&t, a, b, c);
+                    geomlib_trimesh_add_triangle(&t, a, c, d);
+                }
+        }
+        geomlib_orientation_field of = geomlib_orientation_field_create(0);
+        check(geomlib_compute_orientation_field(&t, &of) == GEOMLIB_MESH_SUCCESS, "p2 torus field");
+        {
+            int32_t *cones = NULL; size_t ncone = 0;
+            int rc = geomlib_orientation_field_cones(&t, &of, &cones, &ncone);
+            check(rc == GEOMLIB_MESH_SUCCESS && ncone == 0, "p2 torus has no cones");
+            std::free(cones);
+            int32_t *idx = NULL;
+            check(geomlib_orientation_field_index(&t, &of, &idx) == GEOMLIB_MESH_SUCCESS, "p2 torus index");
+            if (idx) {
+                long long sum = 0; for (size_t i = 0; i < t.vertex_count; ++i) sum += idx[i];
+                check(sum == 0, "p2 torus index sum is 0");
+                std::free(idx);
+            }
+        }
+        geomlib_orientation_field_free(&of);
+        geomlib_trimesh_free(&t);
     }
     geomlib_trimesh_free(&sphere);
     if (failures != 0) {

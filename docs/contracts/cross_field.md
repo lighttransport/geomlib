@@ -71,12 +71,30 @@ torus 104 -> 0. In the quad pipeline the quality is mixed: sphere min/mean
 Jacobian 0.019/0.651 vs 0.066/0.593 default, torus 0.074/0.735 vs 0.051/0.724,
 but worse planarity and Hausdorff (sphere 0.771 vs 0.257 lower bound).
 
+Cone placement (2026-12-15). Cones are picked at the vertices with the largest
+|holonomy|, optionally restricted to interior valence 4-6 vertices
+(`FQ_CONE_INTERIOR`) or scored by the rounded index instead of the holonomy
+(`FQ_CONE_INDEX`). Both alternatives were measured and are opt-in:
+- the sphere already picks interior valence-6 vertices (holonomy 0.006), so the
+  restriction is neutral there (identical residual energy); on the open disk it
+  is worse (MIQ energy 21.8 -> 36.6, rough edges 120/528 -> 237/528);
+- scoring by the rounded index is worse on the sphere (energy 102.2 -> 146.8,
+  rough edges 516/11904 -> 754/11904).
+The residual energy of the 8-cone field is higher than the unconstrained power
+iteration (sphere-64x32 102.2 vs 36.5, torus-16x8 73.1 vs 35.3). That gap is the
+hard-cone trade-off, not a placement artifact; closing it needs the
+trivial-connection / mixed-integer field stage in `plan.md` Phase 1.3.
+
+A failed convex lift keeps the previous valid pass instead of invalidating the
+field (the disk fixture's lift solve does not converge).
+
 Intrinsic smoothness (edges whose transported field residual exceeds 20
-degrees): sphere 392/2880 (power iteration: 144), torus 540/2304 (160),
-cylinder 0/384 (0). Cone placement matters: farthest-point spreading was
-rougher (sphere 614, cylinder 84), so cones sit at the largest-holonomy
-vertices. The cone-targeted lift still trades singularity count for
-smoothness, which is the root cause of the mixed extraction quality, not the
+degrees; measured 2026-12-15 by `field_bench`): sphere-16x8 MIQ 236/672
+(power iteration: 80), sphere-64x32 MIQ 516/11904 (160), torus-16x8 MIQ
+392/768 (144), cylinder 0/384 (0). Cone placement matters: farthest-point
+spreading was rougher (sphere 614, cylinder 84), so cones sit at the
+largest-holonomy vertices. The cone-targeted lift still trades singularity count
+for smoothness, which is the root cause of the mixed extraction quality, not the
 integer solve.
 
 Decision: the MIQ field stays opt-in (`FQ_MIQ=1`). Making it the default

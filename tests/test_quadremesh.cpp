@@ -17,6 +17,7 @@
 #include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
+#include <numeric>
 #include <vector>
 
 #include <cmath>
@@ -437,6 +438,77 @@ static void test_cone_cut_graph(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* Boundary loops of a quad/triangle mesh (union-find over boundary edges). */
+static size_t quad_boundary_loops(const geomlib_quadmesh &q)
+{
+    std::vector<uint64_t> edges;
+    auto add = [&](const uint32_t *f, int n) {
+        for (int i = 0; i < n; ++i) {
+            uint32_t a = f[i], b = f[(i + 1) % n];
+            if (a > b) std::swap(a, b);
+            edges.push_back(((uint64_t)a << 32) | b);
+        }
+    };
+    for (size_t i = 0; i < q.quad_count; ++i) add(&q.quads[4 * i], 4);
+    for (size_t i = 0; i < q.triangle_count; ++i) add(&q.triangles[3 * i], 3);
+    std::sort(edges.begin(), edges.end());
+    std::vector<uint64_t> bedges;
+    for (size_t i = 0; i < edges.size();) {
+        size_t j = i + 1;
+        while (j < edges.size() && edges[j] == edges[i]) ++j;
+        if (j - i == 1) bedges.push_back(edges[i]);
+        i = j;
+    }
+    if (bedges.empty()) return 0;
+    std::vector<uint32_t> parent(q.vertex_count);
+    std::iota(parent.begin(), parent.end(), 0u);
+    std::vector<uint8_t> isb(q.vertex_count, 0);
+    auto find = [&](uint32_t x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    for (uint64_t key : bedges) {
+        uint32_t a = (uint32_t)(key >> 32), b = (uint32_t)key;
+        uint32_t ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+        isb[a] = isb[b] = 1;
+    }
+    std::vector<uint8_t> seen(q.vertex_count, 0);
+    size_t loops = 0;
+    for (uint32_t v = 0; v < q.vertex_count; ++v)
+        if (isb[v]) {
+            uint32_t r = find(v);
+            if (!seen[r]) { seen[r] = 1; ++loops; }
+        }
+    return loops;
+}
+
+static void test_field_highres_patch(void)
+{
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 64, 32);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    int rc = geomlib_quadrangulate_field(&sphere, &p, &out);
+    std::printf("field pipeline 64x32: rc=%d quads=%zu\n", rc, out.quad_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "64x32 field pipeline succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        size_t loops = quad_boundary_loops(out);
+        std::printf("field pipeline 64x32: validate=%d chi=%d boundary=%zu loops=%zu\n", vr,
+                    st.euler_characteristic, st.boundary_edges, loops);
+        /* The folds of the field-aligned solve are cleared by the fold-free
+         * fallback, so the extracted patch is one disk (not a set of holes). */
+        check(vr == GEOMLIB_MESH_SUCCESS, "64x32 field output is valid");
+        check(loops == 1, "64x32 field output has one boundary loop");
+        check(st.euler_characteristic == 1, "64x32 field output is a disk");
+        check(st.nonmanifold_edges == 0, "64x32 field output is manifold");
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&sphere);
+}
+
 static void test_field_quadrangulation(void)
 {
     geomlib_trimesh sphere;
@@ -500,6 +572,7 @@ int main(void)
     test_odd_fan();
     test_cylinder_and_premesh();
     test_field_quadrangulation();
+    test_field_highres_patch();
     test_cone_cut_graph();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap

@@ -957,6 +957,55 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
     free(k0);
 }
 
+/* Pick |4 chi| unit cones (sign from chi) at the vertices with the largest
+ * holonomy. FQ_CONE_INTERIOR restricts candidates to interior valence 4-6
+ * vertices (plan Phase 1 step 4). Measured negative: the sphere's chosen cones
+ * were already interior valence 4-6 (identical field energy), while the disk
+ * got worse (MIQ energy 21.8 -> 36.6, rough edges 120 -> 237), so the
+ * restriction stays opt-in. */
+static void orient_pick_cones(const geomlib_trimesh *mesh, const orient_conn *c,
+                              int32_t sign, size_t ncone, int32_t *target)
+{
+    uint8_t *chosen = (uint8_t *)calloc(c->V ? c->V : 1, 1);
+    uint8_t *isb = boundary_vertices(mesh);
+    int restricted = getenv("FQ_CONE_INTERIOR") ? 1 : 0;
+    int use_q = getenv("FQ_CONE_INDEX") ? 1 : 0;
+    size_t t, i;
+    if (!chosen) { free(isb); return; }
+    for (t = 0; t < ncone; ++t) {
+        size_t pick = SIZE_MAX;
+        double best = -1.0;
+        for (i = 0; i < c->V; ++i) {
+            double score;
+            if (chosen[i]) continue;
+            if (restricted && isb && isb[i]) continue;
+            if (restricted && (c->cnt[i] < 4 || c->cnt[i] > 6)) continue;
+            /* FQ_CONE_INDEX scores by the repaired rounded index (the field's
+             * own charge) instead of the raw holonomy. */
+            score = use_q ? fabs((double)c->q[i]) : fabs(c->holo[i]);
+            if (score > best) { best = score; pick = i; }
+        }
+        if (pick == SIZE_MAX) {
+            /* No interior 4-6 candidate left (e.g. the cube is all valence 3):
+             * fall back to any unselected vertex. */
+            for (i = 0; i < c->V; ++i) {
+                double score;
+                if (chosen[i]) continue;
+                score = use_q ? fabs((double)c->q[i]) : fabs(c->holo[i]);
+                if (score > best) { best = score; pick = i; }
+            }
+        }
+        if (pick == SIZE_MAX) break;
+        chosen[pick] = 1;
+        target[pick] = sign;
+        if (getenv("FQ_DEBUG"))
+            fprintf(stderr, "cone: vertex=%zu valence=%u holonomy=%.3f q=%d\n",
+                    pick, c->cnt[pick], c->holo[pick], c->q[pick]);
+    }
+    free(chosen);
+    free(isb);
+}
+
 /* Cone set of the MIQ stage: |4 chi| unit cones (sign from chi) at the
  * vertices with the largest holonomy. */
 int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
@@ -965,9 +1014,8 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
 {
     orient_conn c;
     int32_t *cones = NULL;
-    uint8_t *chosen = NULL;
     int64_t expect;
-    size_t ncone, t, i;
+    size_t ncone;
     int rc;
     if (!mesh || !field || !cones_out || !ncones_out || field->count != mesh->vertex_count)
         return GEOMLIB_MESH_ERROR_INVALID;
@@ -977,18 +1025,8 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
     ncone = (size_t)(expect > 0 ? expect : -expect);
     if (ncone > c.V) ncone = c.V;
     cones = (int32_t *)calloc(c.V ? c.V : 1, sizeof(int32_t));
-    chosen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
-    if (!cones || !chosen) { free(cones); free(chosen); orient_conn_free(&c);
-                            return GEOMLIB_MESH_ERROR_MEMORY; }
-    for (t = 0; t < ncone; ++t) {
-        size_t pick = 0;
-        double best = -1.0;
-        for (i = 0; i < c.V; ++i)
-            if (!chosen[i] && fabs(c.holo[i]) > best) { best = fabs(c.holo[i]); pick = i; }
-        chosen[pick] = 1;
-        cones[pick] = expect >= 0 ? 1 : -1;
-    }
-    free(chosen);
+    if (!cones) { orient_conn_free(&c); return GEOMLIB_MESH_ERROR_MEMORY; }
+    orient_pick_cones(mesh, &c, expect >= 0 ? 1 : -1, ncone, cones);
     orient_conn_free(&c);
     *cones_out = cones;
     *ncones_out = ncone;
@@ -1017,6 +1055,7 @@ int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
      * the index set, lift. Each lift is convex; the matching is re-estimated
      * from its result, as in MIQ. */
     for (pass = 0; pass < 3; ++pass) {
+        int lift_failed = 0;
         int64_t expect = 4 * ((int64_t)c.V - (int64_t)c.ne + (int64_t)mesh->triangle_count);
         /* Repair the index set. First pass: pair the rounded indices as they
          * are and freeze the result as the cone set. Later passes: drive the
@@ -1073,37 +1112,20 @@ int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
                 }
             }
             if (!target) {
-                /* Prescribe |4 chi| unit cones, farthest-point sampled so they
-                 * spread over the surface instead of clustering where the
-                 * pairing happened to leave the charge. */
+                /* Prescribe |4 chi| unit cones. Placement is centralized in
+                 * orient_pick_cones (interior valence 4-6 candidates when
+                 * possible); farthest-point spreading was measured rougher
+                 * (sphere 614 vs 392 rough edges, cylinder 84 vs 0). */
                 size_t ncone = (size_t)(expect > 0 ? expect : -expect);
                 int32_t sign = expect >= 0 ? 1 : -1;
-                double *dmin = (double *)malloc((c.V ? c.V : 1) * sizeof(double));
-                uint8_t *chosen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
                 target = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
-                if (!dmin || !chosen || !target) {
-                    free(dmin); free(chosen);
+                if (!target) {
                     free(delta); free(parent); free(queue); free(seen); free(frozen);
                     rc = GEOMLIB_MESH_ERROR_MEMORY; goto done;
                 }
                 if (ncone > c.V) ncone = c.V;
-                for (i = 0; i < c.V; ++i) { target[i] = 0; dmin[i] = 1e300; }
-                /* Cones at the vertices with the largest |holonomy| (the
-                 * field's natural singular spots): farthest-point spreading
-                 * was measured rougher (sphere 614 vs 392 rough edges,
-                 * cylinder 84 vs 0). */
-                for (size_t t = 0; t < ncone; ++t) {
-                    size_t pick = 0;
-                    double best = -1.0;
-                    for (i = 0; i < c.V; ++i)
-                        if (!chosen[i] && fabs(c.holo[i]) > best) {
-                            best = fabs(c.holo[i]);
-                            pick = i;
-                        }
-                    chosen[pick] = 1;
-                    target[pick] = sign;
-                }
-                free(dmin); free(chosen);
+                for (i = 0; i < c.V; ++i) target[i] = 0;
+                orient_pick_cones(mesh, &c, sign, ncone, target);
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "miq: cone set has %zu vertices (sign %d)\n", ncone, sign);
             }
@@ -1160,12 +1182,18 @@ int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
                         geomlib_vec3_mul(c.t2s[i], sinf(th)));
                 }
             } else {
-                rc = GEOMLIB_MESH_ERROR_INVALID;
+                /* A failed convex lift must not invalidate the whole field:
+                 * keep the previous (valid) pass and stop refining. */
+                if (getenv("FQ_DEBUG"))
+                    fprintf(stderr, "miq: lift solve failed, keeping the previous field\n");
+                lift_failed = 1;
+                rc = GEOMLIB_MESH_SUCCESS;
             }
             geomlib_spmat_free(&A);
             free(rows); free(cols); free(vals); free(rhs); free(x);
             if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         }
+        if (lift_failed) break;
         /* Re-estimate the matching from the lifted field for the next pass. */
         orient_theta(&c, out, theta);
         orient_matching(&c, theta);
@@ -1176,4 +1204,49 @@ done:
     free(target);
     orient_conn_free(&c);
     return rc;
+}
+
+/* Integer period jump (matching) per seam edge. For each undirected seam edge
+ * (a,b) this returns k in Z such that the field frame at b, transported to a,
+ * differs from the field frame at a by (pi/2)*k, i.e. the MIQ period jump.
+ * The value is the matching on the directed edge a->b; b->a is -k. This is the
+ * seam transition rotation used by a seamless parameterization. */
+int geomlib_orientation_field_seam_jumps(const geomlib_trimesh *mesh,
+                                         const geomlib_orientation_field *field,
+                                         const uint32_t *seam_edges,
+                                         size_t seam_count,
+                                         int32_t **jumps_out)
+{
+    orient_conn c;
+    float *theta = NULL;
+    int32_t *jumps = NULL;
+    size_t i;
+    int rc;
+    if (!mesh || !field || !seam_edges || !jumps_out ||
+        field->count != mesh->vertex_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    *jumps_out = NULL;
+    rc = orient_conn_build(mesh, field, &c);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    theta = (float *)malloc(c.V * sizeof(float));
+    jumps = (int32_t *)malloc((seam_count ? seam_count : 1) * sizeof(int32_t));
+    if (!theta || !jumps) {
+        free(theta); free(jumps); orient_conn_free(&c);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    orient_theta(&c, field, theta);
+    orient_matching(&c, theta);
+    for (i = 0; i < seam_count; ++i) {
+        uint32_t a = seam_edges[2 * i];
+        uint32_t b = seam_edges[2 * i + 1];
+        uint32_t sl, found = UINT32_MAX;
+        if (a >= c.V || b >= c.V) { jumps[i] = 0; continue; }
+        for (sl = 0; sl < c.cnt[a]; ++sl)
+            if (c.nb[c.voff[a] + sl] == b) { found = c.voff[a] + sl; break; }
+        jumps[i] = (found == UINT32_MAX) ? 0 : c.kdir[found];
+    }
+    free(theta);
+    orient_conn_free(&c);
+    *jumps_out = jumps;
+    return GEOMLIB_MESH_SUCCESS;
 }
