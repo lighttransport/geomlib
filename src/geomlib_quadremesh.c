@@ -11617,6 +11617,142 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         free(qk);
         free(qf);
     }
+    /* P5: doublet removal (gated QEx). A valence-2 interior vertex between
+     * exactly two quads q1=(v,x,o1,y), q2=(v,y,o2,x) is merged into
+     * (x,o1,y,o2): the two quads become one, v disappears, and x,y each lose
+     * the v edge. Applied only when it strictly lowers the irregular count.
+     * FQ_NO_DOUBLET disables. */
+    if (qex_done && nquads > 0 && !getenv("FQ_NO_DOUBLET")) {
+        int pass;
+        for (pass = 0; pass < 128; ++pass) {
+            int32_t *val = (int32_t *)calloc(nverts ? nverts : 1, sizeof(int32_t));
+            size_t *qoff = (size_t *)calloc(nverts + 1, sizeof(size_t));
+            size_t *qfill = NULL, *qlist = NULL;
+            fq_map em;
+            size_t q, k, v, act_q1 = SIZE_MAX, act_q2 = 0, nq2 = 0;
+            uint32_t act_merged[4] = {0, 0, 0, 0};
+            int em_ok = 0;
+            memset(&em, 0, sizeof(em));
+            if (!val || !qoff) { free(val); free(qoff); break; }
+            em_ok = fq_map_init(&em, 2 * nquads + 1, 1) == GEOMLIB_MESH_SUCCESS;
+            if (!em_ok) { free(val); free(qoff); break; }
+            for (q = 0; q < nquads; ++q)
+                for (k = 0; k < 4; ++k) {
+                    uint32_t a = oquads[4 * q + k], b = oquads[4 * q + (k + 1) % 4];
+                    uint64_t key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+                    int created = 0;
+                    size_t sl = fq_map_slot(&em, key, &created);
+                    if (sl == SIZE_MAX) { em_ok = 0; break; }
+                    if (created) { em.val[sl] = 0; ++val[a]; ++val[b]; }
+                    ++em.val[sl];
+                    ++qoff[a + 1];
+                }
+            if (!em_ok) { fq_map_free(&em); free(val); free(qoff); break; }
+            for (v = 0; v < nverts; ++v) qoff[v + 1] += qoff[v];
+            qfill = (size_t *)calloc(nverts ? nverts : 1, sizeof(size_t));
+            qlist = (size_t *)malloc((qoff[nverts] ? qoff[nverts] : 1) * sizeof(size_t));
+            if (!qfill || !qlist) { fq_map_free(&em); free(val); free(qoff); free(qfill); free(qlist); break; }
+            for (q = 0; q < nquads; ++q)
+                for (k = 0; k < 4; ++k) {
+                    v = oquads[4 * q + k];
+                    qlist[qoff[v] + qfill[v]++] = q;
+                }
+            for (v = 0; v < nverts; ++v) {
+                size_t q1, q2 = SIZE_MAX, p1, p2, x, y, o1, o2;
+                int32_t nx, ny;
+                int gain, dup = 0;
+                if (val[v] != 2 || qoff[v + 1] - qoff[v] < 2) continue;
+                q1 = qlist[qoff[v]];
+                for (k = qoff[v] + 1; k < qoff[v + 1]; ++k) {
+                    if (qlist[k] == q1) { ++dup; continue; }
+                    q2 = qlist[k];
+                }
+                if (q2 == SIZE_MAX || dup != 0) continue; /* exactly 2 distinct quads */
+                for (p1 = 0; p1 < 4; ++p1) if (oquads[4 * q1 + p1] == v) break;
+                for (p2 = 0; p2 < 4; ++p2) if (oquads[4 * q2 + p2] == v) break;
+                if (p1 == 4 || p2 == 4) continue;
+                {
+                    int r1 = 0, r2 = 0, kk;
+                    for (kk = 0; kk < 4; ++kk) {
+                        r1 += oquads[4 * q1 + kk] == v;
+                        r2 += oquads[4 * q2 + kk] == v;
+                    }
+                    if (r1 != 1 || r2 != 1) continue;
+                }
+                x = oquads[4 * q1 + (p1 + 1) % 4];
+                o1 = oquads[4 * q1 + (p1 + 2) % 4];
+                y = oquads[4 * q1 + (p1 + 3) % 4];
+                if (!((oquads[4 * q2 + (p2 + 1) % 4] == y && oquads[4 * q2 + (p2 + 3) % 4] == x) ||
+                      (oquads[4 * q2 + (p2 + 1) % 4] == x && oquads[4 * q2 + (p2 + 3) % 4] == y)))
+                    continue;
+                o2 = oquads[4 * q2 + (p2 + 2) % 4];
+                if (x == o1 || o1 == y || y == o2 || o2 == x || x == y || o1 == o2) continue;
+                {
+                    int ok = 1;
+                    uint32_t mq[4];
+                    int t;
+                    mq[0] = (uint32_t)x; mq[1] = (uint32_t)o1; mq[2] = (uint32_t)y; mq[3] = (uint32_t)o2;
+                    for (t = 0; t < 4; ++t) {
+                        uint32_t a = mq[t], b = mq[(t + 1) % 4];
+                        uint64_t key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+                        size_t sl = fq_map_find(&em, key);
+                        /* q1 is replaced by the merged quad, so each outer
+                         * edge must already have exactly its 2 faces. */
+                        if (sl == SIZE_MAX || em.val[sl] != 2) { ok = 0; break; }
+                    }
+                    if (ok) {
+                        uint64_t k1 = v < x ? ((uint64_t)v << 32) | x : ((uint64_t)x << 32) | v;
+                        uint64_t k2 = v < y ? ((uint64_t)v << 32) | y : ((uint64_t)y << 32) | v;
+                        size_t s1 = fq_map_find(&em, k1), s2 = fq_map_find(&em, k2);
+                        if (s1 == SIZE_MAX || s2 == SIZE_MAX || em.val[s1] != 2 || em.val[s2] != 2) ok = 0;
+                    }
+                    if (!ok) continue;
+                }
+                nx = val[x] - 1;
+                ny = val[y] - 1;
+                if (nx < 1 || ny < 1) continue;
+                gain = (1 + ((val[x] != 4) ? 1 : 0) + ((val[y] != 4) ? 1 : 0)) -
+                       (((nx != 4) ? 1 : 0) + ((ny != 4) ? 1 : 0));
+                if (gain <= 0) continue;
+                act_q1 = q1;
+                act_q2 = q2;
+                act_merged[0] = (uint32_t)x;
+                act_merged[1] = (uint32_t)o1;
+                act_merged[2] = (uint32_t)y;
+                act_merged[3] = (uint32_t)o2;
+                break;
+            }
+            fq_map_free(&em);
+            free(val); free(qoff); free(qfill); free(qlist);
+            if (act_q1 == SIZE_MAX) break;
+            memcpy(&oquads[4 * act_q1], act_merged, sizeof(act_merged));
+            for (q = 0; q < nquads; ++q) {
+                if (q == act_q2) continue;
+                memcpy(&oquads[4 * nq2], &oquads[4 * q], 4 * sizeof(uint32_t));
+                ++nq2;
+            }
+            nquads = nq2;
+            if (getenv("FQ_DEBUG"))
+                fprintf(stderr, "fq: doublet removed quads=%zu\n", nquads);
+        }
+        {
+            uint8_t *used = (uint8_t *)calloc(nverts ? nverts : 1, 1);
+            uint32_t *rmap = (uint32_t *)malloc((nverts ? nverts : 1) * sizeof(uint32_t));
+            size_t zv = 0, q2, k2;
+            if (used && rmap) {
+                for (q2 = 0; q2 < nquads; ++q2)
+                    for (k2 = 0; k2 < 4; ++k2) used[oquads[4 * q2 + k2]] = 1;
+                for (k2 = 0; k2 < nverts; ++k2) {
+                    rmap[k2] = (uint32_t)zv;
+                    if (used[k2]) overts[zv++] = overts[k2];
+                }
+                for (q2 = 0; q2 < 4 * nquads; ++q2) oquads[q2] = rmap[oquads[q2]];
+                nverts = zv;
+            }
+            free(used);
+            free(rmap);
+        }
+    }
     /* Diagnostic: dump the QEx output before hole filling (FQ_DUMP_QUADS=path). */
     if (qex_done && getenv("FQ_DUMP_QUADS")) {
         FILE *dfp = fopen(getenv("FQ_DUMP_QUADS"), "w");

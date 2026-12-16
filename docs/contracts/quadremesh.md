@@ -656,6 +656,16 @@ squared residuals in radians; cone-cut is the seam-edge count of
   accepts a fold-free Tutte map) stays at `alpha=0.0` and all bench rows are
   unchanged; the walk itself no longer fails.
 
+  Doublet removal (kept, gated QEx, `FQ_NO_DOUBLET` disables): a
+  valence-2 interior vertex between exactly two quads q1=(v,x,o1,y),
+  q2=(v,y,o2,x) is merged into one quad (x,o1,y,o2) when that strictly
+  lowers the irregular count (x and y lose the v edge). The folded-glue
+  analysis (`FQ_DUMP_QUADS`) found 72 such pairs in the torus component
+  (all sharing two consecutive edges; no multi-edges or duplicate faces).
+  Measured: sphere-16x8 MIQ irr 147->112, sphere-64x32 field 964->715 and
+  MIQ 1350->1085, torus-16x8 MIQ 289->178; bnd/chi/nm/closedness unchanged
+  everywhere (MIQ-16 still closed chi=2) and the default path is untouched.
+
   Ring measurement (prototype, `FQ_RING`, stage 0): closed dual cycles
   discovered by walking the combed field axis (face, axis state until a
   repeat; unsigned return axis+2 accepted), with the transverse period
