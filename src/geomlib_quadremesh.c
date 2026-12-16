@@ -11643,6 +11643,9 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         free(qk);
         free(qf);
     }
+    {
+        int outer;
+        for (outer = 0; outer < 3; ++outer) {
     /* P5: doublet removal (gated QEx). A valence-2 interior vertex between
      * exactly two quads q1=(v,x,o1,y), q2=(v,y,o2,x) is merged into
      * (x,o1,y,o2): the two quads become one, v disappears, and x,y each lose
@@ -11866,6 +11869,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             if (!did) break;
         }
         if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: qflip count=%zu passes=%d\n", nflips, pass);
+    }
+        }
     }
     /* Diagnostic: dump the QEx output before hole filling (FQ_DUMP_QUADS=path). */
     if (qex_done && getenv("FQ_DUMP_QUADS")) {

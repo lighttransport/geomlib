@@ -656,6 +656,11 @@ squared residuals in radians; cone-cut is the seam-edge count of
   accepts a fold-free Tutte map) stays at `alpha=0.0` and all bench rows are
   unchanged; the walk itself no longer fails.
 
+  The doublet merge and the edge flips now run in an outer loop of three
+  rounds (flips can create new doublets): sphere-16x8 MIQ irr 73->72,
+  torus-16x8 106->103, sphere-64x32 602->576, with bnd/chi/nm unchanged
+  (the single extra round converges; later rounds are no-ops).
+
   Quad edge flips (kept, gated QEx, `FQ_NO_QFLIP` disables, 512-pass cap):
   for an edge shared by exactly two quads, the union hexagon is re-split
   along the other diagonal when the new diagonal is absent, both quads are
