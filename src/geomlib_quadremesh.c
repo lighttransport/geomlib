@@ -3202,6 +3202,318 @@ static size_t fq_uv_flip_count(const geomlib_uv_coords *uv, const geomlib_trimes
 
 
 
+/* --- FQ_RING: ring (closed dual cycle) discovery and transverse period
+ * measurement on the final cut-mesh UV (stage 0: measure only, no solve
+ * change). A ring is a closed field line: walking face to face along a cross
+ * field axis until the (face, axis) state repeats. The ring row of
+ * LCQRemesh's parameterizer is the transverse translational period of the
+ * map round the ring, P = sum_i e_i . (uv(exit_i) - uv(entry_i)), with e
+ * carried by R^(quarter turns) across each seam; the circumferential period
+ * uses the perpendicular axis and stays free by construction. --- */
+
+typedef struct fq_ring_step {
+    uint32_t from_a, from_b;  /* directed exit half-edge in the current face */
+    uint32_t to_a, to_b;      /* directed half-edge on the far side */
+    int turn;                /* quarter turns carrying the UV axis across */
+    double dx, dy;           /* UV midpoint jump (far - near) */
+} fq_ring_step;
+
+/* Successor state of (face, axis): returns 1 and fills next face/axis, the
+ * exit half-edge and (for boundary exits) the paired half-edge. */
+static int fq_ring_next(const geomlib_trimesh *m, const geomlib_vec3 *fn,
+                        const geomlib_vec3 *fe1, const geomlib_vec3 *fe2,
+                        const float *beta, const fq_map *edgemap,
+                        const fq_map *dirmap, uint32_t f, int axis,
+                        uint32_t *nf_out, int *naxis_out,
+                        uint32_t *ea, uint32_t *eb,
+                        uint32_t *pa, uint32_t *pb, int *turn)
+{
+    const uint32_t *idx = &m->indices[3 * f];
+    geomlib_vec3 p0 = m->vertices[idx[0]], p1 = m->vertices[idx[1]], p2 = m->vertices[idx[2]];
+    geomlib_vec3 n = fn[f], e1 = fe1[f], e2 = fe2[f];
+    geomlib_vec3 h = geomlib_vec3_add(
+        geomlib_vec3_mul(e1, cosf(beta[f] + (float)axis * 1.5707963267948966f)),
+        geomlib_vec3_mul(e2, sinf(beta[f] + (float)axis * 1.5707963267948966f)));
+    /* 2D in the face frame: centroid and heading, corners. */
+    float c2x = (0.0f), c2y = (0.0f), h2x, h2y, best_t = 1e30f;
+    float q[3][2];
+    int k, best_k = -1;
+    geomlib_vec3 c3 = geomlib_vec3_div(geomlib_vec3_add(geomlib_vec3_add(p0, p1), p2), 3.0f);
+    (void)c2x; (void)c2y;
+    h2x = geomlib_vec3_dot(h, e1);
+    h2y = geomlib_vec3_dot(h, e2);
+    {
+        float ccx = geomlib_vec3_dot(c3, e1), ccy = geomlib_vec3_dot(c3, e2);
+        for (k = 0; k < 3; ++k) {
+            q[k][0] = geomlib_vec3_dot(m->vertices[idx[k]], e1);
+            q[k][1] = geomlib_vec3_dot(m->vertices[idx[k]], e2);
+        }
+        for (k = 0; k < 3; ++k) {
+            float ax = q[(k + 1) % 3][0], ay = q[(k + 1) % 3][1];
+            float bx = q[(k + 2) % 3][0], by = q[(k + 2) % 3][1];
+            float ex = bx - ax, ey = by - ay;
+            float den = h2x * ey - h2y * ex;
+            float t, s;
+            if (fabsf(den) < 1e-12f) continue;
+            t = ((ax - ccx) * ey - (ay - ccy) * ex) / den;
+            if (t <= 1e-9f) continue;
+            s = ((ax - ccx) * h2y - (ay - ccy) * h2x) / den;
+            if (s < -1e-6f || s > 1.0f + 1e-6f) continue;
+            if (t < best_t) { best_t = t; best_k = k; }
+        }
+    }
+    if (best_k < 0) return 0;
+    *ea = idx[(best_k + 1) % 3];
+    *eb = idx[(best_k + 2) % 3];
+    {
+        uint64_t key = ((uint64_t)(*ea) << 32) | (*eb);
+        uint64_t ukey = *ea < *eb ? ((uint64_t)(*ea) << 32) | (*eb)
+                                 : ((uint64_t)(*eb) << 32) | (*ea);
+        size_t es = fq_map_find(edgemap, ukey);
+        uint32_t g0 = 0, g1 = 0;
+        if (es == SIZE_MAX) return 0;
+        g0 = edgemap->val[es];
+        g1 = edgemap->tri[es];
+        if (g1 != QM_INVALID) {
+            *nf_out = g0 == f ? g1 : g0;
+            *pa = *ea;
+            *pb = *eb;
+            *turn = 0;
+        } else {
+            size_t ds = fq_map_find(dirmap, key);
+            size_t ds2;
+            if (ds == SIZE_MAX) return 0;
+            *nf_out = dirmap->val[ds];
+            *pa = dirmap->tri[ds];
+            *pb = dirmap->score ? (uint32_t)dirmap->score[ds] : 0;
+            *turn = (int)dirmap->fold[ds];
+            ds2 = ds;
+            (void)ds2;
+        }
+        {
+            const uint32_t *gidx = &m->indices[3 * (*nf_out)];
+            geomlib_vec3 gp0 = m->vertices[gidx[0]], gp1 = m->vertices[gidx[1]], gp2 = m->vertices[gidx[2]];
+            geomlib_vec3 gn = fn[*nf_out], ge1 = fe1[*nf_out], ge2 = fe2[*nf_out];
+            geomlib_vec3 gp = geomlib_vec3_div(geomlib_vec3_add(geomlib_vec3_add(gp0, gp1), gp2), 3.0f);
+            geomlib_vec3 hh = h;
+            float ang;
+            (void)gp;
+            /* Carry h across the edge by the shared-edge frame. */
+            {
+                geomlib_vec3 mdir = geomlib_vec3_sub(m->vertices[*eb], m->vertices[*ea]);
+                float ml = geomlib_vec3_length(mdir);
+                if (ml > 1e-12f) {
+                    mdir = geomlib_vec3_div(mdir, ml);
+                    float a = geomlib_vec3_dot(hh, mdir);
+                    geomlib_vec3 pf = geomlib_vec3_cross(n, mdir);
+                    geomlib_vec3 pg = geomlib_vec3_cross(gn, mdir);
+                    float b = geomlib_vec3_dot(hh, pf);
+                    hh = geomlib_vec3_add(geomlib_vec3_mul(mdir, a), geomlib_vec3_mul(pg, b));
+                    hh = geomlib_vec3_sub(hh, geomlib_vec3_mul(gn, geomlib_vec3_dot(hh, gn)));
+                    if (geomlib_vec3_length(hh) < 1e-12f) return 0;
+                    hh = geomlib_vec3_normalize(hh);
+                }
+            }
+            ang = atan2f(geomlib_vec3_dot(hh, ge2), geomlib_vec3_dot(hh, ge1));
+            {
+                float rel = (ang - beta[*nf_out]) / 1.5707963267948966f;
+                int na = (int)floorf(rel + 0.5f) & 3;
+                *naxis_out = na;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Discover rings and measure transverse/circumferential periods.
+ * Returns via counts; prints details under FQ_DEBUG. */
+static int fq_ring_measure(const geomlib_trimesh *cut, const float *beta,
+                           const fq_seam_pair *pairs, size_t np,
+                           const geomlib_vec2 *uv, size_t *rings_out,
+                           double *max_period_out, double *max_circ_out)
+{
+    size_t T = cut->triangle_count, i, f;
+    geomlib_vec3 *fn = NULL, *fe1 = NULL, *fe2 = NULL;
+    uint8_t *seen = NULL;
+    fq_map edgemap, dirmap;
+    uint32_t *walk_f = NULL;
+    int *walk_a = NULL;
+    fq_ring_step *steps = NULL;
+    size_t rings = 0, max_len = 64 * T + 64;
+    double max_period = 0.0, max_circ = 0.0;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    memset(&edgemap, 0, sizeof(edgemap));
+    memset(&dirmap, 0, sizeof(dirmap));
+    fn = (geomlib_vec3 *)malloc(T * sizeof(geomlib_vec3));
+    fe1 = (geomlib_vec3 *)malloc(T * sizeof(geomlib_vec3));
+    fe2 = (geomlib_vec3 *)malloc(T * sizeof(geomlib_vec3));
+    seen = (uint8_t *)calloc(4 * T + 4, 1);
+    walk_f = (uint32_t *)malloc(max_len * sizeof(uint32_t));
+    walk_a = (int *)malloc(max_len * sizeof(int));
+    steps = (fq_ring_step *)malloc(max_len * sizeof(fq_ring_step));
+    if (!fn || !fe1 || !fe2 || !seen || !walk_f || !walk_a || !steps) goto done;
+
+    for (f = 0; f < T; ++f) {
+        const uint32_t *idx = &cut->indices[3 * f];
+        geomlib_vec3 p0 = cut->vertices[idx[0]], p1 = cut->vertices[idx[1]], p2 = cut->vertices[idx[2]];
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(p1, p0), geomlib_vec3_sub(p2, p0));
+        float nl = geomlib_vec3_length(n);
+        if (nl < 1e-20f) { fn[f] = geomlib_vec3_create(0, 0, 1); fe1[f] = geomlib_vec3_create(1, 0, 0); }
+        else {
+            n = geomlib_vec3_div(n, nl);
+            fn[f] = n;
+            fe1[f] = geomlib_vec3_normalize(geomlib_vec3_sub(p1, p0));
+        }
+        fe2[f] = geomlib_vec3_cross(fn[f], fe1[f]);
+    }
+    if (fq_map_init(&edgemap, 3 * T + 1, 1) != GEOMLIB_MESH_SUCCESS) goto done;
+    if (fq_map_init(&dirmap, 3 * T + 1, 1) != GEOMLIB_MESH_SUCCESS) goto done;
+    /* Undirected edge -> two faces (val=f0, tri=f1). */
+    for (f = 0; f < T; ++f) {
+        int k;
+        for (k = 0; k < 3; ++k) {
+            uint32_t a = cut->indices[3 * f + k], b = cut->indices[3 * f + (k + 1) % 3];
+            uint64_t ukey = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+            int created = 0;
+            size_t s = fq_map_slot(&edgemap, ukey, &created);
+            if (s == SIZE_MAX) goto done;
+            if (created) { edgemap.val[s] = (uint32_t)f; edgemap.tri[s] = QM_INVALID; }
+            else if (edgemap.val[s] != (uint32_t)f) edgemap.tri[s] = (uint32_t)f;
+        }
+    }
+    /* Directed half-edge -> opposite face (for seam pairs), with the turn k. */
+    for (i = 0; i < np; ++i) {
+        const fq_seam_pair *p = &pairs[i];
+        int sides[2][4];
+        int s;
+        sides[0][0] = (int)p->a0; sides[0][1] = (int)p->b0;
+        sides[0][2] = (int)p->a1; sides[0][3] = (int)p->b1;
+        sides[1][0] = (int)p->a1; sides[1][1] = (int)p->b1;
+        sides[1][2] = (int)p->a0; sides[1][3] = (int)p->b0;
+        for (s = 0; s < 2; ++s) {
+            uint64_t key = ((uint64_t)(uint32_t)sides[s][0] << 32) | (uint32_t)sides[s][1];
+            int created = 0;
+            size_t sl = fq_map_slot(&dirmap, key, &created);
+            uint32_t fa = 0, fb = 0;
+            int kk;
+            if (sl == SIZE_MAX) goto done;
+            for (kk = 0; kk < 3; ++kk) {
+                if (cut->indices[3 * (size_t)0 + kk] == (uint32_t)sides[s][0]) break;
+            }
+            /* find face owning directed half-edge */
+            for (f = 0; f < T; ++f) {
+                int k, found = 0;
+                for (k = 0; k < 3; ++k)
+                    if (cut->indices[3 * f + k] == (uint32_t)sides[s][0] &&
+                        cut->indices[3 * f + (k + 1) % 3] == (uint32_t)sides[s][1]) { found = 1; break; }
+                if (found) { fa = (uint32_t)f; break; }
+            }
+            for (f = 0; f < T; ++f) {
+                int k, found = 0;
+                for (k = 0; k < 3; ++k)
+                    if (cut->indices[3 * f + k] == (uint32_t)sides[s][2] &&
+                        cut->indices[3 * f + (k + 1) % 3] == (uint32_t)sides[s][3]) { found = 1; break; }
+                if (found) { fb = (uint32_t)f; break; }
+            }
+            dirmap.val[sl] = fb;
+            dirmap.tri[sl] = (uint32_t)sides[s][2];
+            dirmap.score[sl] = (float)(uint32_t)sides[s][3];
+            dirmap.fold[sl] = (uint8_t)((s == 0 ? p->k : -p->k) & 3);
+            (void)fa;
+        }
+    }
+    /* Walk every unvisited (face, axis<2) state; axis 2/3 duplicate the
+     * same undirected ring. */
+    for (f = 0; f < T; ++f) {
+        int a;
+        for (a = 0; a < 2; ++a) {
+            size_t len = 0;
+            uint32_t sf = f, sa = (uint32_t)a;
+            int closed = 0;
+            if (seen[4 * f + a]) continue;
+            for (;;) {
+                uint32_t nfa = 0, nax = 0, ea = 0, eb = 0, pa = 0, pb = 0;
+                int turn = 0;
+                size_t sid = 4 * (size_t)sf + (size_t)(sa & 3);
+                if (seen[sid]) {
+                    /* A cross field is unsigned: axis and axis+2 are the same
+                     * field line, so a return with the opposite heading also
+                     * closes the ring (reported, its period sign flips). */
+                    closed = (sf == f && (((int)sa & 3) == a ||
+                                          (((int)sa & 3) == ((a + 2) & 3))));
+                    if (getenv("FQ_DEBUG"))
+                        fprintf(stderr, "fq: ringwalk start=(%zu,%d) end=(%u,%u) len=%zu closed=%d\n",
+                                f, a, sf, sa, len, closed);
+                    break;
+                }
+                seen[sid] = 1;
+                if (len >= max_len) break;
+                if (!fq_ring_next(cut, fn, fe1, fe2, beta, &edgemap, &dirmap,
+                                  sf, (int)sa, &nfa, (int *)&nax, &ea, &eb,
+                                  &pa, &pb, &turn)) break;
+                walk_f[len] = sf;
+                walk_a[len] = (int)sa;
+                steps[len].from_a = ea;
+                steps[len].from_b = eb;
+                steps[len].to_a = pa;
+                steps[len].to_b = pb;
+                steps[len].turn = turn;
+                steps[len].dx = 0.5 * ((double)uv[pa].x + (double)uv[pb].x) -
+                                0.5 * ((double)uv[ea].x + (double)uv[eb].x);
+                steps[len].dy = 0.5 * ((double)uv[pa].y + (double)uv[pb].y) -
+                                0.5 * ((double)uv[ea].y + (double)uv[eb].y);
+                ++len;
+                sf = nfa;
+                sa = nax;
+            }
+            if (!closed || len < 3) continue;
+            {
+                /* Initial UV axis: field representative vs left = n x h. */
+                uint32_t f0 = walk_f[0];
+                int a0 = walk_a[0];
+                geomlib_vec3 n = fn[f0];
+                geomlib_vec3 u3 = geomlib_vec3_add(
+                    geomlib_vec3_mul(fe1[f0], cosf(beta[f0])),
+                    geomlib_vec3_mul(fe2[f0], sinf(beta[f0])));
+                geomlib_vec3 v3 = geomlib_vec3_cross(n, u3);
+                geomlib_vec3 h3 = geomlib_vec3_add(
+                    geomlib_vec3_mul(fe1[f0], cosf(beta[f0] + (float)a0 * 1.5707963267948966f)),
+                    geomlib_vec3_mul(fe2[f0], sinf(beta[f0] + (float)a0 * 1.5707963267948966f)));
+                geomlib_vec3 left = geomlib_vec3_cross(n, h3);
+                double du = (double)geomlib_vec3_dot(left, u3), dv = (double)geomlib_vec3_dot(left, v3);
+                double ex, ey, period = 0.0, circ = 0.0;
+                size_t s;
+                if (fabs(du) >= fabs(dv)) { ex = du >= 0 ? 1.0 : -1.0; ey = 0.0; }
+                else { ex = 0.0; ey = dv >= 0 ? 1.0 : -1.0; }
+                for (s = 0; s < len; ++s) {
+                    int t = ((steps[s].turn % 4) + 4) % 4;
+                    int q;
+                    period += ex * steps[s].dx + ey * steps[s].dy;
+                    circ += -ey * steps[s].dx + ex * steps[s].dy;
+                    for (q = 0; q < t; ++q) { double tx = ex; ex = -ey; ey = tx; }
+                }
+                ++rings;
+                if (fabs(period) > max_period) max_period = fabs(period);
+                if (fabs(circ) > max_circ) max_circ = fabs(circ);
+                if (getenv("FQ_DEBUG"))
+                    fprintf(stderr, "fq: ring %zu len=%zu faces=%u.. period=%.6g circ=%.6g\n",
+                            rings - 1, len, walk_f[0], period, circ);
+            }
+        }
+    }
+    *rings_out = rings;
+    *max_period_out = max_period;
+    *max_circ_out = max_circ;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(fn); free(fe1); free(fe2); free(seen);
+    free(walk_f); free(walk_a); free(steps);
+    fq_map_free(&edgemap);
+    fq_map_free(&dirmap);
+    return rc;
+}
+
 static double fq_dsu_score(const fq_seam_pair *pairs, size_t np, const int *sidx,
                            const uint32_t *sverts, size_t nsvert,
                            const double *ptx, const double *pty,
@@ -8673,6 +8985,13 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     }
                     if (getenv("FQ_DEBUG"))
                         fprintf(stderr, "fq: hard seam pairs=%zu max_residual=%.6g\n", np, max_res);
+                    if (getenv("FQ_RING")) {
+                        size_t rr = 0; double mp = 0.0, mc = 0.0;
+                        if (fq_ring_measure(&cut, beta, pairs, np, lscm.uvs,
+                                            &rr, &mp, &mc) == GEOMLIB_MESH_SUCCESS)
+                            fprintf(stderr, "fq: rings=%zu max|transverse period|=%.6g max|circ|=%.6g\n",
+                                    rr, mp, mc);
+                    }
                     hard_seam_applied = 1;
                     free(pairs);
                 }
@@ -10439,6 +10758,99 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                                     }
                                                 }
                                                 if (ncorn >= 3) {
+                                                    /* Prototype: even polygons (ncorn 6,8,...) are decomposed
+                                                     * into ncorn/2-1 quads by a p0-anchored diagonal chain
+                                                     * (q0 = p0p1p2p3, q_i = p0 p_{2i+1} p_{2i+2} p_{2i+3})
+                                                     * instead of a fan center. Guarded: every quad must be
+                                                     * convex in UV with the polygon's orientation. */
+                                                    if ((ncorn % 2) == 0 && ncorn >= 6 && ncorn <= 16 &&
+                                                        nw == ncorn && !getenv("FQ_NO_EVENFAN")) {
+                                                        double area2_ = 0.0, pu_[32], pv_[32];
+                                                        int ii_, psign_, okq_ = 1;
+                                                        for (ii_ = 0; ii_ < ncorn; ++ii_) {
+                                                            pu_[ii_] = nodes[corners[ii_]].u;
+                                                            pv_[ii_] = nodes[corners[ii_]].v;
+                                                        }
+                                                        for (ii_ = 0; ii_ < ncorn; ++ii_) {
+                                                            int jj_ = (ii_ + 1) % ncorn;
+                                                            area2_ += pu_[ii_] * pv_[jj_] - pu_[jj_] * pv_[ii_];
+                                                        }
+                                                        psign_ = area2_ >= 0.0 ? 1 : -1;
+                                                        if (fabs(area2_) < 1e-12) psign_ = 0; /* strip: collinear walk */
+                                                        for (ii_ = 0; ii_ < ncorn / 2 - 1 && okq_; ++ii_) {
+                                                            int qi_[4], ee_;
+                                                            double qx_[4], qy_[4];
+                                                            if (ii_ == 0) { qi_[0] = 0; qi_[1] = 1; qi_[2] = 2; qi_[3] = 3; }
+                                                            else { qi_[0] = 0; qi_[1] = 2 * ii_ + 1; qi_[2] = 2 * ii_ + 2; qi_[3] = 2 * ii_ + 3; }
+                                                            for (ee_ = 0; ee_ < 4; ++ee_) {
+                                                                int vv2_;
+                                                                qx_[ee_] = pu_[qi_[ee_]]; qy_[ee_] = pv_[qi_[ee_]];
+                                                                for (vv2_ = 0; vv2_ < ee_; ++vv2_)
+                                                                    if (corners[qi_[ee_]] == corners[qi_[vv2_]]) okq_ = 0;
+                                                            }
+                                                            if (psign_ != 0) {
+                                                                /* simple + non-inverted: quad area sign matches,
+                                                                 * and non-adjacent edges do not cross. */
+                                                                double qa2_ = 0.0;
+                                                                int a2_, b2_;
+                                                                for (a2_ = 0; a2_ < 4; ++a2_) {
+                                                                    b2_ = (a2_ + 1) & 3;
+                                                                    qa2_ += qx_[a2_] * qy_[b2_] - qx_[b2_] * qy_[a2_];
+                                                                }
+                                                                if (qa2_ * (double)psign_ <= 1e-12) okq_ = 0;
+                                                                for (a2_ = 0; a2_ < 2 && okq_; ++a2_) {
+                                                                    int b3_ = (a2_ + 1) & 3, c3_ = (a2_ + 2) & 3, d3_ = (a2_ + 3) & 3;
+                                                                    double rx_ = qx_[b3_] - qx_[a2_], ry_ = qy_[b3_] - qy_[a2_];
+                                                                    double sx_ = qx_[d3_] - qx_[c3_], sy_ = qy_[d3_] - qy_[c3_];
+                                                                    double den_ = rx_ * sy_ - ry_ * sx_;
+                                                                    if (fabs(den_) > 1e-12) {
+                                                                        double qpx_ = qx_[c3_] - qx_[a2_], qpy_ = qy_[c3_] - qy_[a2_];
+                                                                        double tt_ = (qpx_ * sy_ - qpy_ * sx_) / den_;
+                                                                        double uu_ = (qpx_ * ry_ - qpy_ * rx_) / den_;
+                                                                        if (tt_ > 1e-9 && tt_ < 1.0 - 1e-9 && uu_ > 1e-9 && uu_ < 1.0 - 1e-9) okq_ = 0;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if (getenv("FQ_DEBUG"))
+                                                            fprintf(stderr, "fq: EVENFAN ncorn=%d nw=%d area2=%g ok=%d\n", ncorn, nw, area2_, okq_);
+                                                        if (okq_) {
+                                                            uint32_t qids_[32];
+                                                            for (ii_ = 0; ii_ < ncorn; ++ii_) {
+                                                                int nd11_ = corners[ii_];
+                                                                if (out_id[nd11_] < 0) {
+                                                                    if ((size_t)nvq >= qvcapq) {
+                                                                        size_t nc3_ = qvcapq * 2;
+                                                                        geomlib_vec3 *na3_ = (geomlib_vec3 *)realloc(qverts, nc3_ * sizeof(geomlib_vec3));
+                                                                        if (!na3_) { qok = 0; break; }
+                                                                        qverts = na3_; qvcapq = nc3_;
+                                                                    }
+                                                                    out_id[nd11_] = (int)nvq;
+                                                                    qverts[nvq].x = nodes[nd11_].x;
+                                                                    qverts[nvq].y = nodes[nd11_].y;
+                                                                    qverts[nvq].z = nodes[nd11_].z;
+                                                                    ++nvq;
+                                                                }
+                                                                qids_[ii_] = (uint32_t)out_id[nd11_];
+                                                            }
+                                                            if (qok) {
+                                                                for (ii_ = 0; ii_ < ncorn / 2 - 1; ++ii_) {
+                                                                    uint32_t qq_[4];
+                                                                    if (ii_ == 0) { qq_[0] = qids_[0]; qq_[1] = qids_[1]; qq_[2] = qids_[2]; qq_[3] = qids_[3]; }
+                                                                    else { qq_[0] = qids_[0]; qq_[1] = qids_[2 * ii_ + 1]; qq_[2] = qids_[2 * ii_ + 2]; qq_[3] = qids_[2 * ii_ + 3]; }
+                                                                    if (nq >= qcapq) {
+                                                                        size_t nc2_ = qcapq * 2;
+                                                                        uint32_t *na_ = (uint32_t *)realloc(qoquads, nc2_ * 4 * sizeof(uint32_t));
+                                                                        if (!na_) { qok = 0; break; }
+                                                                        qoquads = na_; qcapq = nc2_;
+                                                                    }
+                                                                    memcpy(&qoquads[4 * nq], qq_, sizeof(qq_));
+                                                                    ++nq; ++nemit;
+                                                                }
+                                                            }
+                                                            if (qok) continue;
+                                                        }
+                                                    }
                                                     uint32_t pvid[280];
                                                     int npoly = ncorn;
                                                     int ci11;

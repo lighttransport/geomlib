@@ -614,6 +614,28 @@ squared residuals in radians; cone-cut is the seam-edge count of
   1522->1518, topology unchanged, MIQ-16 still closed chi=2); field rows
   deg1 8->4 (16x8) with bnd/chi unchanged. Remaining P5 blockers are the
   64x32 pocket flips and fan-fill irregulars, not the slits.
+
+  Even-polygon fan centers (kept): a fan-filled ncorn face creates a new
+  center vertex plus valence-2 corners (hexagon -> 4 irregulars, octagon
+  -> 4). For even ncorn in [6,16] with nw == ncorn, a guarded
+  p0-anchored quad chain (q0 = p0p1p2p3, q_i = p0 p_{2i+1} p_{2i+2}
+  p_{2i+3}) replaces the fan when every chain quad is distinct, simple
+  and non-inverted in UV (`FQ_NO_EVENFAN` disables). Measured gated
+  (FQ_CONECUT+FQ_HARD_SEAM+FQ_QEX): irr 167->147 (MIQ-16, closed chi=2),
+  1005->964 (field-64), 1518->1350 (MIQ-64); bnd/chi/nm unchanged; default
+  path byte-identical. The unguarded variant (all even ncorn, incl.
+  strips) lowers irr further but regresses nonmanifold counts (field-64
+  0->2, MIQ-64 1->5) and was rejected.
+
+  Ring measurement (prototype, `FQ_RING`, stage 0): closed dual cycles
+  discovered by walking the combed field axis (face, axis state until a
+  repeat; unsigned return axis+2 accepted), with the transverse period
+  P = sum e_i . (uv(exit_i) - uv(entry_i)) and the circumferential period
+  on the perpendicular axis. On sphere-16x8 the field UV has one closed
+  ring of 27 faces with transverse period 1 and circumferential -8 (the
+  MIQ UV two rings, both 0/0); walks that cross unpinch slits terminate
+  (no rigid transition). This is the measurement basis for the LCQ ring
+  constraint; no projection into the solve yet.
   Deferred merged faces whose boundary contains exactly four lattice
   nodes (integer stored UV) emit those as quad corners (cell corners are
   lattice points even when transported-UV corner detection misses
