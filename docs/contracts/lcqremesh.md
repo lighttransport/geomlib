@@ -125,6 +125,16 @@ Verified: sphere index sum 8 = 4*chi, torus 0, open-cylinder rim vertices 0,
 matching exactly antisymmetric across every edge. This is the layer rim
 clearance and dipole cancellation need (both still not landed).
 
+`geomlib_lcq_field_index` recomputes the index for an edited matching, and
+`geomlib_lcq_move_index` routes index surplus along shortest interior-edge
+paths (Dijkstra by 3D length), stepping `matching[h] += q` / `matching[twin]
+-= q` and reporting one `geomlib_lcq_index_move` (from, to, quarters, edges)
+per transfer. It rejects (before modifying anything) a nonzero delta sum or
+an unbalanced component. Verified on the sphere: a 3-edge transfer moves one
+quarter turn from vertex 41 (index 1 to 0) to vertex 0 (0 to 1), only those
+two indices change, the total stays 8, and the matching changes by exactly
+2*edges.
+
 Still not landed: plates/symmetry-held faces, dipole cancellation, rim
 clearance, protrusion collars, and the loop-constrained MIQ parameterization
 itself.

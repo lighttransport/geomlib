@@ -921,6 +921,60 @@ static void test_matching_index(void)
                 }
         }
     check(antisym, "matching: antisymmetric across edges");
+
+    /* move_index: route one quarter turn from a singular vertex to a
+     * regular one; only those two indices change. */
+    {
+        int32_t *orig = (int32_t *)malloc(3 * mt.face_count * sizeof(int32_t));
+        memcpy(orig, mt.matching, 3 * mt.face_count * sizeof(int32_t));
+        size_t a = sphere.vertex_count, b = sphere.vertex_count;
+        for (size_t v = 0; v < mt.vertex_count; ++v) {
+            if (a == sphere.vertex_count && mt.index[v] != 0) a = v;
+            if (b == sphere.vertex_count && v != a && mt.index[v] == 0) b = v;
+        }
+        check(a < sphere.vertex_count && b < sphere.vertex_count,
+              "move: found a singular and a regular vertex");
+        int32_t *delta = (int32_t *)calloc(mt.vertex_count, sizeof(int32_t));
+        delta[a] = 1;
+        delta[b] = -1;
+        geomlib_lcq_index_move *moves = nullptr;
+        size_t nm = 0;
+        check(geomlib_lcq_move_index(&sphere, mt.matching, delta, &moves, &nm) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "move: succeeds");
+        check(nm >= 1 && moves && moves[0].quarters == 1,
+              "move: one recorded move");
+        check(delta[a] == 0 && delta[b] == 0, "move: delta is consumed");
+        int32_t *moved_index = nullptr;
+        check(geomlib_lcq_field_index(&sphere, &ff, mt.matching, &moved_index) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "move: index recomputed");
+        bool only_pair = true;
+        long moved_sum = 0;
+        for (size_t v = 0; v < mt.vertex_count; ++v) {
+            moved_sum += moved_index[v];
+            int32_t want = mt.index[v] + (v == a ? -1 : 0) + (v == b ? 1 : 0);
+            if (moved_index[v] != want) only_pair = false;
+        }
+        std::printf("move: %zu edges, index %d->%d at %zu, %d->%d at %zu, sum %ld\n",
+                    moves ? moves[0].edges : 0, mt.index[a], moved_index[a], (size_t)a,
+                    mt.index[b], moved_index[b], (size_t)b, moved_sum);
+        check(only_pair, "move: only the two indices change");
+        check(moved_sum == 8, "move: index sum preserved");
+        size_t changed = 0;
+        for (size_t h = 0; h < 3 * mt.face_count; ++h)
+            changed += (size_t)std::abs(mt.matching[h] - orig[h]);
+        check(changed == 2 * (moves ? moves[0].edges : 0),
+              "move: matching stepped exactly along the path");
+        delta[a] = 1; /* nonzero sum */
+        check(geomlib_lcq_move_index(&sphere, mt.matching, delta, nullptr,
+                                     nullptr) == GEOMLIB_MESH_ERROR_INVALID,
+              "move: nonzero delta sum rejected");
+        free(delta);
+        free(orig);
+        free(moves);
+        free(moved_index);
+    }
     geomlib_lcq_matching_free(&mt);
 
     /* Torus: sum 0. */

@@ -242,6 +242,36 @@ int geomlib_lcq_field_matching(const geomlib_trimesh *mesh,
                                const geomlib_face_field *field,
                                geomlib_lcq_matching *out);
 
+/* Index in quarter turns for an existing matching (e.g. one edited by
+ * geomlib_lcq_move_index), without recomputing the matching. `*index_out`
+ * is newly allocated [vertex_count] and owned by the caller. Returns the
+ * same codes as geomlib_lcq_field_matching (GEOMLIB_MESH_ERROR_INVALID for
+ * NULL arguments, a face-count mismatch, out-of-range indices, or a
+ * non-finite matching entry). */
+int geomlib_lcq_field_index(const geomlib_trimesh *mesh,
+                            const geomlib_face_field *field,
+                            const int32_t *matching, int32_t **index_out);
+
+/* One unit of index routed along a shortest path of interior edges:
+ * `from` loses a quarter turn, `to` gains it, and `edges` half-edge pairs
+ * had their matching stepped (+1 forward, -1 twin). */
+typedef struct {
+    uint32_t from, to;
+    int32_t quarters;
+    size_t edges;
+} geomlib_lcq_index_move;
+
+/* Route index surplus along shortest (3D length) interior-edge paths so
+ * that each vertex's index changes by delta[v] (delta is updated to zero,
+ * its sum must be 0). Matching entries on the paths are stepped by the
+ * path direction. `*moves_out` is newly allocated and owned by the caller
+ * (may be NULL). Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, a
+ * nonzero delta sum, out-of-range vertices, or an unreachable pair (before
+ * modifying anything), GEOMLIB_MESH_ERROR_MEMORY on allocation failure. */
+int geomlib_lcq_move_index(const geomlib_trimesh *mesh, int32_t *matching,
+                           int32_t *delta, geomlib_lcq_index_move **moves_out,
+                           size_t *move_count_out);
+
 /* ============================================================================
  * Collars round openings
  *
