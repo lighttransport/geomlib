@@ -627,6 +627,15 @@ squared residuals in radians; cone-cut is the seam-edge count of
   strips) lowers irr further but regresses nonmanifold counts (field-64
   0->2, MIQ-64 1->5) and was rejected.
 
+  Tutte fallback boundary walk fixed: it was a vertex-keyed successor map,
+  which a boundary vertex occurring twice (a pinch beside a slit) breaks
+  (measured `isb=83 bnext=83 loops=0`, blend `alpha=0.0`). It now walks
+  directed boundary half-edges with a fan-following successor and splits a
+  pinched cycle into concentric circles (`loops=2 maxloop=24` on 16x8). The
+  Tutte map still has one flip on these fixtures, so the blend (which only
+  accepts a fold-free Tutte map) stays at `alpha=0.0` and all bench rows are
+  unchanged; the walk itself no longer fails.
+
   Ring measurement (prototype, `FQ_RING`, stage 0): closed dual cycles
   discovered by walking the combed field axis (face, axis state until a
   repeat; unsigned return axis+2 accepted), with the transverse period

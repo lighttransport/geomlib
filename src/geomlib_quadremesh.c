@@ -2971,73 +2971,186 @@ static int fq_tutte(const geomlib_trimesh *m, const uint8_t *isb,
         }
     {
         qm_edgeset es;
-        uint32_t *bnext = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
-        double *blen = (double *)malloc((V ? V : 1) * sizeof(double));
-        uint8_t *seen = (uint8_t *)calloc(V ? V : 1, 1);
-        size_t e, nloops = 0;
-        if (!bnext || !blen || !seen || qm_build_edges(m, &es) != GEOMLIB_MESH_SUCCESS) {
-            free(bnext); free(blen); free(seen);
+        fq_map dface, bdir;
+        uint32_t *bt = NULL, *bh = NULL, *bf = NULL, *succ = NULL, *seq = NULL;
+        uint8_t *bseen = NULL, *vseen = NULL, *placed = NULL;
+        double *bwl = NULL;
+        size_t nb = 0, e, nloops = 0, max_loop = 0;
+        memset(&dface, 0, sizeof(dface));
+        memset(&bdir, 0, sizeof(bdir));
+        if (qm_build_edges(m, &es) != GEOMLIB_MESH_SUCCESS) {
             free(cnt); free(off); free(nbr);
             return GEOMLIB_MESH_ERROR_MEMORY;
         }
-        for (i = 0; i < V; ++i) bnext[i] = UINT32_MAX;
+        for (e = 0; e < es.count; ++e)
+            if (es.edges[e].f0 != QM_INVALID && es.edges[e].f1 == QM_INVALID) ++nb;
+        bt = (uint32_t *)malloc((nb ? nb : 1) * sizeof(uint32_t));
+        bh = (uint32_t *)malloc((nb ? nb : 1) * sizeof(uint32_t));
+        bf = (uint32_t *)malloc((nb ? nb : 1) * sizeof(uint32_t));
+        succ = (uint32_t *)malloc((nb ? nb : 1) * sizeof(uint32_t));
+        seq = (uint32_t *)malloc((nb ? nb : 1) * sizeof(uint32_t));
+        bwl = (double *)malloc((nb ? nb : 1) * sizeof(double));
+        bseen = (uint8_t *)calloc(nb ? nb : 1, 1);
+        vseen = (uint8_t *)calloc(V ? V : 1, 1);
+        placed = (uint8_t *)calloc(V ? V : 1, 1);
+        if (!bt || !bh || !bf || !succ || !seq || !bwl || !bseen || !vseen || !placed ||
+            fq_map_init(&dface, 3 * F + 1, 1) != GEOMLIB_MESH_SUCCESS ||
+            fq_map_init(&bdir, (nb ? nb : 1) + 1, 1) != GEOMLIB_MESH_SUCCESS) {
+            free(bt); free(bh); free(bf); free(succ); free(seq); free(bwl); free(bseen); free(vseen);
+            fq_map_free(&dface);
+            fq_map_free(&bdir);
+            qm_edgeset_free(&es);
+            free(cnt); free(off); free(nbr);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        /* Directed half-edge -> face, and the boundary half-edges (directed as
+         * their face winds them). */
+        for (f = 0; f < F; ++f)
+            for (k = 0; k < 3; ++k) {
+                uint64_t key = ((uint64_t)m->indices[3 * f + k] << 32) |
+                               m->indices[3 * f + (k + 1) % 3];
+                int created = 0;
+                size_t sl = fq_map_slot(&dface, key, &created);
+                if (sl == SIZE_MAX) { free(bt); free(bh); free(bf); free(succ); free(seq); free(bwl); free(bseen); free(vseen); fq_map_free(&dface); fq_map_free(&bdir); qm_edgeset_free(&es); free(cnt); free(off); free(nbr); return GEOMLIB_MESH_ERROR_MEMORY; }
+                dface.val[sl] = (uint32_t)f;
+            }
+        nb = 0;
         for (e = 0; e < es.count; ++e) {
             const qm_edge *ed = &es.edges[e];
-            uint32_t a = UINT32_MAX, b = UINT32_MAX, x, y;
+            uint32_t x, y, a = UINT32_MAX, b = UINT32_MAX;
+            int k2;
             if (ed->f0 == QM_INVALID || ed->f1 != QM_INVALID) continue;
-            for (k = 0; k < 3; ++k) {
-                x = m->indices[3 * ed->f0 + k];
-                y = m->indices[3 * ed->f0 + (k + 1) % 3];
-                if (x == ed->v0 && y == ed->v1) { a = ed->v0; b = ed->v1; }
-                else if (x == ed->v1 && y == ed->v0) { a = ed->v1; b = ed->v0; }
+            for (k2 = 0; k2 < 3; ++k2) {
+                x = m->indices[3 * ed->f0 + k2];
+                y = m->indices[3 * ed->f0 + (k2 + 1) % 3];
+                if ((x == ed->v0 && y == ed->v1) || (x == ed->v1 && y == ed->v0)) { a = x; b = y; break; }
             }
             if (a == UINT32_MAX) continue;
-            bnext[a] = b;
-            blen[a] = (double)geomlib_vec3_length(
-                geomlib_vec3_sub(m->vertices[a], m->vertices[b]));
-        }
-        /* Place every boundary loop on a circle by arc length. The cut mesh is
-         * a disk, so there is normally exactly one loop; other loops (should
-         * not happen) go on concentric circles so the map stays finite. */
-        for (i = 0; i < V; ++i) {
-            uint32_t cur = (uint32_t)i, start;
-            size_t nloop = 0, t;
-            double total = 0.0, cum = 0.0;
-            if (!isb[i] || seen[i] || bnext[i] == UINT32_MAX) continue;
-            start = cur;
-            do {
-                seen[cur] = 1;
-                ++nloop;
-                total += blen[cur];
-                cur = bnext[cur];
-            } while (cur != start && cur != UINT32_MAX && nloop <= V);
-            if (cur != start || nloop == 0) continue;
+            bt[nb] = a;
+            bh[nb] = b;
+            bf[nb] = ed->f0;
+            bwl[nb] = (double)geomlib_vec3_length(geomlib_vec3_sub(m->vertices[a], m->vertices[b]));
             {
-                double radius = 1.0 / (double)(1 + nloops);
-                cur = start;
-                for (t = 0; t < nloop; ++t) {
-                    double ang = 2.0 * M_PI * (total > 1e-20 ? cum / total
-                                                              : (double)t / (double)nloop);
-                    u[cur] = radius * cos(ang);
-                    v[cur] = radius * sin(ang);
-                    cum += blen[cur];
-                    cur = bnext[cur];
-                    if (cur == UINT32_MAX) break;
+                int created = 0;
+                size_t sl = fq_map_slot(&bdir, ((uint64_t)a << 32) | b, &created);
+                if (sl == SIZE_MAX) { free(bt); free(bh); free(bf); free(succ); free(seq); free(bwl); free(bseen); free(vseen); fq_map_free(&dface); fq_map_free(&bdir); qm_edgeset_free(&es); free(cnt); free(off); free(nbr); return GEOMLIB_MESH_ERROR_MEMORY; }
+                bdir.val[sl] = (uint32_t)nb;
+            }
+            ++nb;
+        }
+        /* Successor of a boundary half-edge: walk the fan at its head until
+         * the boundary is met again. This is a per-half-edge walk, so a pinch
+         * vertex (occurring twice on the boundary) is handled correctly. */
+        for (e = 0; e < nb; ++e) {
+            uint32_t a = bt[e], b = bh[e], f2 = bf[e], c;
+            succ[e] = UINT32_MAX;
+            for (;;) {
+                int k2, found = 0;
+                size_t sl, sl2;
+                for (k2 = 0; k2 < 3; ++k2) {
+                    uint32_t x = m->indices[3 * f2 + k2], y = m->indices[3 * f2 + (k2 + 1) % 3], z = m->indices[3 * f2 + (k2 + 2) % 3];
+                    if ((x == a && y == b) || (x == b && y == a)) { c = z; found = 1; break; }
+                }
+                if (!found) break;
+                sl = fq_map_find(&dface, ((uint64_t)b << 32) | c);
+                if (sl == SIZE_MAX) break;
+                {
+                    int k3, is_bnd = 0;
+                    for (k3 = 0; k3 < 3 && !is_bnd; ++k3) {
+                        uint32_t x = m->indices[3 * f2 + k3], y = m->indices[3 * f2 + (k3 + 1) % 3];
+                        if ((x == b && y == c) || (x == c && y == b)) {
+                            size_t ee;
+                            for (ee = 0; ee < es.count; ++ee) {
+                                const qm_edge *ed2 = &es.edges[ee];
+                                if (ed2->f1 != QM_INVALID) continue;
+                                if ((ed2->v0 == b && ed2->v1 == c) || (ed2->v0 == c && ed2->v1 == b)) { is_bnd = 1; break; }
+                            }
+                        }
+                    }
+                    if (is_bnd) {
+                        size_t slb = fq_map_find(&bdir, ((uint64_t)b << 32) | c);
+                        if (slb != SIZE_MAX) succ[e] = bdir.val[slb];
+                        break;
+                    }
+                }
+                sl2 = fq_map_find(&dface, ((uint64_t)c << 32) | b);
+                if (sl2 == SIZE_MAX) break;
+                f2 = dface.val[sl2];
+                a = c;
+            }
+        }
+        /* Place each closing boundary loop on a circle by arc length. A
+         * loop that repeats a vertex (a pinch, e.g. beside a slit) is split
+         * there into two loops on concentric circles; a vertex already placed
+         * keeps its outer position. */
+        for (e = 0; e < nb; ++e) {
+            size_t cur = e, nloop = 0, t;
+            int closed = 0;
+            int32_t *first = NULL;
+            size_t split_i = 0, split_j = 0;
+            if (bseen[e] || succ[e] == UINT32_MAX) continue;
+            memset(vseen, 0, V ? V : 1);
+            first = (int32_t *)malloc((V ? V : 1) * sizeof(int32_t));
+            if (!first) continue;
+            for (t = 0; t < V; ++t) first[t] = -1;
+            for (;;) {
+                bseen[cur] = 1;
+                if (first[bt[cur]] >= 0) { split_i = (size_t)first[bt[cur]]; split_j = nloop; }
+                else first[bt[cur]] = (int32_t)nloop;
+                seq[nloop++] = (uint32_t)cur;
+                if (succ[cur] == e) { closed = 1; break; }
+                if (succ[cur] == UINT32_MAX || bseen[succ[cur]] || nloop > nb) break;
+                cur = succ[cur];
+            }
+            free(first);
+            if (!closed) continue;
+            {
+                size_t starts[2], lens[2], nparts = 1, pi;
+                starts[0] = 0;
+                lens[0] = nloop;
+                if (split_j > split_i) {
+                    starts[0] = split_i;
+                    lens[0] = split_j - split_i;
+                    starts[1] = split_j;
+                    lens[1] = nloop - (split_j - split_i);
+                    nparts = 2;
+                    if (lens[1] > lens[0]) {
+                        size_t ts = starts[0], tl = lens[0];
+                        starts[0] = starts[1]; lens[0] = lens[1];
+                        starts[1] = ts; lens[1] = tl;
+                    }
+                }
+                for (pi = 0; pi < nparts; ++pi) {
+                    size_t n2 = lens[pi];
+                    double total = 0.0, cum = 0.0;
+                    double radius;
+                    if (n2 < 3) continue;
+                    if (n2 > max_loop) max_loop = n2;
+                    radius = 1.0 / (double)(1 + nloops);
+                    for (t = 0; t < n2; ++t) total += bwl[seq[(starts[pi] + t) % nloop]];
+                    for (t = 0; t < n2; ++t) {
+                        size_t h2 = seq[(starts[pi] + t) % nloop];
+                        double ang = 2.0 * M_PI * (total > 1e-20 ? cum / total : (double)t / (double)n2);
+                        if (!placed[bt[h2]]) {
+                            u[bt[h2]] = radius * cos(ang);
+                            v[bt[h2]] = radius * sin(ang);
+                            placed[bt[h2]] = 1;
+                        }
+                        cum += bwl[h2];
+                    }
+                    ++nloops;
                 }
             }
-            ++nloops;
         }
         if (getenv("FQ_DEBUG")) {
-            size_t isbn = 0, bn = 0;
-            for (i = 0; i < V; ++i) {
-                isbn += isb[i] ? 1 : 0;
-                bn += bnext[i] != UINT32_MAX ? 1 : 0;
-            }
-            fprintf(stderr, "fq: tutte V=%zu isb=%zu bnext=%zu loops=%zu\n", V, isbn, bn, nloops);
+            size_t isbn = 0;
+            for (i = 0; i < V; ++i) isbn += isb[i] ? 1 : 0;
+            fprintf(stderr, "fq: tutte V=%zu isb=%zu bedges=%zu loops=%zu maxloop=%zu\n",
+                    V, isbn, nb, nloops, max_loop);
         }
-        free(bnext);
-        free(blen);
-        free(seen);
+        free(bt); free(bh); free(bf); free(succ); free(seq); free(bwl); free(bseen); free(vseen); free(placed);
+        fq_map_free(&dface);
+        fq_map_free(&bdir);
         qm_edgeset_free(&es);
     }
     for (iter = 0; iter < 20000; ++iter) {
