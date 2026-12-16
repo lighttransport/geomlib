@@ -12,11 +12,13 @@
  *    (unit, tangent, sign-flip robust) on triangles and quads.
  */
 #include <geomlib/geomlib_lcqremesh.h>
+#include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 static int failures = 0;
@@ -755,6 +757,105 @@ static void test_curvature_blend(void)
     geomlib_trimesh_free(&cyl);
 }
 
+static void test_collar(void)
+{
+    const int N = 16, R = 6;
+    geomlib_trimesh cyl = make_open_cylinder(N, R);
+    geomlib_boundary_loops loops = geomlib_extract_boundary_loops(&cyl);
+    check(loops.loop_count == 2, "collar: two rim loops");
+    geomlib_lcq_collar_source sources[2] = {};
+    for (size_t l = 0; l < loops.loop_count && l < 2; ++l) {
+        sources[l].vertices = loops.loops[l].vertices;
+        sources[l].vertex_count = loops.loops[l].vertex_count;
+        sources[l].levels = 1;
+    }
+    geomlib_lcq_collar collar = {};
+    check(geomlib_lcq_collar_build(&cyl, sources, 2, nullptr, 1.0,
+                                   &collar) == GEOMLIB_MESH_SUCCESS,
+          "collar: build succeeds");
+    check(collar.face_count == cyl.triangle_count, "collar: face count");
+    check(collar.band_count > 0, "collar: band non-empty");
+    check(collar.margin_count > 0, "collar: margin non-empty");
+    bool near_rim = true;
+    for (size_t t = 0; t < cyl.triangle_count; ++t) {
+        if (!collar.band[t]) continue;
+        geomlib_vec3 c = face_centroid(cyl, t);
+        if (c.z > 1.0f && c.z < 0.4f * (float)(R - 1) - 1.0f) near_rim = false;
+    }
+    std::printf("collar: band=%zu margin=%zu\n", collar.band_count,
+                collar.margin_count);
+    check(near_rim, "collar: band hugs the rims");
+
+    /* Through align: axial field turns circumferential inside the band;
+     * collar NULL is exactly align_boundary; levels 0 is a no-op. */
+    geomlib_lcq_boundary_options opts = {};
+    opts.h = 0.4;
+    opts.near_steps = 0.0; /* keep align's own near band out of the way */
+    opts.far_weight = 10.0;
+    opts.near_weight = 0.01;
+    opts.rim_weight = 1e4;
+    geomlib_face_field fa = geomlib_face_field_create(cyl.triangle_count);
+    geomlib_face_field fb = geomlib_face_field_create(cyl.triangle_count);
+    geomlib_face_field fc = geomlib_face_field_create(cyl.triangle_count);
+    for (size_t i = 0; i < fa.face_count; ++i) {
+        fa.directions[i] = geomlib_vec3_create(0.0f, 0.0f, 1.0f);
+        fa.confidence[i] = 1.0f;
+    }
+    memcpy(fb.directions, fa.directions, fa.face_count * sizeof(geomlib_vec3));
+    memcpy(fc.directions, fa.directions, fa.face_count * sizeof(geomlib_vec3));
+    check(geomlib_face_field_align_boundary_collars(&cyl, &fa, &opts, nullptr,
+                                                     0.0) ==
+              GEOMLIB_MESH_SUCCESS,
+          "collar: align with NULL collar succeeds");
+    check(geomlib_face_field_align_boundary(&cyl, &fb, &opts) ==
+              GEOMLIB_MESH_SUCCESS,
+          "collar: plain align succeeds");
+    bool same = true;
+    for (size_t i = 0; i < fa.face_count; ++i)
+        if (fa.directions[i].x != fb.directions[i].x ||
+            fa.directions[i].y != fb.directions[i].y ||
+            fa.directions[i].z != fb.directions[i].z)
+            same = false;
+    check(same, "collar: NULL collar matches align_boundary bitwise");
+
+    check(geomlib_face_field_align_boundary_collars(&cyl, &fc, &opts, &collar,
+                                                     100.0) ==
+              GEOMLIB_MESH_SUCCESS,
+          "collar: align with collar succeeds");
+    float band_circ = 1.0f;
+    for (size_t t = 0; t < cyl.triangle_count; ++t)
+        if (collar.band[t])
+            band_circ = std::min(
+                band_circ, circumferential_dot(fc.directions[t],
+                                               face_centroid(cyl, t)));
+    std::printf("collar: band circumferential min=%.3f\n", band_circ);
+    check(band_circ > 0.9f, "collar: band faces follow the rings");
+
+    geomlib_lcq_collar zero = {};
+    check(geomlib_lcq_collar_build(&cyl, sources, 0, nullptr, 1.0, &zero) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "collar: zero sources rejected");
+    check(geomlib_lcq_collar_build(&cyl, sources, 2, nullptr, 0.0, &zero) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "collar: non-positive smoothing rejected");
+    geomlib_lcq_collar_source bad = sources[0];
+    bad.vertices = nullptr;
+    check(geomlib_lcq_collar_build(&cyl, &bad, 1, nullptr, 1.0, &zero) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "collar: NULL source vertices rejected");
+    check(geomlib_face_field_align_boundary_collars(&cyl, &fc, &opts, &collar,
+                                                    -1.0) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "collar: negative collar weight rejected");
+
+    geomlib_lcq_collar_free(&collar);
+    geomlib_face_field_free(&fa);
+    geomlib_face_field_free(&fb);
+    geomlib_face_field_free(&fc);
+    geomlib_boundary_loops_free(&loops);
+    geomlib_trimesh_free(&cyl);
+}
+
 static void test_rosy(void)
 {
     const char *path = "test_lcqremesh_tmp.rosy";
@@ -817,6 +918,7 @@ int main(void)
     test_face_field_smooth();
     test_boundary_align();
     test_curvature_blend();
+    test_collar();
     test_rosy();
 
     if (failures != 0) {

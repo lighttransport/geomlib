@@ -211,6 +211,72 @@ int geomlib_face_field_blend_curvature(const geomlib_trimesh *mesh,
                                        size_t *taken_count);
 
 /* ============================================================================
+ * Collars round openings
+ *
+ * Rings of faces round every opening (concentric level sets of the heat
+ * distance to the opening's rim) with the field turned to run along the
+ * rings, so the field is round the hole before it meets the boundary.
+ * ============================================================================ */
+
+/* One collar source: the rim vertices of an opening (e.g. one loop from
+ * geomlib_extract_boundary_loops) and the number of rings (`levels`, the
+ * LCQ collar size k; 0 disables this source). */
+typedef struct {
+    const uint32_t *vertices;
+    size_t vertex_count;
+    int32_t levels;
+} geomlib_lcq_collar_source;
+
+/* Extracted collar band. `direction` is the ring-following angle in each
+ * face's own frame (geomlib_face_field frame convention), valid where band. */
+typedef struct {
+    uint8_t *band;      /* [F] faces inside the collar (level < 1) */
+    uint8_t *margin;    /* [F] one ring outside the collar */
+    double *direction;  /* [F] angle, valid where band */
+    size_t face_count;
+    size_t band_count;
+    size_t margin_count;
+} geomlib_lcq_collar;
+
+void geomlib_lcq_collar_free(geomlib_lcq_collar *c);
+
+/*
+ * Build the collar bands and ring directions for `sources`. Per face and
+ * source: level = mean(heat distance at the corners) / (levels * reach),
+ * reach = mean local edge length (or `local_edge_length` when given), with
+ * heat time = collar_smoothing * mean_edge^2. A face belongs to the source
+ * with the smallest level; it is in the band when level < 1 and the
+ * distance gradient is strong (> 0.5), and in the margin for
+ * 1 <= level < 1 + 3/levels. The direction is the level-set direction
+ * (normal cross gradient) in the face frame.
+ *
+ * Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, no usable
+ * sources, or out-of-range indices; GEOMLIB_MESH_ERROR_MEMORY on
+ * allocation failure. `out` is overwritten (freed first) and left zeroed
+ * on error.
+ */
+int geomlib_lcq_collar_build(const geomlib_trimesh *mesh,
+                             const geomlib_lcq_collar_source *sources,
+                             size_t source_count,
+                             const float *local_edge_length,
+                             double collar_smoothing,
+                             geomlib_lcq_collar *out);
+
+/*
+ * Boundary alignment with a collar: as geomlib_face_field_align_boundary,
+ * plus collar band faces pulled with weight `collar_weight` toward the
+ * ring-following direction and margin faces nearly free (near_weight).
+ * `opts` follows geomlib_face_field_align_boundary; `collar` may be NULL
+ * (then this is exactly geomlib_face_field_align_boundary).
+ * Returns the same error codes as geomlib_face_field_align_boundary
+ * (GEOMLIB_MESH_ERROR_INVALID on CG non-convergence or mismatched sizes).
+ */
+int geomlib_face_field_align_boundary_collars(
+    const geomlib_trimesh *mesh, geomlib_face_field *field,
+    const geomlib_lcq_boundary_options *opts,
+    const geomlib_lcq_collar *collar, double collar_weight);
+
+/* ============================================================================
  * Closed loops of a quad mesh
  * ============================================================================ */
 

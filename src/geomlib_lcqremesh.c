@@ -11,6 +11,7 @@
  */
 
 #include "geomlib/geomlib_lcqremesh.h"
+#include "geomlib/geomlib_geodesic.h"
 #include "geomlib/geomlib_kdtree.h"
 #include "geomlib/geomlib_sparse.h"
 
@@ -1697,9 +1698,11 @@ double geomlib_lcq_target_edge_length(const geomlib_trimesh *mesh,
     return sqrt(area / (double)target_quads);
 }
 
-int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
-                                      geomlib_face_field *field,
-                                      const geomlib_lcq_boundary_options *opts)
+static int lcq_align_impl(const geomlib_trimesh *mesh,
+                          geomlib_face_field *field,
+                          const geomlib_lcq_boundary_options *opts,
+                          const geomlib_lcq_collar *collar,
+                          double collar_weight)
 {
     geomlib_lcq_boundary_options o;
     lcq_halfedges he;
@@ -1717,7 +1720,8 @@ int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
     if (!opts) return GEOMLIB_MESH_ERROR_INVALID;
     o = *opts;
     if (!(o.h > 0.0) || !(o.near_steps >= 0.0) || !(o.far_weight >= 0.0) ||
-        !(o.near_weight >= 0.0) || !(o.rim_weight >= 0.0))
+        !(o.near_weight >= 0.0) || !(o.rim_weight >= 0.0) ||
+        !(collar_weight >= 0.0))
         return GEOMLIB_MESH_ERROR_INVALID;
     rc = lcq_validate_face_field_mesh(mesh, field);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
@@ -1788,6 +1792,14 @@ int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
             if (got == 1 && (double)dist < o.near_steps * o.h)
                 w = o.near_weight;
         }
+        if (collar && collar->band_count > 0 && !is_rim[i]) {
+            if (collar->band[i]) {
+                w = collar_weight;
+                target = collar->direction[i];
+            } else if (collar->margin[i]) {
+                w = o.near_weight;
+            }
+        }
         weights[i] = he.valid[i] ? w : 0.0;
         tre[i] = cos(4.0 * target);
         tim[i] = sin(4.0 * target);
@@ -1797,11 +1809,18 @@ int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
     rc = lcq_power_solve(&he, weights, tre, tim, 1, zre, zim);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     memcpy(new_dirs, field->directions, nf * sizeof(geomlib_vec3));
-    /* Branch reference: rim faces -> rim direction, others -> current. */
+    /* Branch reference: rim faces -> rim direction, collar band faces ->
+     * ring direction, others -> current. */
     memcpy(ref_dirs, field->directions, nf * sizeof(geomlib_vec3));
-    for (i = 0; i < nf; ++i)
+    for (i = 0; i < nf; ++i) {
         if (is_rim[i] && geomlib_vec3_length(rim_vec[i]) >= LCQ_EPS)
             ref_dirs[i] = rim_vec[i];
+        else if (collar && collar->band_count > 0 && collar->band[i] &&
+                 he.valid[i])
+            ref_dirs[i] = geomlib_vec3_add(
+                geomlib_vec3_mul(he.e1[i], (float)cos(collar->direction[i])),
+                geomlib_vec3_mul(he.e2[i], (float)sin(collar->direction[i])));
+    }
     lcq_dirs_from_z(&he, zre, zim, ref_dirs, new_dirs);
     memcpy(field->directions, new_dirs, nf * sizeof(geomlib_vec3));
     rc = GEOMLIB_MESH_SUCCESS;
@@ -1821,6 +1840,208 @@ done:
     free(new_dirs);
     free(rim_vec);
     free(ref_dirs);
+    lcq_halfedges_free(&he);
+    return rc;
+}
+
+int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
+                                      geomlib_face_field *field,
+                                      const geomlib_lcq_boundary_options *opts)
+{
+    return lcq_align_impl(mesh, field, opts, NULL, 0.0);
+}
+
+int geomlib_face_field_align_boundary_collars(
+    const geomlib_trimesh *mesh, geomlib_face_field *field,
+    const geomlib_lcq_boundary_options *opts,
+    const geomlib_lcq_collar *collar, double collar_weight)
+{
+    if (!collar) return lcq_align_impl(mesh, field, opts, NULL, 0.0);
+    if (!mesh || collar->face_count != mesh->triangle_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (collar->band_count > 0 &&
+        (!collar->band || !collar->margin || !collar->direction))
+        return GEOMLIB_MESH_ERROR_INVALID;
+    return lcq_align_impl(mesh, field, opts, collar, collar_weight);
+}
+
+void geomlib_lcq_collar_free(geomlib_lcq_collar *c)
+{
+    if (!c) return;
+    free(c->band);
+    free(c->margin);
+    free(c->direction);
+    memset(c, 0, sizeof(*c));
+}
+
+int geomlib_lcq_collar_build(const geomlib_trimesh *mesh,
+                             const geomlib_lcq_collar_source *sources,
+                             size_t source_count,
+                             const float *local_edge_length,
+                             double collar_smoothing,
+                             geomlib_lcq_collar *out)
+{
+    lcq_halfedges he;
+    geomlib_lcq_collar res;
+    size_t nf, i, s;
+    double *best = NULL, *width = NULL;
+    geomlib_vec3 *grad = NULL;
+    float *local = NULL;
+    float mean_edge;
+    int rc;
+    size_t usable = 0;
+
+    if (!mesh || !sources || source_count == 0 || !out ||
+        !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (!(collar_smoothing > 0.0)) return GEOMLIB_MESH_ERROR_INVALID;
+    nf = mesh->triangle_count;
+    for (i = 0; i < 3 * nf; ++i)
+        if ((size_t)mesh->indices[i] >= mesh->vertex_count)
+            return GEOMLIB_MESH_ERROR_INVALID;
+    for (s = 0; s < source_count; ++s) {
+        size_t k;
+        if (sources[s].vertex_count == 0 || !sources[s].vertices)
+            return GEOMLIB_MESH_ERROR_INVALID;
+        for (k = 0; k < sources[s].vertex_count; ++k)
+            if ((size_t)sources[s].vertices[k] >= mesh->vertex_count)
+                return GEOMLIB_MESH_ERROR_INVALID;
+        if (sources[s].levels > 0) ++usable;
+    }
+    geomlib_lcq_collar_free(out);
+    if (usable == 0) return GEOMLIB_MESH_SUCCESS;
+
+    memset(&he, 0, sizeof(he));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    memset(&res, 0, sizeof(res));
+    res.face_count = nf;
+    res.band = (uint8_t *)calloc(nf, sizeof(uint8_t));
+    res.margin = (uint8_t *)calloc(nf, sizeof(uint8_t));
+    res.direction = (double *)calloc(nf, sizeof(double));
+    best = (double *)malloc(nf * sizeof(double));
+    width = (double *)malloc(nf * sizeof(double));
+    grad = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    local = (float *)malloc(mesh->vertex_count * sizeof(float));
+    if (!res.band || !res.margin || !res.direction || !best || !width ||
+        !grad || !local) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    mean_edge = geomlib_compute_mean_edge_length_for_geodesic(mesh);
+    /* Local edge length per vertex (mean incident edge), or the caller's. */
+    if (local_edge_length) {
+        memcpy(local, local_edge_length, mesh->vertex_count * sizeof(float));
+    } else {
+        float *total = (float *)calloc(mesh->vertex_count, sizeof(float));
+        uint32_t *count = (uint32_t *)calloc(mesh->vertex_count, sizeof(uint32_t));
+        if (!total || !count) {
+            free(total);
+            free(count);
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto done;
+        }
+        for (i = 0; i < 3 * nf; ++i) {
+            uint32_t a = mesh->indices[i];
+            uint32_t b = mesh->indices[3 * (i / 3) + (i % 3 + 1) % 3];
+            float len = geomlib_vec3_length(
+                geomlib_vec3_sub(mesh->vertices[b], mesh->vertices[a]));
+            total[a] += len;
+            count[a] += 1;
+        }
+        for (i = 0; i < mesh->vertex_count; ++i)
+            local[i] = count[i] ? total[i] / (float)count[i] : mean_edge;
+        free(total);
+        free(count);
+    }
+    for (i = 0; i < nf; ++i) {
+        best[i] = 1e300;
+        width[i] = 1.0;
+        grad[i] = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+    }
+    for (s = 0; s < source_count; ++s) {
+        geomlib_geodesic_distances dist = geomlib_geodesic_create(mesh->vertex_count);
+        float tstep = (float)((double)collar_smoothing * (double)mean_edge *
+                              (double)mean_edge);
+        if (sources[s].levels <= 0) continue;
+        if (dist.distances == NULL) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto done;
+        }
+        rc = geomlib_compute_geodesic_heat(mesh, sources[s].vertices,
+                                           sources[s].vertex_count, tstep,
+                                           &dist);
+        if (rc != 0) {
+            geomlib_geodesic_free(&dist);
+            rc = GEOMLIB_MESH_ERROR_INVALID;
+            goto done;
+        }
+        for (i = 0; i < nf; ++i) {
+            const uint32_t *idx = &mesh->indices[3 * i];
+            double dmean = ((double)dist.distances[idx[0]] +
+                            (double)dist.distances[idx[1]] +
+                            (double)dist.distances[idx[2]]) / 3.0;
+            double reach = ((double)local[idx[0]] + (double)local[idx[1]] +
+                            (double)local[idx[2]]) / 3.0;
+            double level;
+            if (reach < 1e-9) reach = 1e-9;
+            level = dmean / ((double)sources[s].levels * reach);
+            if (level < best[i]) {
+                geomlib_vec3 p0 = mesh->vertices[idx[0]];
+                geomlib_vec3 p1 = mesh->vertices[idx[1]];
+                geomlib_vec3 p2 = mesh->vertices[idx[2]];
+                geomlib_vec3 g = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+                int k;
+                best[i] = level;
+                width[i] = (double)sources[s].levels;
+                for (k = 0; k < 3; ++k) {
+                    uint32_t vi = idx[k];
+                    geomlib_vec3 ea = geomlib_vec3_sub(
+                        mesh->vertices[idx[(k + 1) % 3]],
+                        mesh->vertices[idx[(k + 2) % 3]]);
+                    g = geomlib_vec3_add(
+                        g, geomlib_vec3_mul(geomlib_vec3_cross(he.nrm[i], ea),
+                                            (double)dist.distances[vi]));
+                }
+                /* |cross(p1-p0, p2-p0)| = twice the area. */
+                {
+                    double twice_area = (double)geomlib_vec3_length(
+                        geomlib_vec3_cross(geomlib_vec3_sub(p1, p0),
+                                           geomlib_vec3_sub(p2, p0)));
+                    if (twice_area > 1e-12)
+                        grad[i] = geomlib_vec3_div(g, (float)twice_area);
+                    else
+                        grad[i] = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+                }
+            }
+        }
+        geomlib_geodesic_free(&dist);
+    }
+    for (i = 0; i < nf; ++i) {
+        float glen;
+        if (!he.valid[i]) continue;
+        glen = geomlib_vec3_length(grad[i]);
+        if (best[i] < 1.0 && best[i] >= 0.0 && glen > 0.5f) {
+            geomlib_vec3 along = geomlib_vec3_cross(he.nrm[i], grad[i]);
+            res.band[i] = 1;
+            ++res.band_count;
+            res.direction[i] = atan2((double)geomlib_vec3_dot(along, he.e2[i]),
+                                     (double)geomlib_vec3_dot(along, he.e1[i]));
+        }
+        if ((best[i] >= 1.0 && best[i] < 1.0 + 3.0 / (width[i] > 0.0 ? width[i] : 1.0))) {
+            res.margin[i] = 1;
+            ++res.margin_count;
+        }
+    }
+    *out = res;
+    memset(&res, 0, sizeof(res));
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(best);
+    free(width);
+    free(grad);
+    free(local);
+    geomlib_lcq_collar_free(&res);
     lcq_halfedges_free(&he);
     return rc;
 }

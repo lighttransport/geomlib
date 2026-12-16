@@ -85,8 +85,39 @@ reference (geomlib fields are line representatives mod pi, unlike upstream's
   semantics. Test: low-confidence band switches circumferential→axial,
   taken count exact, `share=0` no-op, missing confidence rejected.
 
-Still not landed: collars/plates, dipole cancellation, rim clearance,
-symmetry-held faces, and the loop-constrained MIQ parameterization itself.
+### Collar stage (landed)
+
+`geomlib_lcq_collar_build` (rings round openings) and
+`geomlib_face_field_align_boundary_collars`:
+
+- Per collar source (a rim loop, e.g. from `geomlib_extract_boundary_loops`,
+  plus its ring count `levels` = LCQ collar size k), the heat distance is
+  solved with `geomlib_compute_geodesic_heat` at time
+  `collar_smoothing * mean_edge^2`. Per face:
+  `level = mean(d) / (levels * reach)` with `reach` the mean local edge
+  length (or a caller-supplied per-vertex length); the face joins the
+  nearest source by level.
+- `band` = level < 1 and |grad d| > 0.5 (the face gradient is the standard
+  per-triangle gradient of a vertex field); `margin` = 1 <= level < 1+3/levels.
+  The ring-following target direction is `n x grad d` in the face frame.
+- In the shared power solve: rim held (1e4), band weight 100 to the ring
+  direction, margin 0.01, near band (Euclidean) 0.01, far 10. The pi/2
+  branch reference is rim direction > ring direction > current direction.
+- Open-cylinder test (levels 1, two rims): band 64 faces hugging both rims,
+  margin 96, band faces turn circumferential with min |dot| 0.998; a NULL
+  collar reproduces `geomlib_face_field_align_boundary` bitwise; invalid
+  arguments rejected.
+
+Design notes for the rest of the repair chain (`docs` internal): the
+remaining stages (dipole cancellation, rim clearance, protrusion collars)
+need a per-face matching/index layer (`matching[h] = round((theta_f - theta_g
+- kappa)/ (pi/2))`, vertex index, `move_index` along shortest paths,
+`_prescribe` refit) that geomlib does not have yet for face fields. Rim
+clearance is the simpler consumer and should precede dipole cancellation.
+
+Still not landed: plates/symmetry-held faces, dipole cancellation, rim
+clearance, protrusion collars, and the loop-constrained MIQ parameterization
+itself.
 
 ## Compare/verify harness (`tools/quad_compare`)
 
