@@ -9131,6 +9131,49 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                             fprintf(stderr, "fq: rings=%zu max|transverse period|=%.6g max|circ|=%.6g\n",
                                     rr, mp, mc);
                     }
+                    /* Diagnostic: dump the final cut-mesh UV and seam pairs
+                     * for offline extraction experiments (FQ_DUMP_UV=prefix
+                     * writes prefix.mesh, prefix.uv and prefix.pairs). */
+                    if (getenv("FQ_DUMP_UV")) {
+                        const char *prefix = getenv("FQ_DUMP_UV");
+                        char path[1024];
+                        FILE *mf, *ufp, *pfp;
+                        snprintf(path, sizeof(path), "%s.mesh", prefix);
+                        mf = fopen(path, "w");
+                        snprintf(path, sizeof(path), "%s.uv", prefix);
+                        ufp = fopen(path, "w");
+                        snprintf(path, sizeof(path), "%s.pairs", prefix);
+                        pfp = fopen(path, "w");
+                        if (mf && ufp && pfp) {
+                            size_t i2, f2, pi2;
+                            fprintf(mf, "%zu %zu\n", V, cut.triangle_count);
+                            for (i2 = 0; i2 < V; ++i2)
+                                fprintf(mf, "%.9g %.9g %.9g %u\n",
+                                        (double)cut.vertices[i2].x,
+                                        (double)cut.vertices[i2].y,
+                                        (double)cut.vertices[i2].z,
+                                        orig[i2]);
+                            for (f2 = 0; f2 < cut.triangle_count; ++f2)
+                                fprintf(mf, "%u %u %u\n",
+                                        cut.indices[3 * f2],
+                                        cut.indices[3 * f2 + 1],
+                                        cut.indices[3 * f2 + 2]);
+                            for (i2 = 0; i2 < V; ++i2)
+                                fprintf(ufp, "%.17g %.17g\n",
+                                        (double)lscm.uvs[i2].x,
+                                        (double)lscm.uvs[i2].y);
+                            fprintf(pfp, "%zu\n", np);
+                            for (pi2 = 0; pi2 < np; ++pi2)
+                                fprintf(pfp, "%u %u %u %u %d %u %u\n",
+                                        pairs[pi2].a0, pairs[pi2].b0,
+                                        pairs[pi2].a1, pairs[pi2].b1,
+                                        (int)pairs[pi2].k,
+                                        pairs[pi2].orig_a, pairs[pi2].orig_b);
+                        }
+                        if (mf) fclose(mf);
+                        if (ufp) fclose(ufp);
+                        if (pfp) fclose(pfp);
+                    }
                     hard_seam_applied = 1;
                     free(pairs);
                 }
