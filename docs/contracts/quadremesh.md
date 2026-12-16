@@ -627,6 +627,26 @@ squared residuals in radians; cone-cut is the seam-edge count of
   strips) lowers irr further but regresses nonmanifold counts (field-64
   0->2, MIQ-64 1->5) and was rejected.
 
+  Exit-criteria status, gated path `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_QEX=1`
+  (fresh bench runs at HEAD 7bc2315; exit = closed manifold, chi as the
+  surface's, interior valence 4 except cones):
+
+  | fixture | row | measured | topology | valence |
+  |---|---|---|---|---|
+  | sphere-16x8 | field | Q=49 chi=0 bnd=6 irr=13 | fail (open) | fail |
+  | sphere-16x8 | MIQ | Q=327 chi=2 closed irr=147 jacmin 0 | pass | fail |
+  | sphere-64x32 | field | Q=2491 chi=-4 bnd=18 irr=964 | fail | fail |
+  | sphere-64x32 | MIQ | Q=3377 chi=0 nm=1 closed irr=1350 | fail (handle) | fail |
+  | torus-16x8 | MIQ | Q=235 chi=2 closed irr=42 | fail (chi must be 0) | fail |
+  | genus-2 | MIQ | Q=4928 chi=2 closed irr=201 | fail (chi must be -2) | fail |
+
+  Blockers in evidence order: (1) genus>0 has no proper cut on the gated
+  path (torus hard-seam residual 13 with 20/78 conflicts, QEx seam
+  unmatched 1032) - P2b plus a closed-input weld; (2) the sphere pocket
+  flips come from the DSU solve (residual 0, untangle stuck because folded
+  triangles have pinned corners); (3) fan centers from degenerate ncorn>=5
+  walks (irr 147 on MIQ-16).
+
   Tutte fallback boundary walk fixed: it was a vertex-keyed successor map,
   which a boundary vertex occurring twice (a pinch beside a slit) breaks
   (measured `isb=83 bnext=83 loops=0`, blend `alpha=0.0`). It now walks
