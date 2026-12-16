@@ -633,11 +633,12 @@ squared residuals in radians; cone-cut is the seam-edge count of
 
   | fixture | row | measured | topology | valence |
   |---|---|---|---|---|
-  | sphere-16x8 | field | Q=49 chi=0 bnd=6 irr=13 | fail (open) | fail |
-  | sphere-16x8 | MIQ | Q=312 chi=2 closed irr=73 jacmin 5.0e-4 (prints 0.000) | pass | fail |
-  | sphere-64x32 | field | Q=2491 chi=-4 bnd=18 irr=964 | fail | fail |
-  | sphere-64x32 | MIQ | Q=3377 chi=0 nm=1 closed irr=1350 | fail (handle) | fail |
-  | torus-16x8 | MIQ | Q=235 chi=2 closed irr=42 | fail (chi must be 0) | fail |
+  | sphere-16x8 | field | Q=49 chi=0 bnd=6 irr=10 jacmin 0.024 | fail (open) | fail |
+  | sphere-16x8 | MIQ | Q=311 chi=2 closed irr=72 jacmin 5.0e-4 (prints 0.000) | pass | fail |
+  | sphere-64x32 | field | Q=2363 chi=-4 bnd=18 irr=404 | fail | fail |
+  | sphere-64x32 | MIQ | Q=3234 chi=-2 bnd=6 irr=576 | fail (open) | fail |
+  | torus-16x8 | field | Q=11942 chi=0 closed jac=0 (runaway map) | fail | fail |
+  | torus-16x8 | MIQ | Q=352 chi=-4 bnd=12 irr=103 | fail (chi must be 0) | fail |
   | genus-2 | MIQ | Q=4928 chi=2 closed irr=201 | fail (chi must be -2) | fail |
 
   Blockers in evidence order: (1) genus>0 has no proper cut on the gated
