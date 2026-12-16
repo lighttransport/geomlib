@@ -267,6 +267,14 @@ static void report(const char *fixture, const char *path, geomlib_quadmesh *q,
     if (geomlib_quadmesh_validate(q, &vst) != GEOMLIB_MESH_SUCCESS)
         std::printf(" INVALID");
     std::printf("\n");
+    if (std::getenv("FQ_HIST")) {
+        std::fprintf(stderr, "fq: hist %s %s V=%zu Q=%zu T=%zu val:", fixture, path,
+                     st.vertex_count, st.quad_count, st.triangle_count);
+        for (int vi = 0; vi < 16; ++vi)
+            if (st.valence_histogram[vi])
+                std::fprintf(stderr, " %d:%u", vi, st.valence_histogram[vi]);
+        std::fprintf(stderr, " irr=%zu\n", st.irregular_vertices);
+    }
 }
 
 static void run(const Fixture &fx) {
