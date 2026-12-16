@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -522,6 +523,238 @@ static void test_face_field_smooth(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* Open triangulated cylinder: N around, R rings, axis +z, radius 1. */
+static geomlib_trimesh make_open_cylinder(int N, int R)
+{
+    geomlib_trimesh m = {};
+    m.vertex_count = (size_t)(N * R);
+    m.triangle_count = (size_t)(2 * N * (R - 1));
+    m.vertices = (geomlib_vec3 *)malloc(m.vertex_count * sizeof(geomlib_vec3));
+    m.indices = (uint32_t *)malloc(3 * m.triangle_count * sizeof(uint32_t));
+    for (int r = 0; r < R; ++r)
+        for (int i = 0; i < N; ++i) {
+            float a = 2.0f * kPi * (float)i / (float)N;
+            m.vertices[r * N + i] =
+                geomlib_vec3_create(std::cos(a), std::sin(a), 0.4f * (float)r);
+        }
+    size_t t = 0;
+    for (int r = 0; r < R - 1; ++r)
+        for (int i = 0; i < N; ++i) {
+            uint32_t a = (uint32_t)(r * N + i);
+            uint32_t b = (uint32_t)(r * N + (i + 1) % N);
+            uint32_t c = (uint32_t)((r + 1) * N + i);
+            uint32_t d = (uint32_t)((r + 1) * N + (i + 1) % N);
+            m.indices[t++] = a; m.indices[t++] = b; m.indices[t++] = c;
+            m.indices[t++] = b; m.indices[t++] = d; m.indices[t++] = c;
+        }
+    return m;
+}
+
+static geomlib_vec3 face_centroid(const geomlib_trimesh &m, size_t t)
+{
+    return geomlib_vec3_div(
+        geomlib_vec3_add(
+            geomlib_vec3_add(m.vertices[m.indices[3 * t]],
+                             m.vertices[m.indices[3 * t + 1]]),
+            m.vertices[m.indices[3 * t + 2]]),
+        3.0f);
+}
+
+static float circumferential_dot(geomlib_vec3 dir, geomlib_vec3 centroid)
+{
+    float len = std::sqrt(centroid.x * centroid.x + centroid.y * centroid.y);
+    geomlib_vec3 circ;
+    if (len < 1e-9f) return 0.0f;
+    circ = geomlib_vec3_create(-centroid.y / len, centroid.x / len, 0.0f);
+    return std::fabs(geomlib_vec3_dot(dir, circ));
+}
+
+static void test_boundary_align(void)
+{
+    const int N = 16, R = 6;
+    geomlib_trimesh cyl = make_open_cylinder(N, R);
+    geomlib_face_field ff = geomlib_face_field_create(cyl.triangle_count);
+    for (size_t i = 0; i < ff.face_count; ++i) {
+        ff.directions[i] = geomlib_vec3_create(0.0f, 0.0f, 1.0f); /* axial */
+        ff.confidence[i] = 1.0f;
+    }
+    geomlib_lcq_boundary_options opts = {};
+    opts.h = 0.4;
+    opts.near_steps = 2.0;
+    opts.far_weight = 10.0;
+    opts.near_weight = 0.01;
+    opts.rim_weight = 1e4;
+    check(geomlib_face_field_align_boundary(&cyl, &ff, &opts) ==
+              GEOMLIB_MESH_SUCCESS,
+          "align: succeeds on open cylinder");
+    float rim_min = 1.0f, far_axial_min = 1.0f;
+    for (size_t t = 0; t < ff.face_count; ++t) {
+        geomlib_vec3 c = face_centroid(cyl, t);
+        /* Rim face = has an edge with both endpoints on a boundary ring. */
+        bool rim = false;
+        for (int k = 0; k < 3; ++k) {
+            int r0 = cyl.indices[3 * t + k] / (uint32_t)N;
+            int r1 = cyl.indices[3 * t + (k + 1) % 3] / (uint32_t)N;
+            if ((r0 == 0 && r1 == 0) || (r0 == R - 1 && r1 == R - 1)) rim = true;
+        }
+        bool far = !rim && c.z > 0.61f && c.z < 1.39f;
+        if (rim) {
+            float d = circumferential_dot(ff.directions[t], c);
+            if (d < rim_min) rim_min = d;
+        } else if (far) {
+            float d = std::fabs(ff.directions[t].z);
+            if (d < far_axial_min) far_axial_min = d;
+        }
+    }
+    std::printf("align: rim circumferential min=%.3f far axial min=%.3f\n",
+                rim_min, far_axial_min);
+    check(rim_min > 0.9f, "align: rim faces follow the boundary");
+    check(far_axial_min > 0.5f, "align: far faces stay axial");
+
+    /* Invalid h rejected, field untouched. */
+    geomlib_vec3 before = ff.directions[0];
+    opts.h = 0.0;
+    check(geomlib_face_field_align_boundary(&cyl, &ff, &opts) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "align: h<=0 rejected");
+    check(ff.directions[0].x == before.x && ff.directions[0].z == before.z,
+          "align: field untouched on error");
+    check(geomlib_face_field_align_boundary(&cyl, &ff, nullptr) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "align: NULL opts rejected");
+
+    /* Closed mesh: no-op. */
+    geomlib_trimesh sphere = {};
+    geomlib_create_sphere(&sphere, 1.0f, 8, 6);
+    geomlib_face_field sf = geomlib_face_field_create(sphere.triangle_count);
+    for (size_t i = 0; i < sf.face_count; ++i)
+        sf.directions[i] = geomlib_vec3_create(1.0f, 0.0f, 0.0f);
+    opts.h = 0.3;
+    check(geomlib_face_field_align_boundary(&sphere, &sf, &opts) ==
+              GEOMLIB_MESH_SUCCESS,
+          "align: closed mesh succeeds");
+    check(sf.directions[0].x == 1.0f && sf.directions[0].y == 0.0f,
+          "align: closed mesh unchanged");
+    geomlib_face_field_free(&sf);
+    geomlib_trimesh_free(&sphere);
+    geomlib_face_field_free(&ff);
+    geomlib_trimesh_free(&cyl);
+}
+
+static void test_curvature_blend(void)
+{
+    const int N = 16, R = 6;
+    geomlib_trimesh cyl = make_open_cylinder(N, R);
+    /* Raw curvature field on the cylinder: circumferential principal dirs. */
+    geomlib_face_field curv = geomlib_face_field_create(0);
+    check(geomlib_face_field_curvature(&cyl, &curv, 5, 1e6) ==
+              GEOMLIB_MESH_SUCCESS,
+          "curvature: succeeds on cylinder");
+    check(curv.face_count == cyl.triangle_count, "curvature: face count");
+    /* On a cylinder the dihedral tensor's dominant eigenvector is axial:
+     * edges along the axis are the ones across which the normal turns. */
+    float axial_mean = 0.0f;
+    std::vector<float> certs;
+    for (size_t t = 0; t < curv.face_count; ++t) {
+        axial_mean += std::fabs(curv.directions[t].z);
+        certs.push_back(curv.confidence[t]);
+        check(curv.confidence[t] >= 0.0f && curv.confidence[t] <= 1.0f,
+              "curvature: certainty in [0,1]");
+    }
+    axial_mean /= (float)curv.face_count;
+    std::sort(certs.begin(), certs.end());
+    float cert_med = certs[certs.size() / 2];
+    std::printf("curvature: mean |axial|=%.3f median certainty=%.3f\n",
+                axial_mean, cert_med);
+    check(axial_mean > 0.8f, "curvature: principal dirs are axial");
+    check(cert_med > 0.2f, "curvature: median certainty positive");
+    geomlib_face_field_free(&curv);
+
+    /* Blend: circumferential input field, low confidence in the middle
+     * band; taken faces must switch to the axial curvature directions. */
+    geomlib_face_field ff = geomlib_face_field_create(cyl.triangle_count);
+    std::vector<geomlib_vec3> orig_dirs;
+    size_t band = 0;
+    for (size_t t = 0; t < ff.face_count; ++t) {
+        geomlib_vec3 c = face_centroid(cyl, t);
+        float len = std::sqrt(c.x * c.x + c.y * c.y);
+        geomlib_vec3 circ = len > 1e-9f
+                                ? geomlib_vec3_create(-c.y / len, c.x / len, 0.0f)
+                                : geomlib_vec3_create(1.0f, 0.0f, 0.0f);
+        ff.directions[t] = circ;
+        orig_dirs.push_back(circ);
+        bool mid = c.z > 0.81f && c.z < 1.21f;
+        ff.confidence[t] = mid ? 0.1f : 1.0f;
+        if (mid) ++band;
+    }
+    std::vector<uint8_t> taken(ff.face_count, 0);
+    size_t taken_count = 0;
+    check(geomlib_face_field_blend_curvature(&cyl, &ff, 0.15f, 5,
+                                             taken.data(), &taken_count) ==
+              GEOMLIB_MESH_SUCCESS,
+          "blend: succeeds");
+    check(taken_count == band, "blend: taken count equals band");
+    bool band_axial = true, rest_same = true;
+    for (size_t t = 0; t < ff.face_count; ++t) {
+        if (taken[t]) {
+            if (std::fabs(ff.directions[t].z) < 0.75f) band_axial = false;
+        } else {
+            if (!(ff.directions[t].x == orig_dirs[t].x &&
+                  ff.directions[t].y == orig_dirs[t].y &&
+                  ff.directions[t].z == orig_dirs[t].z))
+                rest_same = false;
+        }
+    }
+    check(band_axial, "blend: taken faces become axial (curvature)");
+    check(rest_same, "blend: untaken faces bitwise unchanged");
+
+    /* share==0 no-op; missing confidence rejected. */
+    geomlib_face_field axial = geomlib_face_field_create(cyl.triangle_count);
+    for (size_t i = 0; i < axial.face_count; ++i) {
+        axial.directions[i] = geomlib_vec3_create(0.0f, 0.0f, 1.0f);
+        axial.confidence[i] = 0.5f;
+    }
+    size_t tc = 99;
+    check(geomlib_face_field_blend_curvature(&cyl, &axial, 0.0f, 5, nullptr,
+                                             &tc) == GEOMLIB_MESH_SUCCESS &&
+              tc == 0,
+          "blend: share 0 is a no-op");
+    free(axial.confidence);
+    axial.confidence = nullptr;
+    check(geomlib_face_field_blend_curvature(&cyl, &axial, 0.25f, 5, nullptr,
+                                             nullptr) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "blend: missing confidence rejected");
+    geomlib_face_field_free(&axial);
+
+    /* Sphere (umbilic): no crash, confidences sane. */
+    geomlib_trimesh sphere = {};
+    geomlib_create_sphere(&sphere, 1.0f, 8, 6);
+    geomlib_face_field sc = geomlib_face_field_create(0);
+    check(geomlib_face_field_curvature(&sphere, &sc, 3, 1e6) ==
+              GEOMLIB_MESH_SUCCESS,
+          "curvature: sphere does not crash");
+    bool unit_or_zero = true;
+    for (size_t t = 0; t < sc.face_count; ++t) {
+        float len = geomlib_vec3_length(sc.directions[t]);
+        if (len > 1e-3f && std::fabs(len - 1.0f) > 1e-3f) unit_or_zero = false;
+        if (!(sc.confidence[t] >= 0.0f && sc.confidence[t] <= 1.0f))
+            unit_or_zero = false;
+    }
+    check(unit_or_zero, "curvature: sphere dirs unit-or-zero, conf in range");
+    geomlib_face_field_free(&sc);
+    geomlib_trimesh_free(&sphere);
+
+    check(geomlib_lcq_target_edge_length(&cyl, 160) > 0.2 &&
+              geomlib_lcq_target_edge_length(&cyl, 160) < 0.35,
+          "target edge length sane");
+    check(geomlib_lcq_target_edge_length(nullptr, 10) == 0.0,
+          "target edge length NULL mesh");
+
+    geomlib_face_field_free(&ff);
+    geomlib_trimesh_free(&cyl);
+}
+
 static void test_rosy(void)
 {
     const char *path = "test_lcqremesh_tmp.rosy";
@@ -582,6 +815,8 @@ int main(void)
     test_box_nonmanifold_sphere();
     test_face_field();
     test_face_field_smooth();
+    test_boundary_align();
+    test_curvature_blend();
     test_rosy();
 
     if (failures != 0) {

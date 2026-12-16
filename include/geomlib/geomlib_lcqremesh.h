@@ -136,6 +136,81 @@ int geomlib_face_field_smooth(const geomlib_trimesh *mesh,
                               geomlib_face_field *field, int iterations);
 
 /* ============================================================================
+ * LCQ field repair: boundary alignment and curvature blend
+ *
+ * Both stages share a "power solve": with per-face frames (e1,e2) and the
+ * connection angle kappa across each interior edge (neighbour frame carried
+ * by shortest-arc rotation), minimize over complex z_f = exp(4i*theta_f)
+ *   sum_edges |z_f - exp(4i*kappa) z_g|^2 + sum_f w_f |z_f - target_f|^2
+ * assembled as a real 2F SPD system and solved by Jacobi PCG. Output
+ * directions are cos(theta)*e1 + sin(theta)*e2 with theta = angle(z)/4.
+ * Faces where |z| vanishes (singularities) keep their input direction.
+ * The field is modified only on success; on any error it is unchanged.
+ * ============================================================================ */
+
+/* h = sqrt(total_area / target_quads); 0 on invalid arguments. */
+double geomlib_lcq_target_edge_length(const geomlib_trimesh *mesh,
+                                      size_t target_quads);
+
+/*
+ * Options for geomlib_face_field_align_boundary (required; h has no
+ * default). LCQ defaults: near_steps=4, far_weight=10, near_weight=0.01,
+ * rim_weight=1e4. h must be > 0.
+ */
+typedef struct {
+    double h;             /* target edge length (quad size) */
+    double near_steps;    /* rim band width, in multiples of h */
+    double far_weight;    /* weight of faces outside the rim band */
+    double near_weight;   /* weight of faces within near_steps*h of the rim */
+    double rim_weight;    /* weight of rim faces (targets = rim direction) */
+} geomlib_lcq_boundary_options;
+
+/*
+ * Align a per-face field with the mesh boundary (LCQ repair stage): rim
+ * faces are held to their boundary-edge direction, faces within
+ * near_steps*h (Euclidean centroid distance) of the rim are nearly free,
+ * all other faces keep weight far_weight toward their current direction.
+ * One power solve. A closed mesh (no boundary) is a no-op success.
+ * Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, h <= 0, negative
+ * weights/steps, a face_count mismatch, or CG non-convergence;
+ * GEOMLIB_MESH_ERROR_MEMORY on allocation failure.
+ */
+int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
+                                      geomlib_face_field *field,
+                                      const geomlib_lcq_boundary_options *opts);
+
+/*
+ * Curvature-aligned field: per-face principal curvature directions from
+ * the dihedral tensor S += |e|*beta_e*(ehat ehat^T) accumulated per vertex
+ * (summed over corners per face), largest-|eigenvalue| eigenvector, solved
+ * through the power system with weights = certainty^2 (certainty = relative
+ * eigenvalue gap in [0,1]) and rim faces held at held_weight to their rim
+ * direction. `out` receives the field with confidence := certainty.
+ * iterations/held_weight defaults upstream are 5 / 1e6.
+ * Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, iterations < 1,
+ * held_weight <= 0, or CG non-convergence; GEOMLIB_MESH_ERROR_MEMORY on
+ * allocation failure. `out` is unchanged on error.
+ */
+int geomlib_face_field_curvature(const geomlib_trimesh *mesh,
+                                 geomlib_face_field *out, int iterations,
+                                 double held_weight);
+
+/*
+ * Blend: replace directions on faces whose confidence is at or below the
+ * `share` quantile of all confidences (linear-interpolation quantile,
+ * hard switch, upstream semantics) with the curvature field's directions.
+ * Untaken faces are bitwise unchanged. share == 0 is a no-op success.
+ * confidence must be present. taken_out (optional, face_count bytes) and
+ * taken_count (optional) report the replaced mask.
+ * Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, missing
+ * confidence, share outside [0,1], or CG non-convergence.
+ */
+int geomlib_face_field_blend_curvature(const geomlib_trimesh *mesh,
+                                       geomlib_face_field *field, float share,
+                                       int iterations, uint8_t *taken_out,
+                                       size_t *taken_count);
+
+/* ============================================================================
  * Closed loops of a quad mesh
  * ============================================================================ */
 

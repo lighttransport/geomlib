@@ -11,7 +11,10 @@
  */
 
 #include "geomlib/geomlib_lcqremesh.h"
+#include "geomlib/geomlib_kdtree.h"
+#include "geomlib/geomlib_sparse.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1260,4 +1263,834 @@ done:
     free(wsum);
     free(valid);
     return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * LCQ field repair: shared power-solve infrastructure
+ *
+ * Per-face frames (e1 tangent of the first edge, e2 = n x e1), a half-edge
+ * table with opposite entries and canonical interior edges, connection
+ * angles kappa (neighbour frame carried by shortest-arc rotation), and a
+ * real 2F SPD assembly of  sum_edges |z_f - R(4k) z_g|^2 + sum_f w_f |z_f -
+ * target_f|^2  solved with the sparse Jacobi PCG.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint64_t key;
+    uint32_t face;
+    uint32_t corner;
+} lcq_he_entry;
+
+static int lcq_cmp_he(const void *pa, const void *pb)
+{
+    const lcq_he_entry *a = (const lcq_he_entry *)pa;
+    const lcq_he_entry *b = (const lcq_he_entry *)pb;
+    if (a->key < b->key) return -1;
+    if (a->key > b->key) return 1;
+    if (a->face < b->face) return -1;
+    if (a->face > b->face) return 1;
+    if (a->corner < b->corner) return -1;
+    if (a->corner > b->corner) return 1;
+    return 0;
+}
+
+typedef struct {
+    size_t nf;
+    size_t ne;                 /* canonical interior edges */
+    int32_t *opp;              /* [3*nf] twin entry index (face*3+corner), -1 = boundary */
+    uint32_t *ea, *eb;         /* [ne] faces */
+    uint32_t *etail, *ehead;   /* [ne] shared edge endpoints (a's tail->head) */
+    double *kappa;             /* [ne] angle carrying eb's frame into ea's frame */
+    geomlib_vec3 *nrm, *e1, *e2;
+    unsigned char *valid;
+} lcq_halfedges;
+
+static void lcq_halfedges_free(lcq_halfedges *he)
+{
+    free(he->opp);
+    free(he->ea);
+    free(he->eb);
+    free(he->etail);
+    free(he->ehead);
+    free(he->kappa);
+    free(he->nrm);
+    free(he->e1);
+    free(he->e2);
+    free(he->valid);
+    memset(he, 0, sizeof(*he));
+}
+
+/* Shortest-arc rotation of v carrying unit normal `from` onto `to`. */
+static geomlib_vec3 lcq_carry(geomlib_vec3 v, geomlib_vec3 from, geomlib_vec3 to)
+{
+    geomlib_vec3 axis = geomlib_vec3_cross(from, to);
+    float sl = geomlib_vec3_length(axis);
+    float c = geomlib_vec3_dot(from, to);
+    geomlib_vec3 k;
+    float theta, sn;
+    if (c < -1.0f) c = -1.0f;
+    if (c > 1.0f) c = 1.0f;
+    if (sl < 1e-9f) {
+        /* Same normal, or antipodal (v is tangent, so rotating pi about v
+         * itself carries `from` to -from and fixes v). */
+        return v;
+    }
+    k = geomlib_vec3_div(axis, sl);
+    theta = acosf(c);
+    sn = sinf(theta);
+    return geomlib_vec3_add(
+        geomlib_vec3_add(geomlib_vec3_mul(v, cosf(theta)),
+                         geomlib_vec3_mul(geomlib_vec3_cross(k, v), sn)),
+        geomlib_vec3_mul(k, geomlib_vec3_dot(k, v) * (1.0f - cosf(theta))));
+}
+
+/* Build frames + half-edge table. Indices must already be validated. */
+static int lcq_halfedges_build(const geomlib_trimesh *mesh, lcq_halfedges *he)
+{
+    size_t nf = mesh->triangle_count;
+    size_t i, k;
+    lcq_he_entry *entries = NULL;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    memset(he, 0, sizeof(*he));
+    he->nf = nf;
+    he->opp = (int32_t *)malloc(3 * nf * sizeof(int32_t));
+    he->ea = (uint32_t *)malloc(3 * nf * sizeof(uint32_t));
+    he->eb = (uint32_t *)malloc(3 * nf * sizeof(uint32_t));
+    he->etail = (uint32_t *)malloc(3 * nf * sizeof(uint32_t));
+    he->ehead = (uint32_t *)malloc(3 * nf * sizeof(uint32_t));
+    he->kappa = (double *)malloc(3 * nf * sizeof(double));
+    he->nrm = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    he->e1 = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    he->e2 = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    he->valid = (unsigned char *)malloc(nf * sizeof(unsigned char));
+    entries = (lcq_he_entry *)malloc(3 * nf * sizeof(lcq_he_entry));
+    if (!he->opp || !he->ea || !he->eb || !he->etail || !he->ehead ||
+        !he->kappa || !he->nrm || !he->e1 || !he->e2 || !he->valid ||
+        !entries)
+        goto done;
+    for (i = 0; i < 3 * nf; ++i) he->opp[i] = -1;
+
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *idx = &mesh->indices[3 * i];
+        geomlib_vec3 t;
+        float len;
+        he->valid[i] = 0;
+        if (!lcq_face_normal(mesh->vertices, idx, 3, &he->nrm[i])) continue;
+        t = geomlib_vec3_sub(mesh->vertices[idx[1]], mesh->vertices[idx[0]]);
+        t = lcq_project_tangent(t, he->nrm[i]);
+        len = geomlib_vec3_length(t);
+        if (len < LCQ_EPS) {
+            t = geomlib_vec3_sub(mesh->vertices[idx[2]],
+                                 mesh->vertices[idx[0]]);
+            t = lcq_project_tangent(t, he->nrm[i]);
+            len = geomlib_vec3_length(t);
+        }
+        if (len < LCQ_EPS) continue;
+        he->e1[i] = geomlib_vec3_div(t, len);
+        he->e2[i] = geomlib_vec3_cross(he->nrm[i], he->e1[i]);
+        he->valid[i] = 1;
+    }
+
+    for (i = 0; i < nf; ++i) {
+        for (k = 0; k < 3; ++k) {
+            uint32_t tail = mesh->indices[3 * i + k];
+            uint32_t head = mesh->indices[3 * i + (k + 1) % 3];
+            uint32_t lo = tail < head ? tail : head;
+            uint32_t hi = tail < head ? head : tail;
+            entries[3 * i + k].key = ((uint64_t)lo << 32) | (uint64_t)hi;
+            entries[3 * i + k].face = (uint32_t)i;
+            entries[3 * i + k].corner = (uint32_t)k;
+        }
+    }
+    qsort(entries, 3 * nf, sizeof(*entries), lcq_cmp_he);
+    for (i = 0; i < 3 * nf;) {
+        size_t j = i + 1;
+        while (j < 3 * nf && entries[j].key == entries[i].key) ++j;
+        if (j - i >= 2 && entries[i].face != entries[i + 1].face) {
+            uint32_t fa = entries[i].face, fb = entries[i + 1].face;
+            uint32_t ca = entries[i].corner, cb = entries[i + 1].corner;
+            size_t e = he->ne++;
+            he->opp[3 * (size_t)fa + ca] = (int32_t)(3 * (size_t)fb + cb);
+            he->opp[3 * (size_t)fb + cb] = (int32_t)(3 * (size_t)fa + ca);
+            he->ea[e] = fa;
+            he->eb[e] = fb;
+            he->etail[e] = mesh->indices[3 * (size_t)fa + ca];
+            he->ehead[e] = mesh->indices[3 * (size_t)fa + (ca + 1) % 3];
+        }
+        i = j;
+    }
+    for (k = 0; k < he->ne; ++k) {
+        geomlib_vec3 carried;
+        he->kappa[k] = 0.0;
+        if (!he->valid[he->ea[k]] || !he->valid[he->eb[k]]) continue;
+        carried = lcq_carry(he->e1[he->eb[k]], he->nrm[he->eb[k]],
+                            he->nrm[he->ea[k]]);
+        he->kappa[k] = atan2((double)geomlib_vec3_dot(carried, he->e2[he->ea[k]]),
+                             (double)geomlib_vec3_dot(carried, he->e1[he->ea[k]]));
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(entries);
+    if (rc != GEOMLIB_MESH_SUCCESS) lcq_halfedges_free(he);
+    return rc;
+}
+
+/*
+ * Power-solve core. weights/targets are per face; target_re/target_im are
+ * unit complex targets (only phases matter). z_re/z_im carry the initial
+ * guess in and the solution out. iterations > 1 re-solves with the target
+ * replaced by the renormalized previous solution (curvature semantics).
+ * Faces with weight <= 0 get a floor weight so the system stays SPD.
+ */
+static int lcq_power_solve(const lcq_halfedges *he, const double *weights,
+                           const double *target_re, const double *target_im,
+                           int iterations, double *z_re, double *z_im)
+{
+    size_t nf = he->nf, ne = he->ne, i, e, ntr = 0;
+    uint32_t *rows = NULL, *cols = NULL;
+    double *vals = NULL;
+    geomlib_spmat mat;
+    double *tre = NULL, *tim = NULL, *x = NULL, *b = NULL;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    int it;
+
+    if (nf > (size_t)UINT32_MAX / 4) return GEOMLIB_MESH_ERROR_MEMORY;
+    rows = (uint32_t *)malloc((12 * ne + 2 * nf) * sizeof(uint32_t));
+    cols = (uint32_t *)malloc((12 * ne + 2 * nf) * sizeof(uint32_t));
+    vals = (double *)malloc((12 * ne + 2 * nf) * sizeof(double));
+    tre = (double *)malloc(nf * sizeof(double));
+    tim = (double *)malloc(nf * sizeof(double));
+    x = (double *)malloc(2 * nf * sizeof(double));
+    b = (double *)malloc(2 * nf * sizeof(double));
+    if (!rows || !cols || !vals || !tre || !tim || !x || !b) goto done;
+    memcpy(tre, target_re, nf * sizeof(double));
+    memcpy(tim, target_im, nf * sizeof(double));
+
+    for (e = 0; e < ne; ++e) {
+        uint32_t f = he->ea[e], g = he->eb[e];
+        double ang4 = 4.0 * he->kappa[e];
+        double c = cos(ang4), s = sin(ang4);
+        uint32_t f2 = 2 * f, g2 = 2 * g;
+        /* f block: I ; g block: I */
+        rows[ntr] = f2; cols[ntr] = f2; vals[ntr++] = 1.0;
+        rows[ntr] = f2 + 1; cols[ntr] = f2 + 1; vals[ntr++] = 1.0;
+        rows[ntr] = g2; cols[ntr] = g2; vals[ntr++] = 1.0;
+        rows[ntr] = g2 + 1; cols[ntr] = g2 + 1; vals[ntr++] = 1.0;
+        /* -R at (f,g) */
+        rows[ntr] = f2; cols[ntr] = g2; vals[ntr++] = -c;
+        rows[ntr] = f2; cols[ntr] = g2 + 1; vals[ntr++] = s;
+        rows[ntr] = f2 + 1; cols[ntr] = g2; vals[ntr++] = -s;
+        rows[ntr] = f2 + 1; cols[ntr] = g2 + 1; vals[ntr++] = -c;
+        /* -R^T at (g,f) */
+        rows[ntr] = g2; cols[ntr] = f2; vals[ntr++] = -c;
+        rows[ntr] = g2; cols[ntr] = f2 + 1; vals[ntr++] = -s;
+        rows[ntr] = g2 + 1; cols[ntr] = f2; vals[ntr++] = s;
+        rows[ntr] = g2 + 1; cols[ntr] = f2 + 1; vals[ntr++] = -c;
+    }
+    for (i = 0; i < nf; ++i) {
+        double w = weights[i] > 0.0 ? weights[i] : 1e-12;
+        rows[ntr] = (uint32_t)(2 * i); cols[ntr] = (uint32_t)(2 * i);
+        vals[ntr++] = w;
+        rows[ntr] = (uint32_t)(2 * i + 1); cols[ntr] = (uint32_t)(2 * i + 1);
+        vals[ntr++] = w;
+    }
+    {
+        geomlib_spmat empty;
+        memset(&empty, 0, sizeof(empty));
+        mat = empty;
+    }
+    if (geomlib_spmat_from_triplets(rows, cols, vals, ntr, 2 * nf, 2 * nf,
+                                    &mat) != GEOMLIB_SPARSE_SUCCESS) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    free(rows); rows = NULL;
+    free(cols); cols = NULL;
+    free(vals); vals = NULL;
+
+    for (i = 0; i < nf; ++i) {
+        x[2 * i] = z_re[i];
+        x[2 * i + 1] = z_im[i];
+    }
+    {
+        geomlib_sparse_solve_params params = geomlib_sparse_solve_params_default();
+        /* 1e-8 (not 1e-10): the normal-equation form squares the graph
+         * Laplacian conditioning; 1e-10 stalls PCG on closed meshes. */
+        params.tolerance = 1e-8;
+        params.max_iterations = (int)(200 + 20 * (2 * nf > 100000 ? 100000 : 2 * nf));
+        params.use_jacobi = true;
+        for (it = 0; it < iterations; ++it) {
+            int src;
+            for (i = 0; i < nf; ++i) {
+                double w = weights[i] > 0.0 ? weights[i] : 1e-12;
+                b[2 * i] = w * tre[i];
+                b[2 * i + 1] = w * tim[i];
+            }
+            src = geomlib_solve_cg_sparse(&mat, b, x, &params);
+            if (src == GEOMLIB_SPARSE_ERROR_MEMORY) {
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto done;
+            }
+            if (src != GEOMLIB_SPARSE_SUCCESS) {
+                rc = GEOMLIB_MESH_ERROR_INVALID;
+                goto done;
+            }
+            for (i = 0; i < nf; ++i) {
+                z_re[i] = x[2 * i];
+                z_im[i] = x[2 * i + 1];
+            }
+            if (it + 1 < iterations) {
+                for (i = 0; i < nf; ++i) {
+                    double len = hypot(z_re[i], z_im[i]);
+                    if (len > 1e-12) {
+                        tre[i] = z_re[i] / len;
+                        tim[i] = z_im[i] / len;
+                    }
+                }
+            }
+        }
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(rows);
+    free(cols);
+    free(vals);
+    free(tre);
+    free(tim);
+    free(x);
+    free(b);
+    if (mat.rowptr) geomlib_spmat_free(&mat);
+    return rc;
+}
+
+/* theta of a direction in face f's frame; 0 when unusable. */
+static double lcq_dir_angle(const lcq_halfedges *he, size_t f,
+                            geomlib_vec3 dir, int *ok)
+{
+    geomlib_vec3 p = lcq_project_tangent(dir, he->nrm[f]);
+    *ok = geomlib_vec3_length(p) >= LCQ_EPS;
+    if (!*ok) return 0.0;
+    return atan2((double)geomlib_vec3_dot(p, he->e2[f]),
+                 (double)geomlib_vec3_dot(p, he->e1[f]));
+}
+
+/*
+ * Write back directions from z. z encodes a 4-fold (cross) direction, so
+ * theta = angle(z)/4 is only defined modulo pi/2; geomlib face fields are
+ * line representatives (mod pi), so the branch
+ * theta + k*pi/2 closest to reference[f] is chosen (reference NULL or
+ * degenerate -> k = 0). Faces with invalid frames or |z|~0 keep
+ * reference[f] when given.
+ */
+static void lcq_dirs_from_z(const lcq_halfedges *he, const double *z_re,
+                            const double *z_im,
+                            const geomlib_vec3 *reference,
+                            geomlib_vec3 *out)
+{
+    size_t i;
+    const double pi = acos(-1.0);
+    for (i = 0; i < he->nf; ++i) {
+        double len = hypot(z_re[i], z_im[i]);
+        double theta;
+        if (!he->valid[i] || len < 1e-12) {
+            if (reference) out[i] = reference[i];
+            continue;
+        }
+        theta = atan2(z_im[i], z_re[i]) / 4.0;
+        if (reference) {
+            int ok = 0;
+            double ref_ang = lcq_dir_angle(he, i, reference[i], &ok);
+            if (ok) {
+                double k = floor((ref_ang - theta) / (pi / 2.0) + 0.5);
+                theta += k * (pi / 2.0);
+            }
+        }
+        out[i] = geomlib_vec3_add(
+            geomlib_vec3_mul(he->e1[i], (float)cos(theta)),
+            geomlib_vec3_mul(he->e2[i], (float)sin(theta)));
+    }
+}
+
+/* Per-face rim flag + rim complex target sums (exp(4i*angle) sums).
+ * rim_vec (optional) receives the sign-aligned sum of rim edge unit
+ * directions per rim face (zero when none/cancelling). */
+static int lcq_rim_targets(const geomlib_trimesh *mesh,
+                           const lcq_halfedges *he, unsigned char *is_rim,
+                           double *rim_re, double *rim_im,
+                           geomlib_vec3 *centroid, geomlib_vec3 *rim_vec)
+{
+    size_t nf = he->nf, i, k;
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *idx = &mesh->indices[3 * i];
+        geomlib_vec3 acc = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+        is_rim[i] = 0;
+        rim_re[i] = 0.0;
+        rim_im[i] = 0.0;
+        centroid[i] = geomlib_vec3_div(
+            geomlib_vec3_add(geomlib_vec3_add(mesh->vertices[idx[0]],
+                                              mesh->vertices[idx[1]]),
+                             mesh->vertices[idx[2]]),
+            3.0f);
+        if (!he->valid[i]) continue;
+        for (k = 0; k < 3; ++k) {
+            geomlib_vec3 dir;
+            double a;
+            int ok;
+            if (he->opp[3 * i + k] >= 0) continue;
+            is_rim[i] = 1;
+            dir = geomlib_vec3_sub(mesh->vertices[idx[(k + 1) % 3]],
+                                   mesh->vertices[idx[k]]);
+            a = lcq_dir_angle(he, i, dir, &ok);
+            if (ok) {
+                float dl = geomlib_vec3_length(dir);
+                geomlib_vec3 u;
+                rim_re[i] += cos(4.0 * a);
+                rim_im[i] += sin(4.0 * a);
+                if (dl >= LCQ_EPS) {
+                    u = geomlib_vec3_div(dir, dl);
+                    if (geomlib_vec3_dot(u, acc) < 0.0f)
+                        u = geomlib_vec3_mul(u, -1.0f);
+                    acc = geomlib_vec3_add(acc, u);
+                }
+            }
+        }
+        if (rim_vec) {
+            float al = geomlib_vec3_length(acc);
+            rim_vec[i] = al >= LCQ_EPS ? geomlib_vec3_div(acc, al)
+                                       : geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+        }
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static int lcq_validate_face_field_mesh(const geomlib_trimesh *mesh,
+                                        const geomlib_face_field *field)
+{
+    size_t i;
+    if (!mesh || !field || !field->directions) return GEOMLIB_MESH_ERROR_INVALID;
+    if (field->face_count != mesh->triangle_count)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (mesh->triangle_count == 0) return GEOMLIB_MESH_SUCCESS;
+    if (!mesh->vertices || !mesh->indices) return GEOMLIB_MESH_ERROR_INVALID;
+    for (i = 0; i < 3 * mesh->triangle_count; ++i)
+        if ((size_t)mesh->indices[i] >= mesh->vertex_count)
+            return GEOMLIB_MESH_ERROR_INVALID;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+double geomlib_lcq_target_edge_length(const geomlib_trimesh *mesh,
+                                      size_t target_quads)
+{
+    size_t i;
+    double area = 0.0;
+    if (!mesh || !mesh->vertices || !mesh->indices || target_quads == 0)
+        return 0.0;
+    for (i = 0; i < mesh->triangle_count; ++i) {
+        geomlib_vec3 a = mesh->vertices[mesh->indices[3 * i]];
+        geomlib_vec3 b = mesh->vertices[mesh->indices[3 * i + 1]];
+        geomlib_vec3 c = mesh->vertices[mesh->indices[3 * i + 2]];
+        area += 0.5 * (double)geomlib_vec3_length(
+            geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a)));
+    }
+    if (!(area > 0.0) || !isfinite(area)) return 0.0;
+    return sqrt(area / (double)target_quads);
+}
+
+int geomlib_face_field_align_boundary(const geomlib_trimesh *mesh,
+                                      geomlib_face_field *field,
+                                      const geomlib_lcq_boundary_options *opts)
+{
+    geomlib_lcq_boundary_options o;
+    lcq_halfedges he;
+    unsigned char *is_rim = NULL;
+    double *rim_re = NULL, *rim_im = NULL, *weights = NULL;
+    double *theta0 = NULL, *tre = NULL, *tim = NULL, *zre = NULL, *zim = NULL;
+    geomlib_vec3 *centroid = NULL, *new_dirs = NULL;
+    geomlib_vec3 *rim_vec = NULL, *ref_dirs = NULL;
+    size_t nf, i;
+    size_t n_rim = 0;
+    int rc;
+    geomlib_kdtree *tree = NULL;
+    geomlib_vec3 *rim_pts = NULL;
+
+    if (!opts) return GEOMLIB_MESH_ERROR_INVALID;
+    o = *opts;
+    if (!(o.h > 0.0) || !(o.near_steps >= 0.0) || !(o.far_weight >= 0.0) ||
+        !(o.near_weight >= 0.0) || !(o.rim_weight >= 0.0))
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = lcq_validate_face_field_mesh(mesh, field);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    nf = mesh->triangle_count;
+    if (nf == 0) return GEOMLIB_MESH_SUCCESS;
+
+    memset(&he, 0, sizeof(he));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    is_rim = (unsigned char *)calloc(nf, sizeof(unsigned char));
+    rim_re = (double *)calloc(nf, sizeof(double));
+    rim_im = (double *)calloc(nf, sizeof(double));
+    weights = (double *)malloc(nf * sizeof(double));
+    theta0 = (double *)malloc(nf * sizeof(double));
+    tre = (double *)malloc(nf * sizeof(double));
+    tim = (double *)malloc(nf * sizeof(double));
+    zre = (double *)malloc(nf * sizeof(double));
+    zim = (double *)malloc(nf * sizeof(double));
+    centroid = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    new_dirs = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    rim_vec = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    ref_dirs = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    if (!is_rim || !rim_re || !rim_im || !weights || !theta0 || !tre ||
+        !tim || !zre || !zim || !centroid || !new_dirs || !rim_vec ||
+        !ref_dirs) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    lcq_rim_targets(mesh, &he, is_rim, rim_re, rim_im, centroid, rim_vec);
+    for (i = 0; i < nf; ++i) {
+        int ok = 0;
+        theta0[i] = he.valid[i] ? lcq_dir_angle(&he, i, field->directions[i], &ok)
+                                : 0.0;
+        if (is_rim[i]) ++n_rim;
+    }
+    if (n_rim == 0) {
+        rc = GEOMLIB_MESH_SUCCESS;
+        goto done;
+    }
+    /* Near band: Euclidean distance to nearest rim centroid < near_steps*h. */
+    rim_pts = (geomlib_vec3 *)malloc(n_rim * sizeof(geomlib_vec3));
+    if (!rim_pts) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    {
+        size_t w = 0;
+        for (i = 0; i < nf; ++i)
+            if (is_rim[i]) rim_pts[w++] = centroid[i];
+    }
+    tree = geomlib_kdtree_build(rim_pts, n_rim);
+    if (!tree) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < nf; ++i) {
+        double w = o.far_weight;
+        double target = theta0[i];
+        if (is_rim[i]) {
+            w = o.rim_weight;
+            if (hypot(rim_re[i], rim_im[i]) > 1e-12)
+                target = atan2(rim_im[i], rim_re[i]) / 4.0;
+        } else if (o.near_steps > 0.0) {
+            uint32_t hit_idx = 0;
+            float dist = 0.0f;
+            size_t got = geomlib_kdtree_knn(tree, centroid[i], 1, &hit_idx,
+                                            &dist);
+            if (got == 1 && (double)dist < o.near_steps * o.h)
+                w = o.near_weight;
+        }
+        weights[i] = he.valid[i] ? w : 0.0;
+        tre[i] = cos(4.0 * target);
+        tim[i] = sin(4.0 * target);
+        zre[i] = tre[i];
+        zim[i] = tim[i];
+    }
+    rc = lcq_power_solve(&he, weights, tre, tim, 1, zre, zim);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    memcpy(new_dirs, field->directions, nf * sizeof(geomlib_vec3));
+    /* Branch reference: rim faces -> rim direction, others -> current. */
+    memcpy(ref_dirs, field->directions, nf * sizeof(geomlib_vec3));
+    for (i = 0; i < nf; ++i)
+        if (is_rim[i] && geomlib_vec3_length(rim_vec[i]) >= LCQ_EPS)
+            ref_dirs[i] = rim_vec[i];
+    lcq_dirs_from_z(&he, zre, zim, ref_dirs, new_dirs);
+    memcpy(field->directions, new_dirs, nf * sizeof(geomlib_vec3));
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    if (tree) geomlib_kdtree_free(tree);
+    free(rim_pts);
+    free(is_rim);
+    free(rim_re);
+    free(rim_im);
+    free(weights);
+    free(theta0);
+    free(tre);
+    free(tim);
+    free(zre);
+    free(zim);
+    free(centroid);
+    free(new_dirs);
+    free(rim_vec);
+    free(ref_dirs);
+    lcq_halfedges_free(&he);
+    return rc;
+}
+
+int geomlib_face_field_curvature(const geomlib_trimesh *mesh,
+                                 geomlib_face_field *out, int iterations,
+                                 double held_weight)
+{
+    lcq_halfedges he;
+    double *vtensor = NULL;   /* [V][6] symmetric, xx xy xz yy yz zz */
+    double *ftensor = NULL;   /* [F][9] row-major */
+    double *certainty = NULL, *weights = NULL;
+    double *tre = NULL, *tim = NULL, *zre = NULL, *zim = NULL;
+    double *rim_re = NULL, *rim_im = NULL;
+    unsigned char *is_rim = NULL;
+    geomlib_vec3 *centroid = NULL, *principal = NULL, *new_dirs = NULL;
+    size_t nf, i, e;
+    double cert_max = 0.0;
+    int rc;
+
+    if (!out || iterations < 1 || !(held_weight > 0.0))
+        return GEOMLIB_MESH_ERROR_INVALID;
+    {
+        geomlib_face_field dummy;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.directions = (geomlib_vec3 *)1; /* non-NULL sentinel */
+        dummy.face_count = mesh ? mesh->triangle_count : 0;
+        rc = lcq_validate_face_field_mesh(mesh, &dummy);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    }
+    nf = mesh->triangle_count;
+    if (nf == 0) {
+        geomlib_face_field empty = geomlib_face_field_create(0);
+        geomlib_face_field_free(out);
+        *out = empty;
+        return GEOMLIB_MESH_SUCCESS;
+    }
+    memset(&he, 0, sizeof(he));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+
+    vtensor = (double *)calloc(mesh->vertex_count * 6, sizeof(double));
+    ftensor = (double *)malloc(nf * 9 * sizeof(double));
+    certainty = (double *)calloc(nf, sizeof(double));
+    weights = (double *)malloc(nf * sizeof(double));
+    tre = (double *)malloc(nf * sizeof(double));
+    tim = (double *)malloc(nf * sizeof(double));
+    zre = (double *)malloc(nf * sizeof(double));
+    zim = (double *)malloc(nf * sizeof(double));
+    rim_re = (double *)calloc(nf, sizeof(double));
+    rim_im = (double *)calloc(nf, sizeof(double));
+    is_rim = (unsigned char *)calloc(nf, sizeof(unsigned char));
+    centroid = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    principal = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    new_dirs = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    if (!vtensor || !ftensor || !certainty || !weights || !tre || !tim ||
+        !zre || !zim || !rim_re || !rim_im || !is_rim || !centroid ||
+        !principal || !new_dirs) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+
+    /* Vertex dihedral tensors over canonical interior edges. */
+    for (e = 0; e < he.ne; ++e) {
+        uint32_t fa = he.ea[e], fb = he.eb[e];
+        uint32_t u = he.etail[e], v = he.ehead[e];
+        geomlib_vec3 ev = geomlib_vec3_sub(mesh->vertices[v], mesh->vertices[u]);
+        float elen = geomlib_vec3_length(ev);
+        geomlib_vec3 eh;
+        double beta, wgt;
+        double *su, *sv;
+        if (elen < LCQ_EPS || !he.valid[fa] || !he.valid[fb]) continue;
+        eh = geomlib_vec3_div(ev, elen);
+        beta = atan2((double)geomlib_vec3_dot(
+                         geomlib_vec3_cross(he.nrm[fa], he.nrm[fb]), eh),
+                     (double)geomlib_vec3_dot(he.nrm[fa], he.nrm[fb]));
+        wgt = (double)elen * beta;
+        su = &vtensor[6 * (size_t)u];
+        sv = &vtensor[6 * (size_t)v];
+        su[0] += wgt * eh.x * eh.x; su[1] += wgt * eh.x * eh.y;
+        su[2] += wgt * eh.x * eh.z; su[3] += wgt * eh.y * eh.y;
+        su[4] += wgt * eh.y * eh.z; su[5] += wgt * eh.z * eh.z;
+        sv[0] += wgt * eh.x * eh.x; sv[1] += wgt * eh.x * eh.y;
+        sv[2] += wgt * eh.x * eh.z; sv[3] += wgt * eh.y * eh.y;
+        sv[4] += wgt * eh.y * eh.z; sv[5] += wgt * eh.z * eh.z;
+    }
+
+    lcq_rim_targets(mesh, &he, is_rim, rim_re, rim_im, centroid, NULL);
+
+    for (i = 0; i < nf; ++i) {
+        double *S = &ftensor[9 * i];
+        double evals[3], evecs[9];
+        double trace, reg;
+        int j, best = 0;
+        double top1, top2, ang;
+        for (j = 0; j < 9; ++j) S[j] = 0.0;
+        for (j = 0; j < 3; ++j) {
+            const double *sv = &vtensor[6 * (size_t)mesh->indices[3 * i + j]];
+            S[0] += sv[0]; S[1] += sv[1]; S[2] += sv[2];
+            S[3] += sv[1]; S[4] += sv[3]; S[5] += sv[4];
+            S[6] += sv[2]; S[7] += sv[4]; S[8] += sv[5];
+        }
+        trace = S[0] + S[4] + S[8];
+        reg = (trace == 0.0 ? 1e-6 : 1e-6 * fabs(trace));
+        S[0] += reg; S[4] += reg; S[8] += reg;
+        principal[i] = geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+        if (!he.valid[i]) {
+            certainty[i] = 0.0;
+            weights[i] = 0.0;
+            tre[i] = 1.0;
+            tim[i] = 0.0;
+            zre[i] = 1.0;
+            zim[i] = 0.0;
+            continue;
+        }
+        if (geomlib_eigen_sym_dense(S, 3, evals, evecs) !=
+            GEOMLIB_SPARSE_SUCCESS) {
+            certainty[i] = 0.0;
+            weights[i] = 0.0;
+            tre[i] = 1.0;
+            tim[i] = 0.0;
+            zre[i] = 1.0;
+            zim[i] = 0.0;
+            continue;
+        }
+        if (fabs(evals[1]) > fabs(evals[best])) best = 1;
+        if (fabs(evals[2]) > fabs(evals[best])) best = 2;
+        top1 = fabs(evals[best]);
+        top2 = 0.0;
+        for (j = 0; j < 3; ++j)
+            if (j != best && fabs(evals[j]) > top2) top2 = fabs(evals[j]);
+        certainty[i] = top1 - top2;
+        if (certainty[i] > cert_max) cert_max = certainty[i];
+        principal[i] = geomlib_vec3_create((float)evecs[3 * best],
+                                           (float)evecs[3 * best + 1],
+                                           (float)evecs[3 * best + 2]);
+        ang = 0.0;
+        {
+            geomlib_vec3 p = lcq_project_tangent(principal[i], he.nrm[i]);
+            if (geomlib_vec3_length(p) >= LCQ_EPS)
+                ang = atan2((double)geomlib_vec3_dot(p, he.e2[i]),
+                            (double)geomlib_vec3_dot(p, he.e1[i]));
+        }
+        tre[i] = cos(4.0 * ang);
+        tim[i] = sin(4.0 * ang);
+        zre[i] = tre[i];
+        zim[i] = tim[i];
+        weights[i] = 0.0; /* filled after certainty normalization */
+    }
+    if (cert_max < 1e-300) cert_max = 1.0;
+    for (i = 0; i < nf; ++i) {
+        double c01 = certainty[i] / cert_max;
+        certainty[i] = c01;
+        weights[i] = he.valid[i] ? c01 * c01 : 0.0;
+        if (is_rim[i]) {
+            weights[i] = held_weight;
+            if (hypot(rim_re[i], rim_im[i]) > 1e-12) {
+                double ang = atan2(rim_im[i], rim_re[i]) / 4.0;
+                tre[i] = cos(4.0 * ang);
+                tim[i] = sin(4.0 * ang);
+                zre[i] = tre[i];
+                zim[i] = tim[i];
+            }
+        }
+    }
+
+    rc = lcq_power_solve(&he, weights, tre, tim, iterations, zre, zim);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < nf; ++i) {
+        geomlib_vec3 p = lcq_project_tangent(principal[i], he.nrm[i]);
+        float pl = geomlib_vec3_length(p);
+        new_dirs[i] = pl >= LCQ_EPS ? geomlib_vec3_div(p, pl)
+                                    : geomlib_vec3_create(0.0f, 0.0f, 0.0f);
+    }
+    lcq_dirs_from_z(&he, zre, zim, new_dirs, new_dirs);
+    {
+        geomlib_face_field result = geomlib_face_field_create(nf);
+        if (nf != 0 && !result.directions) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto done;
+        }
+        memcpy(result.directions, new_dirs, nf * sizeof(geomlib_vec3));
+        for (i = 0; i < nf; ++i) {
+            double c = certainty[i];
+            if (c < 0.0) c = 0.0;
+            if (c > 1.0) c = 1.0;
+            result.confidence[i] = (float)c;
+        }
+        geomlib_face_field_free(out);
+        *out = result;
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(vtensor);
+    free(ftensor);
+    free(certainty);
+    free(weights);
+    free(tre);
+    free(tim);
+    free(zre);
+    free(zim);
+    free(rim_re);
+    free(rim_im);
+    free(is_rim);
+    free(centroid);
+    free(principal);
+    free(new_dirs);
+    lcq_halfedges_free(&he);
+    return rc;
+}
+
+static int lcq_cmp_float(const void *pa, const void *pb)
+{
+    float a = *(const float *)pa, b = *(const float *)pb;
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}
+
+int geomlib_face_field_blend_curvature(const geomlib_trimesh *mesh,
+                                       geomlib_face_field *field, float share,
+                                       int iterations, uint8_t *taken_out,
+                                       size_t *taken_count)
+{
+    float *sorted = NULL;
+    geomlib_face_field curv;
+    double qpos, frac, q;
+    size_t lo, nf, i, taken = 0;
+    int rc;
+
+    if (!mesh || !field || !field->directions || !field->confidence)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (!(share >= 0.0f && share <= 1.0f) || iterations < 1)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    rc = lcq_validate_face_field_mesh(mesh, field);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    nf = field->face_count;
+    if (taken_out && nf > 0) memset(taken_out, 0, nf * sizeof(uint8_t));
+    if (taken_count) *taken_count = 0;
+    if (share == 0.0f || nf == 0) return GEOMLIB_MESH_SUCCESS;
+
+    sorted = (float *)malloc(nf * sizeof(float));
+    if (!sorted) return GEOMLIB_MESH_ERROR_MEMORY;
+    memcpy(sorted, field->confidence, nf * sizeof(float));
+    qsort(sorted, nf, sizeof(float), lcq_cmp_float);
+    if (nf == 1) {
+        q = sorted[0];
+    } else {
+        qpos = (double)share * (double)(nf - 1);
+        lo = (size_t)floor(qpos);
+        frac = qpos - (double)lo;
+        if (lo + 1 >= nf) {
+            q = sorted[nf - 1];
+        } else {
+            q = (double)sorted[lo] * (1.0 - frac) + (double)sorted[lo + 1] * frac;
+        }
+    }
+    free(sorted);
+
+    memset(&curv, 0, sizeof(curv));
+    rc = geomlib_face_field_curvature(mesh, &curv, iterations, 1e6);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    for (i = 0; i < nf; ++i) {
+        if ((double)field->confidence[i] <= q) {
+            field->directions[i] = curv.directions[i];
+            if (taken_out) taken_out[i] = 1;
+            ++taken;
+        }
+    }
+    if (taken_count) *taken_count = taken;
+    geomlib_face_field_free(&curv);
+    return GEOMLIB_MESH_SUCCESS;
 }

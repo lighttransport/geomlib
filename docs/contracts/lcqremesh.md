@@ -19,7 +19,7 @@ nothing is pushed without the AGENTS.md pre-push audit and explicit approval.
 |---|---|---|
 | Mesh cleanup (dedup faces/flaps, drop crowding faces, orient, split bowties) | `geomlib_mesh`/`healing` helpers | not started |
 | Field I/O (`.npz` direction+confidence, `.rosy`, Directional `.rawfield`) | C API takes arrays; `.rosy` read/write landed in `geomlib_lcqremesh` (count, `4`, per-face direction; normalized on read, confidence 1/0); `.npz` stays in the Python converter | `.rosy` done |
-| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | extend `geomlib_cross_field` (per-vertex today; upstream is per-face) | face-field container + transport smoothing landed (below); repair/collars not started |
+| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment + curvature blend landed (below); collars/dipoles/rim-clearance not started |
 | Seamless cut + continuous map, conformal grid density | `geomlib_parameterization`, `geomlib_atlas`, `fq_*` in `geomlib_quadremesh.c` | existing (gated hard-seam path P3) |
 | Loop tracing + families | `geomlib_lcqremesh` (new) | landed (below) |
 | Loop-constrained MIQ parameterization (`ring_parameterizer`) | extend hard-seam path with per-ring transverse-period = 0 constraints | not started |
@@ -57,6 +57,36 @@ changes, a top-level `geomlib_lcq_remesh` entry point. Do not claim parity yet.
 
 Regression check after landing this piece (+ `.rosy` I/O): full ctest in a
 fresh build dir — 226/226 passed (225 pre-existing + `test_lcqremesh`).
+
+### Field repair stage (landed)
+
+Shared power-solve infrastructure in `geomlib_lcqremesh.c`: per-face frames,
+half-edge table with connection angles kappa (shortest-arc frame transport),
+and the complex system `min sum_edges |z_f - e^{4ik}z_g|^2 + sum w_f|z_f -
+target_f|^2` assembled as a real 2F SPD system solved by the sparse Jacobi
+PCG (tolerance 1e-8; 1e-10 stalls on closed meshes — normal-equation
+conditioning). Back-conversion picks the pi/2 branch nearest a per-face
+reference (geomlib fields are line representatives mod pi, unlike upstream's
+4-RoSy theta).
+
+- `geomlib_face_field_align_boundary`: rim faces held to rim-edge direction
+  (weight 1e4), near band (Euclidean centroid distance < near_steps*h via
+  k-d tree) weight 0.01, far faces weight 10 toward current direction.
+  Open-cylinder test: rim faces circumferential (min |dot| 0.998), far faces
+  stay axial (1.000), closed mesh unchanged.
+- `geomlib_face_field_curvature`: dihedral tensor `sum |e| beta_e e e^T` per
+  vertex (summed per face), largest-|eigenvalue| principal direction,
+  certainty = relative eigenvalue gap, weights certainty^2, rim held,
+  5 renormalized power iterations. Cylinder: mean |axial component| 1.000
+  (the tensor's dominant eigenvector is axial on a cylinder), median
+  certainty 1.000.
+- `geomlib_face_field_blend_curvature`: hard switch on faces at/below the
+  `share` confidence quantile (untaken faces bitwise unchanged), upstream
+  semantics. Test: low-confidence band switches circumferential→axial,
+  taken count exact, `share=0` no-op, missing confidence rejected.
+
+Still not landed: collars/plates, dipole cancellation, rim clearance,
+symmetry-held faces, and the loop-constrained MIQ parameterization itself.
 
 ## Compare/verify harness (`tools/quad_compare`)
 
