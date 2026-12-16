@@ -656,6 +656,15 @@ squared residuals in radians; cone-cut is the seam-edge count of
   accepts a fold-free Tutte map) stays at `alpha=0.0` and all bench rows are
   unchanged; the walk itself no longer fails.
 
+  Quad edge flips (kept, gated QEx, `FQ_NO_QFLIP` disables, 512-pass cap):
+  for an edge shared by exactly two quads, the union hexagon is re-split
+  along the other diagonal when the new diagonal is absent, both quads are
+  valid (distinct vertices, non-zero 3D area) and the irregular count over
+  the four affected vertices strictly drops. Measured MIQ: sphere-16x8
+  irr 112->73 (still closed chi=2), sphere-64x32 1085->602, torus-16x8
+  178->106; bnd/chi/nm unchanged. Mean scaled Jacobian drops slightly
+  (0.414->0.410, 0.298->0.290, 0.315->0.288), min unchanged at 0.
+
   Hole-fill manifold guard (gated QEx): the filler never emits a fan quad
   whose edge already has two output faces (a repeated hole vertex); such a
   quad is left out and the hole stays open instead. `FQ_DUMP_QUADS` showed

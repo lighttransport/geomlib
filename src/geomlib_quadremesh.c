@@ -3735,6 +3735,32 @@ static int fq_quadent_cmp(const void *pa, const void *pb) {
 }
 
 
+typedef struct { uint64_t key; uint32_t quad; uint8_t corner; } fq_qhe;
+
+static int fq_qhe_cmp(const void *pa, const void *pb) {
+    const fq_qhe *a = (const fq_qhe *)pa;
+    const fq_qhe *b = (const fq_qhe *)pb;
+    if (a->key != b->key) return a->key < b->key ? -1 : 1;
+    if (a->quad != b->quad) return a->quad < b->quad ? -1 : 1;
+    return (int)a->corner - (int)b->corner;
+}
+
+static int fq_qedge_exists(const fq_qhe *he, size_t n, uint64_t key) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (he[mid].key == key) return 1;
+        if (he[mid].key < key) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+
+static double fq_quad_area3(const geomlib_vec3 *vs, const uint32_t *id) {
+    geomlib_vec3 d1 = geomlib_vec3_sub(vs[id[2]], vs[id[0]]);
+    geomlib_vec3 d2 = geomlib_vec3_sub(vs[id[3]], vs[id[1]]);
+    return 0.5 * (double)geomlib_vec3_length(geomlib_vec3_cross(d1, d2));
+}
+
 typedef struct { double x, y, z; double u, v; int frame; } fq_qnode;
 typedef struct { int from, to; int tri; float du, dv; } fq_qhalf;
 
@@ -11752,6 +11778,94 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             free(used);
             free(rmap);
         }
+    }
+    /* P5: quad edge flips (gated QEx, FQ_NO_QFLIP disables). For an edge
+     * shared by exactly two quads, re-split the union hexagon along the other
+     * diagonal when the new diagonal is new, both new quads are valid, and
+     * the irregular count over the four affected vertices strictly drops.
+     * Edge flips preserve manifoldness and Euler characteristic. Passes are
+     * capped (512) because a runaway map can accept flips indefinitely. */
+    if (qex_done && nquads > 0 && !getenv("FQ_NO_QFLIP")) {
+        int pass;
+        size_t nflips = 0;
+        for (pass = 0; pass < 512; ++pass) {
+            size_t nhe = 4 * nquads, i, j;
+            fq_qhe *he = (fq_qhe *)malloc((nhe ? nhe : 1) * sizeof(fq_qhe));
+            int32_t *val = (int32_t *)calloc(nverts ? nverts : 1, sizeof(int32_t));
+            int did = 0;
+            if (!he || !val) { free(he); free(val); break; }
+            for (i = 0; i < nquads; ++i)
+                for (j = 0; j < 4; ++j) {
+                    uint32_t a = oquads[4 * i + j], b = oquads[4 * i + (j + 1) % 4];
+                    he[4 * i + j].key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+                    he[4 * i + j].quad = (uint32_t)i;
+                    he[4 * i + j].corner = (uint8_t)j;
+                }
+            qsort(he, nhe, sizeof(fq_qhe), fq_qhe_cmp);
+            for (i = 0; i < nhe;) {
+                j = i + 1;
+                while (j < nhe && he[j].key == he[i].key) ++j;
+                ++val[(uint32_t)(he[i].key >> 32)];
+                ++val[(uint32_t)(he[i].key & 0xffffffffu)];
+                i = j;
+            }
+            for (i = 0; i + 1 < nhe;) {
+                j = i + 1;
+                while (j < nhe && he[j].key == he[i].key) ++j;
+                if (j - i == 2) {
+                    uint32_t q1 = he[i].quad, q2 = he[i + 1].quad;
+                    uint32_t c1 = he[i].corner, c2 = he[i + 1].corner;
+                    uint32_t s0 = oquads[4 * q1 + c1], s1 = oquads[4 * q1 + (c1 + 1) % 4];
+                    uint32_t h[6];
+                    int alt;
+                    if (oquads[4 * q2 + c2] == s1 && oquads[4 * q2 + (c2 + 1) % 4] == s0) {
+                        h[0] = s0;
+                        h[1] = oquads[4 * q2 + (c2 + 2) % 4];
+                        h[2] = oquads[4 * q2 + (c2 + 3) % 4];
+                        h[3] = s1;
+                        h[4] = oquads[4 * q1 + (c1 + 2) % 4];
+                        h[5] = oquads[4 * q1 + (c1 + 3) % 4];
+                    } else { i = j; continue; }
+                    for (alt = 0; alt < 2 && !did; ++alt) {
+                        uint32_t nq1[4], nq2[4];
+                        uint32_t du, dv;
+                        int t, ok = 1, before = 0, after = 0;
+                        if (alt == 0) {
+                            nq1[0] = h[1]; nq1[1] = h[2]; nq1[2] = h[3]; nq1[3] = h[4];
+                            nq2[0] = h[4]; nq2[1] = h[5]; nq2[2] = h[0]; nq2[3] = h[1];
+                            du = h[1]; dv = h[4];
+                        } else {
+                            nq1[0] = h[2]; nq1[1] = h[3]; nq1[2] = h[4]; nq1[3] = h[5];
+                            nq2[0] = h[5]; nq2[1] = h[0]; nq2[2] = h[1]; nq2[3] = h[2];
+                            du = h[2]; dv = h[5];
+                        }
+                        {
+                            uint64_t dk = du < dv ? ((uint64_t)du << 32) | dv : ((uint64_t)dv << 32) | du;
+                            if (fq_qedge_exists(he, nhe, dk)) ok = 0;
+                        }
+                        for (t = 0; t < 4 && ok; ++t) {
+                            int t2;
+                            for (t2 = t + 1; t2 < 4; ++t2)
+                                if (nq1[t] == nq1[t2] || nq2[t] == nq2[t2]) ok = 0;
+                        }
+                        if (!ok) continue;
+                        if (fq_quad_area3(overts, nq1) <= 1e-12 || fq_quad_area3(overts, nq2) <= 1e-12) continue;
+                        before = (val[h[0]] != 4) + (val[h[3]] != 4) + (val[h[1]] != 4) + (val[h[4]] != 4);
+                        after = (val[h[0]] - 1 != 4) + (val[h[3]] - 1 != 4) +
+                                (val[h[1]] + 1 != 4) + (val[h[4]] + 1 != 4);
+                        if (after >= before) continue;
+                        memcpy(&oquads[4 * q1], nq1, sizeof(nq1));
+                        memcpy(&oquads[4 * q2], nq2, sizeof(nq2));
+                        ++nflips;
+                        did = 1;
+                    }
+                }
+                i = j;
+            }
+            free(he); free(val);
+            if (!did) break;
+        }
+        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: qflip count=%zu passes=%d\n", nflips, pass);
     }
     /* Diagnostic: dump the QEx output before hole filling (FQ_DUMP_QUADS=path). */
     if (qex_done && getenv("FQ_DUMP_QUADS")) {
