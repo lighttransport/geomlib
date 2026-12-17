@@ -28,8 +28,11 @@ Status: in progress.
   (torus-64x32 10 boundary loops, genus-2 14). Every welding, rekeying and
   optimization variant was measured; the seam translations are the
   inconsistent part.
-- Phases 2-6 (seamless atlas): not achieved. The seamless UV solve folds
-  whenever the transitions are enforced. Additional measured negatives:
+- Phases 2-5 (seamless atlas): met behind opt-in flags (P3/P4/P5 below);
+  P6 keeps the pairing path as default because the promotion criteria fail.
+  The earlier ungated attempts folded whenever the transitions were
+  enforced; those measurements are kept as historical negatives. Additional
+  measured negatives:
   SLAM/SLIM local-global (87-104 flips, oversized UV); trivial connection on
   the MIQ cone set (MIQ singular 8 -> 113 on the sphere, 0 -> 153 on the torus,
   though some extraction metrics improved); canonicalisation on the 11-edge
@@ -57,7 +60,7 @@ then the seamless variables.
 | P3 | Hard-transition MIQ UV | `u(side1) = R^k u(side0) + t` with integer `t` per cut arc; alignment + scale energy; Bommes greedy rounding; snap cones to the lattice | residual 0 by construction; sphere-64x32 flips < 2% before injectivity | **met (gated)** behind `FQ_HARD_SEAM`: DSU-substitution constrained solve (integer t via Newton cycle-defect solve, reps pinned to integer lattice incl. cones, root-original assignment): sphere-64x32 field+MIQ conflicts=0/39 max_residual=0, flips before untangle 67/3968 (1.7%) / 59/3968 (1.5%). Gated-path quad quality still below default (Q=514/422 vs 1401/1414); default unchanged. |
 | P4 | Injectivity with hard transitions | Extend `fq_untangle` to seam equivalence classes, then SLIM on the reduced SPD variables with a fold-free line search; the kept bow-tie cells and min-Jacobian 0 are resolved here | 0 flips + residual 0 on sphere/torus/cube at both resolutions | **met (gated)** behind `FQ_P4_EARLY` (with `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1`): DSU-reduced-variable log-barrier L-BFGS with candidate transition search/retry (nullspace sampling, up to 64 candidates, deterministic budgets). All 10 rows (sphere/torus 16x8+64x32 and welded cube, field+MIQ) reach P4 post flips=0 with maxres 0..3.6e-15 and final cut UV flips=0/224, 0/256, 0/3968, 0/12; downstream float-UV propagation residual <=4.1e-6. Default path unchanged; `test_quadremesh` covers all 10 hard-seam rows. |
 | P5 | Seam-aware extraction | QEx-style tracing / canonical seam cell keys so a quad straddling a seam is emitted once | closed manifold; `chi = 2/0/-2`; interior valence 4 except cones | **met (gated)** behind `FQ_QEX=1` with `FQ_CONECUT=1 FQ_HARD_SEAM=1` (closed fixtures also `FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`): deterministic topology-derived seam `k` for `chi>0`, all-zero `k` plus lattice-pinned branch-point continuation for `genus>0`, and exact unit-cell pullback extraction on the doubled UV grid. All 12 rows (sphere/torus 16x8+64x32, welded cube, SDF genus-2; field+MIQ) have P4 post flips=0, pullback accepted, closed manifold/oriented all-quad output, `chi=2/2/0/0/2/-2` and irregular count `8/8/0/0/8/2` (`test_quadremesh`). Legacy QEx remains the fallback; default path unchanged. |
-| P6 | Decision | Full-table comparison against the pairing path | default only if every criterion holds, else flag + documented gap | pending |
+| P6 | Decision | Full-table comparison against the pairing path | default only if every criterion holds, else flag + documented gap | **done (keep opt-in)** `field_bench --p5 --time`: closed manifold + chi + 0 flips pass on all 12 rows; fails irregular=cones on genus-2 (2 vs 8), mean Jacobian >= pairing (field 3 rows, MIQ 2 rows), min Jacobian > 0.2 (field 2 rows, MIQ 3 rows), and P5 is 0.3-16.3 s vs 0.000-0.041 s pairing. Pairing path remains default; gaps documented in `docs/contracts/quadremesh.md`. |
 
 ### Results (2026-12-15)
 
@@ -142,6 +145,21 @@ then the seamless variables.
   chi=0 irr=0/0; cube Q=62/82 chi=2 irr=8/8; genus-2 Q=2300/2896 chi=-2
   irr=2/2. Every row has P4 post flips=0 and `PB ... badface=0 bnd=0 nm=0
   ori_bad=0`; `test_quadremesh` covers all 12 rows. Default path unchanged.
+- P6 (decision: keep opt-in): `tools/quad_compare/field_bench --p5 --time`
+  now adds P5 rows on closed manifold fixtures and prints per-path runtimes.
+  On the six closed fixtures (cube, sphere 16x8/64x32, torus 16x8/64x32,
+  genus-2; field+MIQ) P5 passes closedness, chi and 0 P4 post flips, and its
+  Hausdorff upper bound beats the current field pipeline on all 12 rows. It
+  fails the other promotion criteria: genus-2 has irregular count 2 vs 8
+  field cones (both fields), mean scaled Jacobian is below pairing on cube,
+  sphere-16x8 and genus-2 for the default field and on cube and genus-2 for
+  MIQ, min scaled Jacobian is <= 0.2 on sphere-16x8/genus-2 (field; 0.073,
+  0.172) and cube/sphere-64x32/genus-2 (MIQ; 0.001, 0.184, 0.165), and P5
+  costs 0.27-16.3 s versus 0.000-0.041 s for pairing. The open/non-closed
+  fixtures (cylinder, disk, plane) skip P5 in the benchmark; the gated path
+  remains closed-manifold only, and the full five-flag invocation is required
+  (`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
+  Default output is unchanged.
 - Regressions found and fixed on the way: the disk path opened a slit and lost
   its boundary (skip the interior cut graph on a disk, seed cone cuts from the
   input boundary); the plane lost its disk topology at a 3x big-edge filter

@@ -7,7 +7,9 @@
  * the field diagnostics (cone count, index sum, intrinsic roughness, cone-cut
  * size) and the quad patch topology (boundary loops, closedness).
  *
- * Usage: field_bench [fixture-name ...]
+ * Usage: field_bench [--p5] [--time] [fixture-name ...]
+ *   --p5    also run the gated P5 pullback rows (closed manifold fixtures only)
+ *   --time  print per-path TIMING lines
  */
 #include <geomlib/geomlib_cross_field.h>
 #include <geomlib/geomlib_mesh.h>
@@ -20,6 +22,7 @@
 #include "metrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -241,7 +244,8 @@ static size_t boundary_loop_count(const geomlib_quadmesh &q) {
 }
 
 static void report(const char *fixture, const char *path, geomlib_quadmesh *q,
-                   const geomlib_trimesh *input, const FieldStats *fs) {
+                   const geomlib_trimesh *input, const FieldStats *fs,
+                   double seconds = -1.0) {
     CompareResult r;
     r.method = path;
     r.input = fixture;
@@ -266,6 +270,8 @@ static void report(const char *fixture, const char *path, geomlib_quadmesh *q,
     geomlib_quadmesh_stats vst = {};
     if (geomlib_quadmesh_validate(q, &vst) != GEOMLIB_MESH_SUCCESS)
         std::printf(" INVALID");
+    if (seconds >= 0.0)
+        std::printf(" time=%.3fs", seconds);
     std::printf("\n");
     if (std::getenv("FQ_HIST")) {
         std::fprintf(stderr, "fq: hist %s %s V=%zu Q=%zu T=%zu val:", fixture, path,
@@ -277,11 +283,30 @@ static void report(const char *fixture, const char *path, geomlib_quadmesh *q,
     }
 }
 
-static void run(const Fixture &fx) {
+static bool input_is_closed_manifold(const geomlib_trimesh &m)
+{
+    geomlib_manifold_analysis a = geomlib_analyze_manifold(&m);
+    bool ok = a.is_manifold && a.is_closed;
+    geomlib_manifold_analysis_free(&a);
+    return ok;
+}
+
+static void run_p5(const Fixture &fx, bool use_miq, const FieldStats *fs,
+                   bool timing);
+
+static void run(const Fixture &fx, bool include_p5, bool timing) {
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     geomlib_quadmesh q = {};
-    if (geomlib_remesh_to_quads(&fx.mesh, &p, &q) == GEOMLIB_MESH_SUCCESS) {
-        report(fx.name.c_str(), "pair", &q, &fx.mesh, nullptr);
+    auto tp0 = std::chrono::steady_clock::now();
+    int prc = geomlib_remesh_to_quads(&fx.mesh, &p, &q);
+    auto tp1 = std::chrono::steady_clock::now();
+    double psec = std::chrono::duration<double>(tp1 - tp0).count();
+    if (timing)
+        std::printf("TIMING %-14s %-9s rc=%d %.3fs\n", fx.name.c_str(), "pair",
+                    prc, psec);
+    if (prc == GEOMLIB_MESH_SUCCESS) {
+        report(fx.name.c_str(), "pair", &q, &fx.mesh, nullptr,
+               timing ? psec : -1.0);
         geomlib_quadmesh_free(&q);
     } else {
         std::printf("%-14s pair    (failed)\n", fx.name.c_str());
@@ -294,9 +319,16 @@ static void run(const Fixture &fx) {
         q = {};
         unsetenv("FQ_MIQ");
         {
+            auto t0 = std::chrono::steady_clock::now();
             int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
+            auto t1 = std::chrono::steady_clock::now();
+            double sec = std::chrono::duration<double>(t1 - t0).count();
+            if (timing)
+                std::printf("TIMING %-14s %-9s rc=%d %.3fs\n", fx.name.c_str(),
+                            "field", frc, sec);
             if (frc == GEOMLIB_MESH_SUCCESS) {
-                report(fx.name.c_str(), "field", &q, &fx.mesh, &plain);
+                report(fx.name.c_str(), "field", &q, &fx.mesh, &plain,
+                       timing ? sec : -1.0);
                 geomlib_quadmesh_free(&q);
             } else {
                 std::printf("%-14s field   (failed rc=%d)\n", fx.name.c_str(), frc);
@@ -312,9 +344,16 @@ static void run(const Fixture &fx) {
         q = {};
         setenv("FQ_MIQ", "1", 1);
         {
+            auto t0 = std::chrono::steady_clock::now();
             int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
+            auto t1 = std::chrono::steady_clock::now();
+            double sec = std::chrono::duration<double>(t1 - t0).count();
+            if (timing)
+                std::printf("TIMING %-14s %-9s rc=%d %.3fs\n", fx.name.c_str(),
+                            "field-miq", frc, sec);
             if (frc == GEOMLIB_MESH_SUCCESS) {
-                report(fx.name.c_str(), "field-miq", &q, &fx.mesh, &miq);
+                report(fx.name.c_str(), "field-miq", &q, &fx.mesh, &miq,
+                       timing ? sec : -1.0);
                 geomlib_quadmesh_free(&q);
             } else {
                 std::printf("%-14s field-miq (failed rc=%d)\n", fx.name.c_str(), frc);
@@ -323,9 +362,68 @@ static void run(const Fixture &fx) {
         unsetenv("FQ_MIQ");
     }
     geomlib_orientation_field_free(&mf);
+
+    if (include_p5) {
+        if (!input_is_closed_manifold(fx.mesh)) {
+            std::printf("%-14s %-9s (skipped: input is not a closed manifold)\n",
+                        fx.name.c_str(), "p5");
+            std::printf("%-14s %-9s (skipped: input is not a closed manifold)\n",
+                        fx.name.c_str(), "p5-miq");
+        } else {
+            run_p5(fx, false, &plain, timing);
+            run_p5(fx, true, &miq, timing);
+        }
+    }
+}
+
+static void run_p5(const Fixture &fx, bool use_miq, const FieldStats *fs,
+                   bool timing) {
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh q = {};
+    const char *path = use_miq ? "p5-miq" : "p5";
+    /* Full closed-fixture P5 gate from plan.md/docs: the three core flags plus
+     * P4 early and no-unpinch; without them sphere/torus fall back to legacy. */
+    setenv("FQ_QEX", "1", 1);
+    setenv("FQ_HARD_SEAM", "1", 1);
+    setenv("FQ_CONECUT", "1", 1);
+    setenv("FQ_P4_EARLY", "1", 1);
+    setenv("FQ_NO_UNPINCH", "1", 1);
+    if (use_miq) setenv("FQ_MIQ", "1", 1);
+    else unsetenv("FQ_MIQ");
+    auto t0 = std::chrono::steady_clock::now();
+    int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
+    auto t1 = std::chrono::steady_clock::now();
+    double sec = std::chrono::duration<double>(t1 - t0).count();
+    if (timing)
+        std::printf("TIMING %-14s %-9s rc=%d %.3fs\n", fx.name.c_str(), path,
+                    frc, sec);
+    if (frc == GEOMLIB_MESH_SUCCESS) {
+        report(fx.name.c_str(), path, &q, &fx.mesh, fs,
+               timing ? sec : -1.0);
+        geomlib_quadmesh_free(&q);
+    } else {
+        std::printf("%-14s %-9s (failed rc=%d)\n", fx.name.c_str(), path, frc);
+    }
+    unsetenv("FQ_MIQ");
+    unsetenv("FQ_QEX");
+    unsetenv("FQ_HARD_SEAM");
+    unsetenv("FQ_CONECUT");
+    unsetenv("FQ_P4_EARLY");
+    unsetenv("FQ_NO_UNPINCH");
 }
 
 int main(int argc, char **argv) {
+    bool include_p5 = false;
+    bool timing = false;
+    std::vector<std::string> selected_names;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--p5")) include_p5 = true;
+        else if (!std::strcmp(argv[i], "--time")) timing = true;
+        else if (argv[i][0] == '-') {
+            std::fprintf(stderr, "field_bench: unknown option %s\n", argv[i]);
+            return 2;
+        } else selected_names.push_back(argv[i]);
+    }
     std::vector<Fixture> fixtures;
     {
         Fixture fx;
@@ -385,10 +483,10 @@ int main(int argc, char **argv) {
                 "Hausdorff lower(upper), irregular, boundary, loops, nonmanifold, Euler, "
                 "closed; field: cones, index sum, rough edges, residual energy, cone-cut edges)\n");
     for (const Fixture &fx : fixtures) {
-        bool selected = argc <= 1;
-        for (int i = 1; i < argc; ++i)
-            if (fx.name == argv[i]) selected = true;
-        if (selected) run(fx);
+        bool selected = selected_names.empty();
+        for (const std::string &name : selected_names)
+            if (fx.name == name) selected = true;
+        if (selected) run(fx, include_p5, timing);
     }
     for (Fixture &fx : fixtures) geomlib_trimesh_free(&fx.mesh);
     return 0;

@@ -2,7 +2,8 @@
 
 Status: implemented design (2026-12-18). The extraction now uses the exact
 unit-cell pullback on the hard-seam cut atlas; the earlier diagnostics below
-are kept as measurement history.
+are kept as measurement history. Phase 6 evaluation keeps this path opt-in
+behind the gated flags rather than promoting it to the default.
 
 ## Production design (2026-12-18)
 
@@ -76,6 +77,20 @@ FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
    (duplicate/component filtering, doublet merge, edge flips, odd-hole
    pairing, hole fill). The old QEx path remains the fallback when the
    pullback rejects (e.g. an unexpected non-lattice singularity).
+
+## Phase 6 evaluation status (2026-12-18)
+
+`tools/quad_compare/field_bench --p5 --time` runs this pullback on closed
+manifold fixtures (skipping non-closed inputs) and records the full table in
+`docs/contracts/quadremesh.md`. Against the pairing path, the pullback passes
+zero flips, closed manifold/oriented all-quad output, expected Euler
+characteristic and Hausdorff upper bound on all 12 closed field/MIQ rows, but
+fails the other promotion gates: genus-2 has 2 irregular valence-8 branch
+points instead of 8 field cones, mean/min scaled Jacobians miss the pairing
+and 0.2 thresholds on several rows, and runtime is 0.27-16.3 s versus
+0.000-0.041 s for pairing. Decision: keep pairing as default; keep this
+extraction opt-in behind the five-flag gate (`FQ_QEX=1 FQ_CONECUT=1
+FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
 
 ## Verified facts (from `FQ_DUMP_UV` dumps, gated path)
 
