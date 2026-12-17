@@ -12124,6 +12124,17 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
         if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: qflip count=%zu passes=%d\n", nflips, pass);
     }
+        /* Pair odd holes inside the cleanup loop, so the next round's
+         * doublet/flip passes act on the merged mesh. */
+    /* P5: pair odd boundary holes first (a corridor between two odd holes
+         * makes one even hole the quad filler can close), so the triangle caps
+         * are not needed for them. FQ_NO_ODDPAIR disables. */
+        if (qex_done && nquads > 0 && nverts > 0 && !getenv("FQ_NO_ODDPAIR")) {
+            size_t merged = fq_pair_odd_holes(&oquads, &nquads, &overts, &nverts);
+            if (getenv("FQ_DEBUG") && merged)
+                fprintf(stderr, "fq: odd-hole pairing removed %zu quads (quads=%zu verts=%zu)\n",
+                        merged, nquads, nverts);
+        }
         }
     }
     /* Diagnostic: dump the QEx output before hole filling (FQ_DUMP_QUADS=path). */
@@ -12142,15 +12153,6 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             }
             fclose(dfp);
         }
-    }
-    /* P5: pair odd boundary holes first (a corridor between two odd holes
-     * makes one even hole the quad filler can close), so the triangle caps
-     * are not needed for them. FQ_NO_ODDPAIR disables. */
-    if (qex_done && nquads > 0 && nverts > 0 && !getenv("FQ_NO_ODDPAIR")) {
-        size_t merged = fq_pair_odd_holes(&oquads, &nquads, &overts, &nverts);
-        if (getenv("FQ_DEBUG") && merged)
-            fprintf(stderr, "fq: odd-hole pairing removed %zu quads (quads=%zu verts=%zu)\n",
-                    merged, nquads, nverts);
     }
     /* P5: fill remaining boundary loops of the QEx output with fan quads. */
     if (qex_done && nquads > 0 && nverts > 0) {
