@@ -55,7 +55,7 @@ then the seamless variables.
 | P1 | Field cones and smoothness | Exact-index branch cuts; fold-repair + minimal Tutte blend; cone-candidate restriction and index-scored placement measured | sphere-64x32: 8 cones, sum 8; roughness/energy measured; degenerate quad traced to extraction, not placement | done (placement negatives; min Jacobian 0 deferred to P4) |
 | P2 | Seam data from the field | Wire `geomlib_cut_graph_through_cones` (plus homology generators for genus > 0) and derive `k` per seam pair from the field matching; holonomy test around cones and handles | sphere-16x8 pairs 55 -> ~22; holonomy passes on sphere/torus/cube | done (genus-0 closed MIQ path; genus>0/open fallback) |
 | P3 | Hard-transition MIQ UV | `u(side1) = R^k u(side0) + t` with integer `t` per cut arc; alignment + scale energy; Bommes greedy rounding; snap cones to the lattice | residual 0 by construction; sphere-64x32 flips < 2% before injectivity | **met (gated)** behind `FQ_HARD_SEAM`: DSU-substitution constrained solve (integer t via Newton cycle-defect solve, reps pinned to integer lattice incl. cones, root-original assignment): sphere-64x32 field+MIQ conflicts=0/39 max_residual=0, flips before untangle 67/3968 (1.7%) / 59/3968 (1.5%). Gated-path quad quality still below default (Q=514/422 vs 1401/1414); default unchanged. |
-| P4 | Injectivity with hard transitions | Extend `fq_untangle` to seam equivalence classes, then SLIM on the reduced SPD variables with a fold-free line search; the kept bow-tie cells and min-Jacobian 0 are resolved here | 0 flips + residual 0 on sphere/torus/cube at both resolutions | pending |
+| P4 | Injectivity with hard transitions | Extend `fq_untangle` to seam equivalence classes, then SLIM on the reduced SPD variables with a fold-free line search; the kept bow-tie cells and min-Jacobian 0 are resolved here | 0 flips + residual 0 on sphere/torus/cube at both resolutions | **met (gated)** behind `FQ_P4_EARLY` (with `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1`): DSU-reduced-variable log-barrier L-BFGS with candidate transition search/retry (nullspace sampling, up to 64 candidates, deterministic budgets). All 10 rows (sphere/torus 16x8+64x32 and welded cube, field+MIQ) reach P4 post flips=0 with maxres 0..3.6e-15 and final cut UV flips=0/224, 0/256, 0/3968, 0/12; downstream float-UV propagation residual <=4.1e-6. Default path unchanged; `test_quadremesh` covers all 10 hard-seam rows. |
 | P5 | Seam-aware extraction | QEx-style tracing / canonical seam cell keys so a quad straddling a seam is emitted once | closed manifold; `chi = 2/0/-2`; interior valence 4 except cones | **blocked (gated QEx tracing implemented, exit unmet)**: behind `FQ_QEX` (with `FQ_CONECUT=1 FQ_HARD_SEAM=1`): sphere-16x8 MIQ closed manifold (bnd=0, chi=2, irr=170 fan centers, jac min 0); sphere-16x8 field flips=0 (bnd=6, chi=0, irr=10); sphere-64x32 field flips=8 (bnd=18, chi=-4, irr=1005), MIQ flips=12 (bnd=0, chi=0, nm=1, irr=1522). Root cause of remaining bad faces: unpinch slit edges (3 orig edges absent from seams list) have non-rigid UV transitions, so fam lines cannot continue across them (degree-1 traced nodes); DSU enforcement on slits explodes UV, connectors/chord-splits regress topology (all measured, see docs/contracts/quadremesh.md). Slit rank-aliasing in the QEx node merge (gated `FQ_QEX`, |dt|<=0.15) eliminates slit degree-1/dead walks on MIQ rows (deg1->0 both resolutions, topology unchanged); field-16 irr 10->13. Even-polygon fan centers replaced by a guarded p0-anchored quad chain when `nw == ncorn` (`FQ_NO_EVENFAN` disables): irr 167->147 (MIQ-16), 1005->964 (field-64), 1518->1350 (MIQ-64), bnd/chi/nm unchanged. Ring measurement prototype (`FQ_RING`, stage 0: discovery + transverse/circumferential period on the final UV). Remaining: 64x32 pocket flips (pinned folded pocket in the DSU solve, residual 0, untangle stuck) + fan centers with `nw > ncorn`. Default unchanged; suite green. |
 | P6 | Decision | Full-table comparison against the pairing path | default only if every criterion holds, else flag + documented gap | pending |
 
@@ -103,6 +103,27 @@ then the seamless variables.
   (flips 8/224, 15/224). Gated-path output quality is still below the default
   (sphere-64x32 Q=514/422, chi=-4/-2 vs default 1401/1414Q, chi=1), so the
   pairing/default path remains the default. Default path unchanged.
+- P4 (gated, exit criteria met on the tested matrix): P3's hard-seam cut
+  parameterization is passed to a DSU-reduced-variable injectivity solve.
+  Candidate seam translations are sampled deterministically in the integer
+  cycle-constraint nullspace (`c in [-2,2]^dim`; N=200000 for <=32-triangle
+  cube, N=20000 for <=512-triangle 16x8 meshes, N=4000 otherwise), ranked by
+  `(forced triangles, flips==0, sumdet descending, flips)`, and retried up to
+  64 candidates. Each candidate is initialized with only rotation-holonomy
+  classes pinned (cone/anchor pins are not required for seam congruence), then
+  optimized with a reduced-variable log-barrier L-BFGS
+  (`Dirichlet - mu sum log(det/scale+C)`, max 40 barrier stages). The P4
+  candidate search also runs when the base transition has flips > 0 on meshes
+  with <=512 triangles, which avoids a barrier local trap on the 16x8 torus
+  (field: attempt 1 reaches 1 flip, attempt 2 reaches 0; MIQ: attempt 1).
+  Measured (`FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1 FQ_P4_EARLY=1`,
+  field/MIQ): P4 pre->post flips sphere-16x8 10->0 / 3->0, sphere-64x32
+  58->0 / 47->0, torus-16x8 60(+retry 49)->0 / 38->0, torus-64x32 239->0 /
+  125->0, cube 0->0 / 0->0. P4 post maxres is 0..3.1e-15 (torus-64x32 maximal),
+  final cut UV flips are 0/224, 0/256, 0/3968 and 0/12. The downstream seam
+  propagation casts UVs through float storage, so its final max residual is
+  ~5e-7..4.1e-6 (not exactly 0); the P4-stage congruence is exact to double
+  roundoff. Default/ungated output is unchanged.
 - Regressions found and fixed on the way: the disk path opened a slit and lost
   its boundary (skip the interior cut graph on a disk, seed cone cuts from the
   input boundary); the plane lost its disk topology at a 3x big-edge filter

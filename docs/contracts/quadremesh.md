@@ -150,6 +150,10 @@ for large inputs.
 - field pipeline at 16x8: valid manifold all-quad patch;
 - field pipeline at 64x32: valid, manifold, one boundary loop and `chi = 1`
   (a single disk patch, cleared of the LSCM folds);
+- gated hard-seam P4 path (`FQ_HARD_SEAM=1 FQ_CONECUT=1 FQ_P4_EARLY=1`):
+  sphere/torus at 16x8 and 64x32 plus welded cube, field and MIQ, all reach
+  zero P4 flips, zero final cut-UV flips, exact P4 seam residual (<=1e-12),
+  propagated residual <=1e-4, and valid all-quad output;
 - optional pre-remeshing still yields a valid mesh.
 
 `web/smoke.mjs` continues to check a nonzero quad count through the unchanged
@@ -433,6 +437,40 @@ squared residuals in radians; cone-cut is the seam-edge count of
   sphere-16x8 residual 0 (flips 8/224, 15/224). Gated-path quad quality is
   still below the default (sphere-64x32 Q=514/422, chi=-4/-2, vs default
   1401/1414Q, chi=1), so the default path is unchanged.
+- **Injectivity with hard transitions (P4, gated).** Behind
+  `FQ_P4_EARLY` (with `FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1`) the
+  hard-seam UV is optimized over the DSU-reduced variables, so seam
+  congruence remains exact by construction. Integer seam translations `t`
+  are chosen in the cycle-constraint nullspace: deterministic xorshift
+  sampling of coefficients in `[-2, 2]^dim` (N=200000 for the <=32-triangle
+  cube, N=20000 for <=512-triangle meshes, N=4000 otherwise), ranked by
+  forced triangles, zero direct flips, total signed area descending, then
+  flip count; up to 64 candidates are retried. The search also triggers when
+  the base transitions have direct flips on <=512-triangle meshes. Each
+  candidate pins only rotation-holonomy classes (cone/anchor pins are not
+  required for congruence) and minimizes
+  `wdir*Dirichlet - mu*sum log(det/scale+C)` with L-BFGS (max 40 barrier
+  stages, `C = -dn + margin*max(0.01, |dn|)`). Seam rotation `k` is always
+  recomputed from the combed-field lifts (`fq_seam_k_from_beta`, positive
+  quarter-turn convention), replacing the face-angle estimate on the gated
+  path. Measured (`FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1
+  FQ_P4_EARLY=1`, field / MIQ rows):
+
+  | fixture | P4 flips pre -> post | P4 post maxres | final flips | final propagated maxres |
+  |---|---|---|---|---|
+  | sphere-16x8 | 10->0 / 3->0 | 0 / 0 | 0/224 / 0/224 | 5.3e-7 / 4.8e-7 |
+  | sphere-64x32 | 58->0 / 47->0 | 0 / 8.9e-16 | 0/3968 / 0/3968 | 1.3e-6 / 1.9e-6 |
+  | torus-16x8 | 60(+retry 49)->0 / 38->0 | 2.2e-16 / 0 | 0/256 / 0/256 | 1.2e-6 / 7.2e-7 |
+  | torus-64x32 | 239->0 / 125->0 | 3.1e-15 / 1.8e-15 | 0/4096 / 0/4096 | 4.1e-6 / 1.9e-6 |
+  | cube | 0->0 / 0->0 | 0 / 0 | 0/12 / 0/12 | 0 / 0 |
+
+  Torus-16x8 field uses candidate 2/64: candidate 1 reaches 1 flip (a
+  barrier local trap), candidate 2 reaches 0. The P4-stage residual is exact
+  to double roundoff; the later seam propagation stores UVs as float, hence
+  the ~1e-6 final residual. `test_quadremesh` covers all 10 gated rows
+  (including the separate `make_torus` fixture) and checks 0 P4 flips, final
+  flips, P4 residual <=1e-12, propagated residual <=1e-4 and valid all-quad
+  output. Default/ungated output is unchanged.
 - **Seam-aware extraction (P5, attempted, blocked).** Two gated variants were
   implemented and measured on the hard-seam path, then left opt-in
   (`FQ_SEAM_WELD` / `FQ_SEAM_FOLD`, off by default): (1) canonical corner/cell

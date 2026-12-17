@@ -22,7 +22,10 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <unistd.h>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -563,6 +566,126 @@ static void test_field_quadrangulation(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* Run the gated hard-transition path (P3+P4) and verify from the debug trace
+ * that the cut-mesh UV has zero folded triangles, an exact seam transition
+ * (residual at float roundoff), and a valid extracted quad patch. */
+static void run_hard_seam_fixture(const char *label, const geomlib_trimesh *mesh,
+                                  int use_miq)
+{
+    if (use_miq) setenv("FQ_MIQ", "1", 1);
+    else unsetenv("FQ_MIQ");
+
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    FILE *cap = std::tmpfile();
+    int saved_fd = -1;
+    if (cap) {
+        std::fflush(stderr);
+        saved_fd = dup(fileno(stderr));
+        if (saved_fd >= 0) dup2(fileno(cap), fileno(stderr));
+    }
+    int rc = geomlib_quadrangulate_field(mesh, &p, &out);
+    std::fflush(stderr);
+    if (saved_fd >= 0) { dup2(saved_fd, fileno(stderr)); close(saved_fd); }
+
+    std::string log;
+    if (cap) {
+        std::rewind(cap);
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), cap)) > 0)
+            log.append(buf, n);
+        std::fclose(cap);
+    }
+
+    char name[160];
+    std::snprintf(name, sizeof(name), "%s: hard-seam pipeline succeeds", label);
+    check(rc == GEOMLIB_MESH_SUCCESS, name);
+    bool zero_flips = log.find("flips=0/") != std::string::npos &&
+                      log.find("fq: P4 post flips=0 maxres=") != std::string::npos;
+    double maxres = 1e9;
+    {
+        size_t pos = log.find("fq: P4 post flips=0 maxres=");
+        if (pos != std::string::npos)
+            maxres = std::strtod(log.c_str() + pos + 27, nullptr);
+    }
+    double final_res = 1e9;
+    {
+        size_t pos = log.find("fq: hard seam pairs=");
+        if (pos != std::string::npos) {
+            size_t mr = log.find(" max_residual=", pos);
+            if (mr != std::string::npos)
+                final_res = std::strtod(log.c_str() + mr + 14, nullptr);
+        }
+    }
+    bool final_zero = log.find("flips=0/") != std::string::npos;
+    std::printf("%s: debug zero_flips=%d P4 maxres=%.6g final_maxres=%.6g\n",
+                label, (int)zero_flips, maxres, final_res);
+    std::snprintf(name, sizeof(name), "%s: P4 reaches zero flips", label);
+    check(zero_flips, name);
+    std::snprintf(name, sizeof(name), "%s: final output has zero flips", label);
+    check(final_zero, name);
+    std::snprintf(name, sizeof(name), "%s: P4 seam residual within float tolerance", label);
+    check(maxres <= 1e-12, name);
+    std::snprintf(name, sizeof(name), "%s: propagated seam residual within float tolerance", label);
+    check(final_res <= 1e-4, name);
+
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        std::snprintf(name, sizeof(name), "%s: extracted output is valid", label);
+        check(vr == GEOMLIB_MESH_SUCCESS, name);
+        std::snprintf(name, sizeof(name), "%s: extracted output has no non-manifold edges", label);
+        check(st.nonmanifold_edges == 0, name);
+        check(out.triangle_count == 0, "hard-seam output is all quads");
+        geomlib_quadmesh_free(&out);
+    }
+}
+
+static void test_hard_seam_p4(void)
+{
+    setenv("FQ_NO_UNPINCH", "1", 1);
+    setenv("FQ_HARD_SEAM", "1", 1);
+    setenv("FQ_CONECUT", "1", 1);
+    setenv("FQ_P4_EARLY", "1", 1);
+    setenv("FQ_DEBUG", "1", 1);
+
+    geomlib_trimesh sphere16, sphere64, torus16, torus64;
+    geomlib_create_sphere(&sphere16, 1.0f, 16, 8);
+    geomlib_create_sphere(&sphere64, 1.0f, 64, 32);
+    torus16 = make_torus(1.0f, 0.35f, 16, 8);
+    torus64 = make_torus(1.0f, 0.35f, 64, 32);
+    geomlib_trimesh soup, cube;
+    geomlib_create_box(&soup, 1.0f, 1.0f, 1.0f);
+    int wrc = geomlib_soup_to_mesh(soup.vertices, soup.vertex_count,
+                                   soup.indices, soup.triangle_count * 3,
+                                   1e-6f, &cube);
+    geomlib_trimesh_free(&soup);
+    check(wrc == GEOMLIB_MESH_SUCCESS, "hard-seam cube welding succeeds");
+
+    const geomlib_trimesh *meshes[5] = {&sphere16, &sphere64, &torus16, &torus64, &cube};
+    const char *names[5] = {"sphere-16x8", "sphere-64x32", "torus-16x8", "torus-64x32", "cube"};
+    for (int miq = 0; miq < 2; ++miq) {
+        for (int i = 0; i < 5; ++i) {
+            char label[96];
+            std::snprintf(label, sizeof(label), "%s%s", names[i], miq ? " MIQ" : "");
+            run_hard_seam_fixture(label, meshes[i], miq);
+        }
+    }
+    unsetenv("FQ_MIQ");
+    unsetenv("FQ_DEBUG");
+    unsetenv("FQ_P4_EARLY");
+    unsetenv("FQ_CONECUT");
+    unsetenv("FQ_HARD_SEAM");
+    unsetenv("FQ_NO_UNPINCH");
+
+    geomlib_trimesh_free(&sphere16);
+    geomlib_trimesh_free(&sphere64);
+    geomlib_trimesh_free(&torus16);
+    geomlib_trimesh_free(&torus64);
+    geomlib_trimesh_free(&cube);
+}
+
 int main(void)
 {
     test_grid();
@@ -574,6 +697,7 @@ int main(void)
     test_field_quadrangulation();
     test_field_highres_patch();
     test_cone_cut_graph();
+    test_hard_seam_p4();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */

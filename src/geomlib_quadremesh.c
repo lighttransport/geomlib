@@ -2841,6 +2841,52 @@ static int fq_build_seam_pairs(const geomlib_trimesh *cut,
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Recompute seam rotation k from the combed field lifts on the two cut
+ * boundary faces: transport side0's lifted field direction across the seam
+ * edge into side1's face frame and take the quarter-turn difference to
+ * side1's combed field angle. Used on the gated hard-seam path so the seam
+ * rotations agree with the combed field. */
+static void fq_seam_k_from_beta(const geomlib_trimesh *cut,
+                                const float *beta,
+                                fq_seam_pair *pairs, size_t np)
+{
+    size_t pi;
+    for (pi = 0; pi < np; ++pi) {
+        fq_seam_pair *p = &pairs[pi];
+        uint32_t a0 = p->a0, b0 = p->b0, a1 = p->a1, b1 = p->b1;
+        size_t t0 = SIZE_MAX, t1 = SIZE_MAX, f;
+        for (f = 0; f < cut->triangle_count; ++f) {
+            uint32_t u0 = cut->indices[3*f], u1 = cut->indices[3*f+1], u2 = cut->indices[3*f+2];
+            if ((u0==a0&&u1==b0)||(u1==a0&&u2==b0)||(u2==a0&&u0==b0)) t0=f;
+            if ((u0==b1&&u1==a1)||(u1==b1&&u2==a1)||(u2==b1&&u0==a1)) t1=f;
+        }
+        if (t0==SIZE_MAX || t1==SIZE_MAX) continue;
+        {
+            uint32_t i0=cut->indices[3*t0], i1=cut->indices[3*t0+1], i2=cut->indices[3*t0+2];
+            uint32_t j0=cut->indices[3*t1], j1=cut->indices[3*t1+1], j2=cut->indices[3*t1+2];
+            geomlib_vec3 p00=cut->vertices[i0], p01=cut->vertices[i1], p02=cut->vertices[i2];
+            geomlib_vec3 q00=cut->vertices[j0], q01=cut->vertices[j1], q02=cut->vertices[j2];
+            geomlib_vec3 n0=geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(p01,p00),geomlib_vec3_sub(p02,p00)));
+            geomlib_vec3 n1=geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(q01,q00),geomlib_vec3_sub(q02,q00)));
+            geomlib_vec3 e1t=geomlib_vec3_normalize(geomlib_vec3_sub(p01,p00));
+            geomlib_vec3 e2t=geomlib_vec3_cross(n0,e1t);
+            geomlib_vec3 e1n=geomlib_vec3_normalize(geomlib_vec3_sub(q01,q00));
+            geomlib_vec3 e2n=geomlib_vec3_cross(n1,e1n);
+            geomlib_vec3 axis=geomlib_vec3_normalize(geomlib_vec3_sub(cut->vertices[b0],cut->vertices[a0]));
+            geomlib_vec3 d=geomlib_vec3_add(geomlib_vec3_mul(e1t,cosf(beta[t0])),geomlib_vec3_mul(e2t,sinf(beta[t0])));
+            float phi=atan2f(geomlib_vec3_dot(geomlib_vec3_cross(n0,n1),axis),geomlib_vec3_dot(n0,n1));
+            float ca=cosf(phi), sa=sinf(phi);
+            geomlib_vec3 kxv=geomlib_vec3_cross(axis,d);
+            float kdv=geomlib_vec3_dot(axis,d);
+            geomlib_vec3 dt=geomlib_vec3_add(geomlib_vec3_add(geomlib_vec3_mul(d,ca),geomlib_vec3_mul(kxv,sa)),geomlib_vec3_mul(axis,kdv*(1.0f-ca)));
+            dt=geomlib_vec3_sub(dt,geomlib_vec3_mul(n1,geomlib_vec3_dot(dt,n1)));
+            float a0a=atan2f(geomlib_vec3_dot(dt,e2n),geomlib_vec3_dot(dt,e1n));
+            float q=0.5f*(float)M_PI;
+            p->k=(int32_t)floorf((beta[t1]-a0a)/q+0.5f);
+        }
+    }
+}
+
 /* Number of negatively oriented (folded) UV triangles. */
 static size_t fq_count_flips(const geomlib_trimesh *m, const double *u, const double *v)
 {
@@ -3443,7 +3489,9 @@ static int fq_dsu_find(int *parent, fq_xform *topar, int x, fq_xform *out) {
     {
         fq_xform fp;
         int r = fq_dsu_find(parent, topar, parent[x], &fp);
-        *out = fq_xf_compose(fp, topar[x]);
+        /* fp maps root -> parent[x]; topar[x] maps parent[x] -> x.
+         * Compose in that order: x = topar[x](fp(root)). */
+        *out = fq_xf_compose(topar[x], fp);
         parent[x] = r; topar[x] = *out;
         return r;
     }
@@ -4305,6 +4353,1249 @@ static int fq_qface_corners(const geomlib_trimesh *cut, const fq_seam_pair *pair
     return ncorn;
 }
 
+/* P4: fold-free optimization on the DSU-reduced seam variables.
+ *
+ * Every seam copy is an affine image (quarter-turn rotation + integer
+ * translation) of its equivalence-class representative, so any update of the
+ * reduced variables preserves the hard transitions exactly (residual stays at
+ * float precision).  Free representatives (including cone reps, which only
+ * start on the integer lattice) and interior vertices are optimized with
+ * symmetric Dirichlet plus a quadratic hinge below a positive target
+ * determinant; L-BFGS with Armijo backtracking unfolds starting states that
+ * already contain flipped triangles.  Rotation-holonomy classes stay pinned
+ * because their representative is fixed by the cycle equation. */
+typedef struct {
+    const geomlib_trimesh *cut;
+    size_t V, T, nvar;
+    int *vvar;
+    int8_t *vm;
+    double *vox, *voy;
+    double *fx, *fy;
+    double *uvx, *uvy;
+    double *t00, *t01, *t10, *t11;
+    double *tarea;
+} fq_p4_ctx;
+
+static void fq_p4_uv(const fq_p4_ctx *c, const double *z)
+{
+    size_t v;
+    for (v = 0; v < c->V; ++v) {
+        int vi = c->vvar[v];
+        if (vi >= 0) {
+            double x = z[2 * (size_t)vi];
+            double y = z[2 * (size_t)vi + 1];
+            fq_rot_vec((int)c->vm[v], &x, &y);
+            c->uvx[v] = x + c->vox[v];
+            c->uvy[v] = y + c->voy[v];
+        } else {
+            c->uvx[v] = c->fx[v];
+            c->uvy[v] = c->fy[v];
+        }
+    }
+}
+
+static double fq_p4_eval(const fq_p4_ctx *c, const double *z, double *g,
+                         double mu, double C, double scale, double wdir,
+                         double *mindet_out, size_t *flips_out)
+{
+    const geomlib_trimesh *m = c->cut;
+    size_t t;
+    double E = 0.0, mind = 1e300;
+    size_t flips = 0;
+    fq_p4_uv(c, z);
+    if (g) memset(g, 0, 2 * c->nvar * sizeof(double));
+    for (t = 0; t < c->T; ++t) {
+        uint32_t i0, i1, i2;
+        double ar, d00, d01, d10, d11, rdet;
+        double j00, j01, j10, j11, jf2;
+        double g00, g01, g10, g11, gd00, gd01, gd10, gd11;
+        double t00, t01, t10, t11;
+        double gv[3][2];
+        if (c->tarea[t] <= 0.0) continue;
+        ar = c->tarea[t];
+        i0 = m->indices[3 * t];
+        i1 = m->indices[3 * t + 1];
+        i2 = m->indices[3 * t + 2];
+        d00 = c->uvx[i1] - c->uvx[i0];
+        d01 = c->uvx[i2] - c->uvx[i0];
+        d10 = c->uvy[i1] - c->uvy[i0];
+        d11 = c->uvy[i2] - c->uvy[i0];
+        rdet = d00 * d11 - d10 * d01;
+        if (rdet < mind) mind = rdet;
+        if (rdet <= 0.0) ++flips;
+        t00 = c->t00[t]; t01 = c->t01[t];
+        t10 = c->t10[t]; t11 = c->t11[t];
+        j00 = d00 * t00 + d01 * t10;
+        j01 = d00 * t01 + d01 * t11;
+        j10 = d10 * t00 + d11 * t10;
+        j11 = d10 * t01 + d11 * t11;
+        jf2 = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+        E += wdir * ar * jf2;
+        gv[0][0] = gv[0][1] = gv[1][0] = gv[1][1] = gv[2][0] = gv[2][1] = 0.0;
+        if (g) {
+            g00 = 2.0 * wdir * ar * j00;
+            g01 = 2.0 * wdir * ar * j01;
+            g10 = 2.0 * wdir * ar * j10;
+            g11 = 2.0 * wdir * ar * j11;
+            gd00 = g00 * t00 + g01 * t01;
+            gd01 = g00 * t10 + g01 * t11;
+            gd10 = g10 * t00 + g11 * t01;
+            gd11 = g10 * t10 + g11 * t11;
+            gv[0][0] = -(gd00 + gd01);
+            gv[0][1] = -(gd10 + gd11);
+            gv[1][0] = gd00;
+            gv[1][1] = gd10;
+            gv[2][0] = gd01;
+            gv[2][1] = gd11;
+        }
+        if (mu > 0.0) {
+            double dd = rdet / scale + C;
+            double w;
+            if (!(dd > 1e-14) || !isfinite(dd)) {
+                if (mindet_out) *mindet_out = mind;
+                if (flips_out) *flips_out = flips;
+                if (g) memset(g, 0, 2 * c->nvar * sizeof(double));
+                return 1e100;
+            }
+            E -= mu * log(dd);
+            if (g) {
+                w = -mu / (dd * scale);
+                gv[0][0] += w * (-d11 + d10);
+                gv[0][1] += w * (d01 - d00);
+                gv[1][0] += w * d11;
+                gv[1][1] += -w * d01;
+                gv[2][0] += w * (-d10);
+                gv[2][1] += w * d00;
+            }
+        }
+        if (g) {
+            uint32_t vs[3];
+            int k;
+            vs[0] = i0; vs[1] = i1; vs[2] = i2;
+            for (k = 0; k < 3; ++k) {
+                uint32_t v = vs[k];
+                int vi = c->vvar[v];
+                double gx, gy;
+                if (vi < 0) continue;
+                gx = gv[k][0]; gy = gv[k][1];
+                fq_rot_vec((4 - (int)c->vm[v]) & 3, &gx, &gy);
+                g[2 * (size_t)vi] += gx;
+                g[2 * (size_t)vi + 1] += gy;
+            }
+        }
+    }
+    if (mindet_out) *mindet_out = mind;
+    if (flips_out) *flips_out = flips;
+    return E;
+}
+
+static void fq_p4_lbfgs(const fq_p4_ctx *c, double *z,
+                        double mu, double C, double scale, double wdir,
+                        int maxit, double tol, int verbose,
+                        double *E_out, double *mindet_out, size_t *flips_out)
+{
+    size_t N = 2 * c->nvar, i;
+    int hist_m = 15, head = 0, hist = 0, it = 0;
+    double *g, *gn, *zn, *qv, *S, *Y, *rho, *al;
+    double E, mind = 1e300;
+    size_t flips = 0;
+    E = fq_p4_eval(c, z, NULL, mu, C, scale, wdir, &mind, &flips);
+    if (E_out) *E_out = E;
+    if (mindet_out) *mindet_out = mind;
+    if (flips_out) *flips_out = flips;
+    if (c->nvar == 0 || maxit <= 0) return;
+    g = (double *)malloc(N * sizeof(double));
+    gn = (double *)malloc(N * sizeof(double));
+    zn = (double *)malloc(N * sizeof(double));
+    qv = (double *)malloc(N * sizeof(double));
+    S = (double *)calloc((size_t)hist_m * N, sizeof(double));
+    Y = (double *)calloc((size_t)hist_m * N, sizeof(double));
+    rho = (double *)calloc((size_t)hist_m, sizeof(double));
+    al = (double *)malloc((size_t)hist_m * sizeof(double));
+    if (!g || !gn || !zn || !qv || !S || !Y || !rho || !al) {
+        free(g); free(gn); free(zn); free(qv);
+        free(S); free(Y); free(rho); free(al);
+        return;
+    }
+    E = fq_p4_eval(c, z, g, mu, C, scale, wdir, &mind, &flips);
+    for (it = 0; it < maxit; ++it) {
+        double gnorm = 0.0, gd = 0.0, maxp = 0.0, step = 1.0;
+        int j, ls, accepted = 0;
+        for (i = 0; i < N; ++i) gnorm += g[i] * g[i];
+        gnorm = sqrt(gnorm);
+        if (verbose && (it % 500 == 0 || it == maxit - 1))
+            fprintf(stderr, "fq: P4 it=%d E=%.6g flips=%zu mindet=%.5g gn=%.3g\n",
+                    it, E, flips, mind, gnorm);
+        if (gnorm < tol) break;
+        memcpy(qv, g, N * sizeof(double));
+        for (j = hist - 1; j >= 0; --j) {
+            int idx = (head - hist + j + hist_m) % hist_m;
+            double dot = 0.0;
+            for (i = 0; i < N; ++i) dot += S[(size_t)idx * N + i] * qv[i];
+            al[j] = rho[idx] * dot;
+            for (i = 0; i < N; ++i) qv[i] -= al[j] * Y[(size_t)idx * N + i];
+        }
+        {
+            double gamma = 1.0;
+            if (hist > 0) {
+                int last = (head - 1 + hist_m) % hist_m;
+                double sy = 0.0, yy = 0.0;
+                for (i = 0; i < N; ++i) {
+                    sy += S[(size_t)last * N + i] * Y[(size_t)last * N + i];
+                    yy += Y[(size_t)last * N + i] * Y[(size_t)last * N + i];
+                }
+                if (sy > 0.0 && yy > 1e-30) gamma = sy / yy;
+            }
+            for (i = 0; i < N; ++i) gn[i] = gamma * qv[i];
+        }
+        for (j = 0; j < hist; ++j) {
+            int idx = (head - hist + j + hist_m) % hist_m;
+            double dot = 0.0, bcoef;
+            for (i = 0; i < N; ++i) dot += Y[(size_t)idx * N + i] * gn[i];
+            bcoef = rho[idx] * dot;
+            for (i = 0; i < N; ++i)
+                gn[i] += S[(size_t)idx * N + i] * (al[j] - bcoef);
+        }
+        for (i = 0; i < N; ++i) gn[i] = -gn[i];
+        for (i = 0; i < N; ++i) gd += g[i] * gn[i];
+        if (!(gd < 0.0)) {
+            double g2 = 0.0;
+            for (i = 0; i < N; ++i) { gn[i] = -g[i]; g2 += g[i] * g[i]; }
+            gd = -g2;
+            head = 0; hist = 0;
+        }
+        for (i = 0; i < N; ++i) {
+            double ax = fabs(gn[i]);
+            if (ax > maxp) maxp = ax;
+        }
+        if (maxp > 1.0) step = 1.0 / maxp;
+        for (ls = 0; ls < 60; ++ls) {
+            double En, mn;
+            size_t fn;
+            for (i = 0; i < N; ++i) zn[i] = z[i] + step * gn[i];
+            En = fq_p4_eval(c, zn, NULL, mu, C, scale, wdir, &mn, &fn);
+            if (isfinite(En) && En <= E + 1e-4 * step * gd) { accepted = 1; break; }
+            step *= 0.5;
+        }
+        if (!accepted) {
+            if (verbose) fprintf(stderr, "fq: P4 line search failed it=%d E=%.6g gn=%.3g\n", it, E, gnorm);
+            break;
+        }
+        {
+            double En;
+            double sy = 0.0;
+            En = fq_p4_eval(c, zn, gn, mu, C, scale, wdir, &mind, &flips);
+            for (i = 0; i < N; ++i) {
+                double ds = zn[i] - z[i];
+                double dy = gn[i] - g[i];
+                sy += ds * dy;
+                qv[i] = dy;
+            }
+            if (sy > 1e-16 * (1.0 + fabs(sy))) {
+                int idx = head;
+                for (i = 0; i < N; ++i) {
+                    S[(size_t)idx * N + i] = zn[i] - z[i];
+                    Y[(size_t)idx * N + i] = qv[i];
+                }
+                rho[idx] = 1.0 / sy;
+                head = (head + 1) % hist_m;
+                if (hist < hist_m) ++hist;
+            }
+            memcpy(z, zn, N * sizeof(double));
+            memcpy(g, gn, N * sizeof(double));
+            E = En;
+        }
+    }
+    if (verbose) fprintf(stderr, "fq: P4 done it=%d E=%.6g flips=%zu mindet=%.5g\n", it, E, flips, mind);
+    if (E_out) *E_out = E;
+    if (mindet_out) *mindet_out = mind;
+    if (flips_out) *flips_out = flips;
+    free(g); free(gn); free(zn); free(qv);
+    free(S); free(Y); free(rho); free(al);
+}
+
+typedef struct {
+    int valid;
+    int forced;
+    int nflips;
+    double sumdet;
+    double rawmin;
+} fq_p4_cand_stats;
+
+static int fq_p4_ns_find(int *par, int8_t *sgn, int x, int *sout)
+{
+    int r = x, s = 1;
+    while (par[r] != r) {
+        s *= (int)sgn[r];
+        r = par[r];
+    }
+    {
+        int cur = x;
+        int cur_to_root = s;
+        while (par[cur] != cur) {
+            int nxt = par[cur];
+            int sg = (int)sgn[cur];
+            par[cur] = r;
+            sgn[cur] = (int8_t)cur_to_root;
+            cur_to_root /= sg;
+            cur = nxt;
+        }
+    }
+    *sout = s;
+    return r;
+}
+
+/* Integer nullspace basis of a sparse row matrix A (nrow x nvar). Rows with
+ * one or two +-1 entries are eliminated with a signed union-find; the small
+ * remaining dense system is reduced by Gauss-Jordan. The constraint matrices
+ * here are network-like, so the reduced nullspace basis is integral with
+ * entries in {-1,0,1}. */
+static int fq_p4_nullspace(const double *A, size_t nrow, size_t nvar,
+                           int **B_out, int *dim_out)
+{
+    int *par = NULL, *sz = NULL, *root_of = NULL, *vsign = NULL;
+    int *free_idx = NULL, *freecols = NULL, *pivrow = NULL;
+    int8_t *sgn = NULL;
+    uint8_t *fixed = NULL, *handled = NULL, *ispiv = NULL;
+    double *M = NULL, *y = NULL;
+    int *yint = NULL, *B = NULL;
+    size_t r, c, j, m = 0, effr = 0, rank = 0;
+    int dim = 0;
+
+    *B_out = NULL;
+    *dim_out = 0;
+    if (nvar == 0) return GEOMLIB_MESH_SUCCESS;
+    par = (int *)malloc(nvar * sizeof(int));
+    sz = (int *)malloc(nvar * sizeof(int));
+    root_of = (int *)malloc(nvar * sizeof(int));
+    vsign = (int *)malloc(nvar * sizeof(int));
+    free_idx = (int *)malloc(nvar * sizeof(int));
+    freecols = (int *)malloc(nvar * sizeof(int));
+    pivrow = (int *)malloc(nvar * sizeof(int));
+    sgn = (int8_t *)malloc(nvar * sizeof(int8_t));
+    fixed = (uint8_t *)calloc(nvar, 1);
+    handled = (uint8_t *)calloc(nrow ? nrow : 1, 1);
+    if (!par || !sz || !root_of || !vsign || !free_idx || !freecols ||
+        !pivrow || !sgn || !fixed || !handled) {
+        free(par); free(sz); free(root_of); free(vsign); free(free_idx);
+        free(freecols); free(pivrow); free(sgn); free(fixed); free(handled);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (j = 0; j < nvar; ++j) {
+        par[j] = (int)j; sz[j] = 1; sgn[j] = 1; free_idx[j] = -1; pivrow[j] = -1;
+    }
+    /* First pass: rows with <= 2 nonzero entries. */
+    for (r = 0; r < nrow; ++r) {
+        int cols[2], vals[2], nz = 0, ok = 1;
+        for (c = 0; c < nvar; ++c) {
+            double v = A[r * nvar + c];
+            if (fabs(v) < 1e-7) continue;
+            if (nz >= 2) { ok = 0; break; }
+            {
+                long av = lround(v);
+                if (fabs(v - (double)av) > 1e-6 || av == 0 || av < -1 || av > 1) { ok = 0; break; }
+                cols[nz] = (int)c;
+                vals[nz] = (int)av;
+                ++nz;
+            }
+        }
+        if (!ok) continue;
+        handled[r] = 1;
+        if (nz == 0) continue;
+        if (nz == 1) {
+            int s1, r1 = fq_p4_ns_find(par, sgn, cols[0], &s1);
+            fixed[r1] = 1;
+        } else {
+            int s1, s2, r1 = fq_p4_ns_find(par, sgn, cols[0], &s1);
+            int r2 = fq_p4_ns_find(par, sgn, cols[1], &s2);
+            if (r1 == r2) {
+                if (vals[0] * s1 + vals[1] * s2 != 0) fixed[r1] = 1;
+            } else {
+                int ratio = -(vals[1] * s2) / (vals[0] * s1);
+                if (sz[r1] <= sz[r2]) {
+                    par[r1] = r2; sgn[r1] = (int8_t)ratio;
+                    sz[r2] += sz[r1];
+                    if (fixed[r1]) fixed[r2] = 1;
+                } else {
+                    par[r2] = r1; sgn[r2] = (int8_t)ratio;
+                    sz[r1] += sz[r2];
+                    if (fixed[r2]) fixed[r1] = 1;
+                }
+            }
+        }
+    }
+    for (j = 0; j < nvar; ++j) {
+        int rs;
+        int rr = fq_p4_ns_find(par, sgn, (int)j, &rs);
+        root_of[j] = rr;
+        vsign[j] = rs;
+    }
+    for (j = 0; j < nvar; ++j) {
+        if (root_of[j] == (int)j && !fixed[j]) {
+            free_idx[j] = (int)m;
+            ++m;
+        }
+    }
+    if (m == 0) {
+        free(par); free(sz); free(root_of); free(vsign); free(free_idx);
+        free(freecols); free(pivrow); free(sgn); free(fixed); free(handled);
+        return GEOMLIB_MESH_SUCCESS;
+    }
+    M = (double *)calloc((nrow ? nrow : 1) * m, sizeof(double));
+    if (!M) {
+        free(par); free(sz); free(root_of); free(vsign); free(free_idx);
+        free(freecols); free(pivrow); free(sgn); free(fixed); free(handled);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    /* Second pass: substitute the remaining rows into dense reduced matrix. */
+    for (r = 0; r < nrow; ++r) {
+        int any = 0;
+        if (handled[r]) continue;
+        for (c = 0; c < nvar; ++c) {
+            double v = A[r * nvar + c];
+            int av, rs, rr, fi;
+            if (fabs(v) < 1e-7) continue;
+            av = (int)lround(v);
+            if (fabs(v - (double)av) > 1e-5 || av == 0) continue;
+            rr = fq_p4_ns_find(par, sgn, (int)c, &rs);
+            if (fixed[rr]) continue;
+            fi = free_idx[rr];
+            if (fi < 0) continue;
+            M[effr * m + (size_t)fi] += (double)(av * rs);
+            any = 1;
+        }
+        if (any) ++effr;
+    }
+    /* Gauss-Jordan RREF of the reduced rows. */
+    for (c = 0; c < m && rank < effr; ++c) {
+        size_t piv = rank, rr2, cc2;
+        double bestv = fabs(M[rank * m + c]);
+        for (rr2 = rank + 1; rr2 < effr; ++rr2) {
+            double v = fabs(M[rr2 * m + c]);
+            if (v > bestv) { bestv = v; piv = rr2; }
+        }
+        if (bestv < 1e-8) continue;
+        if (piv != rank) {
+            for (cc2 = 0; cc2 < m; ++cc2) {
+                double tmp = M[rank * m + cc2];
+                M[rank * m + cc2] = M[piv * m + cc2];
+                M[piv * m + cc2] = tmp;
+            }
+        }
+        {
+            double pv = M[rank * m + c];
+            for (cc2 = 0; cc2 < m; ++cc2) M[rank * m + cc2] /= pv;
+        }
+        for (rr2 = 0; rr2 < effr; ++rr2) {
+            double f;
+            if (rr2 == rank) continue;
+            f = M[rr2 * m + c];
+            if (f == 0.0) continue;
+            for (cc2 = 0; cc2 < m; ++cc2)
+                M[rr2 * m + cc2] -= f * M[rank * m + cc2];
+        }
+        pivrow[c] = (int)rank;
+        ++rank;
+    }
+    {
+        size_t nfree = 0;
+        ispiv = (uint8_t *)calloc(m, 1);
+        y = (double *)malloc(m * sizeof(double));
+        yint = (int *)malloc(m * sizeof(int));
+        if (!ispiv || !y || !yint) {
+            free(ispiv); free(y); free(yint);
+            free(M); free(par); free(sz); free(root_of); free(vsign);
+            free(free_idx); free(freecols); free(pivrow); free(sgn);
+            free(fixed); free(handled);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (c = 0; c < m; ++c) if (pivrow[c] >= 0) ispiv[c] = 1;
+        for (c = 0; c < m; ++c) if (!ispiv[c]) freecols[nfree++] = (int)c;
+        dim = (int)nfree;
+        B = (int *)calloc((nfree ? nfree : 1) * nvar, sizeof(int));
+        if (!B) {
+            free(ispiv); free(y); free(yint);
+            free(M); free(par); free(sz); free(root_of); free(vsign);
+            free(free_idx); free(freecols); free(pivrow); free(sgn);
+            free(fixed); free(handled);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (j = 0; j < nfree; ++j) {
+            int fcol = freecols[j], den = 1, k2;
+            for (c = 0; c < m; ++c) {
+                if ((int)c == fcol) y[c] = 1.0;
+                else if (pivrow[c] >= 0) y[c] = -M[(size_t)pivrow[c] * m + (size_t)fcol];
+                else y[c] = 0.0;
+            }
+            for (den = 1; den <= 24; ++den) {
+                int ok = 1;
+                for (c = 0; c < m; ++c) {
+                    double z = y[c] * (double)den;
+                    if (fabs(z - (double)lround(z)) > 1e-5) { ok = 0; break; }
+                }
+                if (ok) break;
+            }
+            if (den > 24) den = 1;
+            for (c = 0; c < m; ++c) yint[c] = (int)lround(y[c] * (double)den);
+            for (k2 = 0; k2 < (int)nvar; ++k2) {
+                int fi = free_idx[root_of[k2]];
+                int val = (fi >= 0) ? yint[fi] : 0;
+                B[j * nvar + (size_t)k2] = vsign[k2] * val;
+            }
+        }
+        free(ispiv); free(y); free(yint);
+    }
+    free(M); free(par); free(sz); free(root_of); free(vsign);
+    free(free_idx); free(freecols); free(pivrow); free(sgn);
+    free(fixed); free(handled);
+    *B_out = B;
+    *dim_out = dim;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static void fq_p4_cand_eval(const geomlib_trimesh *cut,
+                            const geomlib_uv_coords *lscm,
+                            const fq_seam_pair *pairs, size_t np,
+                            const int *sidx, const uint32_t *sverts,
+                            size_t nsvert,
+                            const double *tx, const double *ty,
+                            int *parent, fq_xform *topar,
+                            fq_xform *storoot, int *sroot,
+                            uint8_t *pin_seen, double *pinx, double *piny,
+                            double *xv, double *yv, uint8_t *ispin,
+                            fq_p4_cand_stats *st)
+{
+    size_t V = cut->vertex_count, T = cut->triangle_count;
+    size_t s, ii, v, tt;
+    int e;
+
+    memset(st, 0, sizeof(*st));
+    st->valid = 1;
+    memset(pin_seen, 0, nsvert ? nsvert : 1);
+    fq_dsu_build(pairs, np, sidx, tx, ty, parent, topar, nsvert, NULL);
+    for (s = 0; s < nsvert; ++s)
+        sroot[s] = fq_dsu_find(parent, topar, (int)s, &storoot[s]);
+    for (ii = 0; ii < np; ++ii) {
+        for (e = 0; e < 2; ++e) {
+            fq_xform fx, fy, req;
+            int rx, ry;
+            fq_dsu_constraint_xforms(pairs, sidx, ii, e, tx, ty,
+                                     parent, topar, &fx, &fy, &req, &rx, &ry);
+            if (fx.m != req.m) {
+                double a1, b1, c1, d1, a2, b2, c2, d2, det, rhsx, rhsy, ux, uy;
+                fq_rot_matrix(fx.m, &a1, &b1, &c1, &d1);
+                fq_rot_matrix(req.m, &a2, &b2, &c2, &d2);
+                a1 -= a2; b1 -= b2; c1 -= c2; d1 -= d2;
+                rhsx = req.x - fx.x; rhsy = req.y - fx.y;
+                det = a1 * d1 - b1 * c1;
+                if (fabs(det) < 1e-12) { st->valid = 0; return; }
+                ux = (rhsx * d1 - rhsy * b1) / det;
+                uy = (a1 * rhsy - c1 * rhsx) / det;
+                if (pin_seen[rx]) {
+                    if (fabs(pinx[rx] - ux) > 1e-6 || fabs(piny[rx] - uy) > 1e-6) {
+                        st->valid = 0;
+                        return;
+                    }
+                } else {
+                    pin_seen[rx] = 1;
+                    pinx[rx] = ux; piny[rx] = uy;
+                }
+            } else {
+                if (fabs(fx.x - req.x) > 1e-5 || fabs(fx.y - req.y) > 1e-5) {
+                    st->valid = 0;
+                    return;
+                }
+            }
+        }
+    }
+    for (v = 0; v < V; ++v) {
+        int si = sidx[v];
+        if (si >= 0) {
+            int r = sroot[si];
+            if (pin_seen[r]) {
+                ispin[v] = 1;
+                fq_xf_apply(storoot[si], pinx[r], piny[r], &xv[v], &yv[v]);
+            } else {
+                ispin[v] = 0;
+                fq_xf_apply(storoot[si],
+                            (double)lscm->uvs[sverts[r]].x,
+                            (double)lscm->uvs[sverts[r]].y,
+                            &xv[v], &yv[v]);
+            }
+        } else {
+            ispin[v] = 0;
+            xv[v] = (double)lscm->uvs[v].x;
+            yv[v] = (double)lscm->uvs[v].y;
+        }
+    }
+    st->rawmin = 1e300;
+    for (tt = 0; tt < T; ++tt) {
+        uint32_t a = cut->indices[3 * tt], b = cut->indices[3 * tt + 1], cv = cut->indices[3 * tt + 2];
+        double det = (xv[b] - xv[a]) * (yv[cv] - yv[a]) -
+                     (xv[cv] - xv[a]) * (yv[b] - yv[a]);
+        int forced = 0;
+        if (det <= 0.0) ++st->nflips;
+        if (det < st->rawmin) st->rawmin = det;
+        st->sumdet += det;
+        if (ispin[a] && ispin[b] &&
+            fabs(xv[a] - xv[b]) < 1e-6 && fabs(yv[a] - yv[b]) < 1e-6) forced = 1;
+        if (ispin[a] && ispin[cv] &&
+            fabs(xv[a] - xv[cv]) < 1e-6 && fabs(yv[a] - yv[cv]) < 1e-6) forced = 1;
+        if (ispin[b] && ispin[cv] &&
+            fabs(xv[b] - xv[cv]) < 1e-6 && fabs(yv[b] - yv[cv]) < 1e-6) forced = 1;
+        if (ispin[a] && ispin[b] && ispin[cv] && det <= 1e-12) forced = 1;
+        if (forced) ++st->forced;
+    }
+}
+
+static int fq_p4_cand_better(const fq_p4_cand_stats *a, const fq_p4_cand_stats *b)
+{
+    int az, bz;
+    if (!a->valid) return 0;
+    if (!b->valid) return 1;
+    if (a->forced != b->forced) return a->forced < b->forced;
+    az = (a->nflips == 0);
+    bz = (b->nflips == 0);
+    if (az != bz) return az > bz;
+    if (fabs(a->sumdet - b->sumdet) > 1e-9) return a->sumdet > b->sumdet;
+    if (a->nflips != b->nflips) return a->nflips < b->nflips;
+    return 0;
+}
+
+/* Choose integer seam translations t in the cycle-constraint nullspace. A
+ * candidate is ranked by forced triangles first (all-pinned folds or
+ * coincident pins), then direct injectivity, then total signed area: for a
+ * fixed transition the summed signed area is invariant under the continuous
+ * Phase-4 variables, so a positive large sumdet is a necessary area budget
+ * for an injective map. */
+#define FQ_P4_MAX_CAND 64
+
+static int fq_p4_choose_transitions(const geomlib_trimesh *cut,
+                                    const geomlib_uv_coords *lscm,
+                                    const fq_seam_pair *pairs, size_t np,
+                                    const int *sidx, const uint32_t *sverts,
+                                    size_t nsvert,
+                                    double *ptx, double *pty,
+                                    double **alt_tx_out, double **alt_ty_out,
+                                    int *n_alt_out)
+{
+    size_t V = cut->vertex_count;
+    int *parent = NULL, *sroot = NULL;
+    fq_xform *topar = NULL, *storoot = NULL;
+    uint8_t *pin_seen = NULL, *ispin = NULL;
+    double *pinx = NULL, *piny = NULL, *xv = NULL, *yv = NULL;
+    fq_p4_cand_stats base_st, best_st;
+    int verbose = getenv("FQ_DEBUG") != NULL;
+    int do_search;
+
+    if (alt_tx_out) *alt_tx_out = NULL;
+    if (alt_ty_out) *alt_ty_out = NULL;
+    if (n_alt_out) *n_alt_out = 0;
+    if (nsvert == 0 || np == 0) return GEOMLIB_MESH_SUCCESS;
+    parent = (int *)malloc(nsvert * sizeof(int));
+    sroot = (int *)malloc(nsvert * sizeof(int));
+    topar = (fq_xform *)malloc(nsvert * sizeof(fq_xform));
+    storoot = (fq_xform *)malloc(nsvert * sizeof(fq_xform));
+    pin_seen = (uint8_t *)calloc(nsvert, 1);
+    pinx = (double *)calloc(nsvert, sizeof(double));
+    piny = (double *)calloc(nsvert, sizeof(double));
+    xv = (double *)malloc((V ? V : 1) * sizeof(double));
+    yv = (double *)malloc((V ? V : 1) * sizeof(double));
+    ispin = (uint8_t *)calloc(V ? V : 1, 1);
+    if (!parent || !sroot || !topar || !storoot || !pin_seen || !pinx ||
+        !piny || !xv || !yv || !ispin) {
+        free(parent); free(sroot); free(topar); free(storoot); free(pin_seen);
+        free(pinx); free(piny); free(xv); free(yv); free(ispin);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    fq_p4_cand_eval(cut, lscm, pairs, np, sidx, sverts, nsvert, ptx, pty,
+                    parent, topar, storoot, sroot, pin_seen, pinx, piny,
+                    xv, yv, ispin, &base_st);
+    if (verbose)
+        fprintf(stderr, "fq: P4 trans base valid=%d forced=%d flips=%d sumdet=%.4g min=%.4g\n",
+                base_st.valid, base_st.forced, base_st.nflips, base_st.sumdet, base_st.rawmin);
+    do_search = !base_st.valid || base_st.forced > 0 ||
+                base_st.sumdet <= 1e-9 ||
+                (base_st.nflips > 0 && cut->triangle_count <= 512);
+    if (do_search) {
+        size_t nvar = 2 * np;
+        uint8_t *is_tree = NULL;
+        int *row_pair = NULL, *row_end = NULL;
+        double *Dbase = NULL, *A = NULL;
+        int *B = NULL, *cvec = NULL;
+        fq_p4_cand_stats *top_st = NULL;
+        int *top_c = NULL;
+        int ntop = 0;
+        double *alt_tx = NULL, *alt_ty = NULL;
+        double *base_tx = NULL, *base_ty = NULL, *trial_tx = NULL, *trial_ty = NULL;
+        int dim = 0, ncon = 0, rc;
+        size_t ii, vv, r0;
+        int e;
+        base_tx = (double *)malloc(np * sizeof(double));
+        base_ty = (double *)malloc(np * sizeof(double));
+        trial_tx = (double *)malloc(np * sizeof(double));
+        trial_ty = (double *)malloc(np * sizeof(double));
+        is_tree = (uint8_t *)calloc(2 * np, 1);
+        row_pair = (int *)malloc(2 * np * sizeof(int));
+        row_end = (int *)malloc(2 * np * sizeof(int));
+        if (!base_tx || !base_ty || !trial_tx || !trial_ty || !is_tree || !row_pair || !row_end) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto search_cleanup;
+        }
+        memcpy(base_tx, ptx, np * sizeof(double));
+        memcpy(base_ty, pty, np * sizeof(double));
+        fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, is_tree);
+        for (ii = 0; ii < np; ++ii) {
+            for (e = 0; e < 2; ++e) {
+                fq_xform fx, fy, req;
+                int rx, ry;
+                if (is_tree[2 * ii + (size_t)e]) continue;
+                fq_dsu_constraint_xforms(pairs, sidx, ii, e, ptx, pty,
+                                         parent, topar, &fx, &fy, &req, &rx, &ry);
+                if (fx.m == req.m) {
+                    row_pair[ncon] = (int)ii;
+                    row_end[ncon] = e;
+                    ++ncon;
+                }
+            }
+        }
+        Dbase = (double *)calloc(2 * (ncon ? (size_t)ncon : 1), sizeof(double));
+        if (!Dbase) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto search_cleanup;
+        }
+        for (r0 = 0; r0 < (size_t)ncon; ++r0) {
+            fq_xform fx, fy, req;
+            int rx, ry;
+            fq_dsu_constraint_xforms(pairs, sidx, (size_t)row_pair[r0], row_end[r0],
+                                     ptx, pty, parent, topar, &fx, &fy, &req, &rx, &ry);
+            Dbase[2 * r0] = fx.x - req.x;
+            Dbase[2 * r0 + 1] = fx.y - req.y;
+        }
+        if (ncon > 0) {
+            A = (double *)calloc((size_t)(2 * ncon) * nvar, sizeof(double));
+            if (!A) {
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto search_cleanup;
+            }
+            for (vv = 0; vv < nvar; ++vv) {
+                size_t jj = vv / 2;
+                int cc = (int)(vv % 2);
+                double bx = ptx[jj], by = pty[jj];
+                if (cc == 0) ptx[jj] = bx + 1.0; else pty[jj] = by + 1.0;
+                fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, NULL);
+                for (r0 = 0; r0 < (size_t)ncon; ++r0) {
+                    fq_xform fx, fy, req;
+                    int rx, ry;
+                    fq_dsu_constraint_xforms(pairs, sidx, (size_t)row_pair[r0], row_end[r0],
+                                             ptx, pty, parent, topar, &fx, &fy, &req, &rx, &ry);
+                    A[(2 * r0) * nvar + vv] = (fx.x - req.x) - Dbase[2 * r0];
+                    A[(2 * r0 + 1) * nvar + vv] = (fx.y - req.y) - Dbase[2 * r0 + 1];
+                }
+                ptx[jj] = bx; pty[jj] = by;
+            }
+        }
+        rc = fq_p4_nullspace(A, 2 * (size_t)ncon, nvar, &B, &dim);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto search_cleanup;
+        if (verbose)
+            fprintf(stderr, "fq: P4 nullspace nvar=%zu ncon=%d dim=%d\n",
+                    nvar, ncon, dim);
+        if (dim > 0) {
+            /* Deterministic transition sampling budget. The small cube cases
+             * are cheap; 16x8-torus-sized meshes get enough samples to find a
+             * feasible candidate in the first few slots, while large meshes
+             * use a smaller budget to bound the search cost. */
+            size_t N = (cut->triangle_count <= 32) ? 200000
+                     : (cut->triangle_count <= 512 ? 20000 : 4000);
+            size_t it, j;
+            uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
+            cvec = (int *)malloc((size_t)dim * sizeof(int));
+            top_c = (int *)calloc((size_t)FQ_P4_MAX_CAND * (size_t)dim, sizeof(int));
+            top_st = (fq_p4_cand_stats *)calloc((size_t)FQ_P4_MAX_CAND, sizeof(fq_p4_cand_stats));
+            if (!cvec || !top_c || !top_st) {
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto search_cleanup;
+            }
+            best_st = base_st;
+            for (it = 0; it < N; ++it) {
+                fq_p4_cand_stats cs;
+                int changed = 0, ins = -1;
+                for (j = 0; j < (size_t)dim; ++j) {
+                    uint64_t x = rng_state;
+                    x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+                    rng_state = x;
+                    cvec[j] = (int)((x * 2685821657736338717ULL) % 5ULL) - 2;
+                }
+                memcpy(trial_tx, base_tx, np * sizeof(double));
+                memcpy(trial_ty, base_ty, np * sizeof(double));
+                for (j = 0; j < (size_t)dim; ++j) {
+                    int ck = cvec[j];
+                    size_t k2;
+                    if (ck == 0) continue;
+                    changed = 1;
+                    for (k2 = 0; k2 < nvar; ++k2) {
+                        int bv = B[j * nvar + k2];
+                        if (bv == 0) continue;
+                        if ((k2 & 1) == 0) trial_tx[k2 / 2] += (double)(ck * bv);
+                        else trial_ty[k2 / 2] += (double)(ck * bv);
+                    }
+                }
+                if (!changed) continue;
+                fq_p4_cand_eval(cut, lscm, pairs, np, sidx, sverts, nsvert,
+                                trial_tx, trial_ty, parent, topar, storoot, sroot,
+                                pin_seen, pinx, piny, xv, yv, ispin, &cs);
+                if (fq_p4_cand_better(&cs, &best_st)) best_st = cs;
+                if (!cs.valid) continue;
+                if (ntop < FQ_P4_MAX_CAND) ins = ntop++;
+                else if (fq_p4_cand_better(&cs, &top_st[FQ_P4_MAX_CAND - 1]))
+                    ins = FQ_P4_MAX_CAND - 1;
+                if (ins >= 0) {
+                    while (ins > 0 && fq_p4_cand_better(&cs, &top_st[ins - 1])) {
+                        top_st[ins] = top_st[ins - 1];
+                        memcpy(top_c + (size_t)ins * (size_t)dim,
+                               top_c + (size_t)(ins - 1) * (size_t)dim,
+                               (size_t)dim * sizeof(int));
+                        --ins;
+                    }
+                    top_st[ins] = cs;
+                    memcpy(top_c + (size_t)ins * (size_t)dim, cvec,
+                           (size_t)dim * sizeof(int));
+                }
+            }
+            if (ntop > 0) {
+                int ci;
+                alt_tx = (double *)malloc((size_t)ntop * np * sizeof(double));
+                alt_ty = (double *)malloc((size_t)ntop * np * sizeof(double));
+                if (!alt_tx || !alt_ty) {
+                    free(alt_tx); free(alt_ty);
+                    rc = GEOMLIB_MESH_ERROR_MEMORY;
+                    goto search_cleanup;
+                }
+                for (ci = 0; ci < ntop; ++ci) {
+                    double *ctx = alt_tx + (size_t)ci * np;
+                    double *cty = alt_ty + (size_t)ci * np;
+                    memcpy(ctx, base_tx, np * sizeof(double));
+                    memcpy(cty, base_ty, np * sizeof(double));
+                    for (j = 0; j < (size_t)dim; ++j) {
+                        int ck = top_c[(size_t)ci * (size_t)dim + j];
+                        size_t k2;
+                        if (ck == 0) continue;
+                        for (k2 = 0; k2 < nvar; ++k2) {
+                            int bv = B[j * nvar + k2];
+                            if (bv == 0) continue;
+                            if ((k2 & 1) == 0) ctx[k2 / 2] += (double)(ck * bv);
+                            else cty[k2 / 2] += (double)(ck * bv);
+                        }
+                    }
+                }
+                memcpy(ptx, alt_tx, np * sizeof(double));
+                memcpy(pty, alt_ty, np * sizeof(double));
+                if (verbose)
+                    fprintf(stderr, "fq: P4 trans search N=%zu ntop=%d best valid=%d forced=%d flips=%d sumdet=%.4g min=%.4g\n",
+                            N, ntop, top_st[0].valid, top_st[0].forced, top_st[0].nflips,
+                            top_st[0].sumdet, top_st[0].rawmin);
+                if (alt_tx_out) *alt_tx_out = alt_tx; else free(alt_tx);
+                if (alt_ty_out) *alt_ty_out = alt_ty; else free(alt_ty);
+                if (n_alt_out) *n_alt_out = ntop;
+                alt_tx = NULL; alt_ty = NULL;
+            }
+        }
+        rc = GEOMLIB_MESH_SUCCESS;
+search_cleanup:
+        free(base_tx); free(base_ty); free(trial_tx); free(trial_ty);
+        free(is_tree); free(row_pair); free(row_end); free(Dbase); free(A);
+        free(B); free(cvec); free(top_c); free(top_st);
+        if (rc != GEOMLIB_MESH_SUCCESS) {
+            free(parent); free(sroot); free(topar); free(storoot); free(pin_seen);
+            free(pinx); free(piny); free(xv); free(yv); free(ispin);
+            return rc;
+        }
+    }
+    free(parent); free(sroot); free(topar); free(storoot); free(pin_seen);
+    free(pinx); free(piny); free(xv); free(yv); free(ispin);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static int fq_p4_init_candidate(const geomlib_trimesh *cut,
+                                const geomlib_uv_coords *lscm,
+                                const geomlib_trimesh *work,
+                                const geomlib_orientation_field *field,
+                                const uint32_t *orig,
+                                const fq_seam_pair *pairs, size_t np,
+                                const int *sidx, const uint32_t *sverts,
+                                size_t nsvert, int pin0, int pin1,
+                                const double *ptx, const double *pty,
+                                int *parent, fq_xform *topar,
+                                fq_xform *storoot, int *sroot,
+                                int *rcnt, double *repx, double *repy,
+                                uint8_t *rpin, uint8_t *cone_rep,
+                                uint8_t *pin_kind,
+                                double *wx, double *wy)
+{
+    size_t V = cut->vertex_count, s, i, ii;
+    int e;
+    int *pin_node = NULL;
+    double *pin_vx = NULL, *pin_vy = NULL;
+    size_t npin = 0;
+
+    if (!nsvert) return GEOMLIB_MESH_SUCCESS;
+    memset(rcnt, 0, nsvert * sizeof(int));
+    memset(repx, 0, nsvert * sizeof(double));
+    memset(repy, 0, nsvert * sizeof(double));
+    memset(rpin, 0, nsvert);
+    memset(cone_rep, 0, nsvert);
+    memset(pin_kind, 0, nsvert);
+    pin_node = (int *)malloc(nsvert * sizeof(int));
+    pin_vx = (double *)malloc(nsvert * sizeof(double));
+    pin_vy = (double *)malloc(nsvert * sizeof(double));
+    if (!pin_node || !pin_vx || !pin_vy) {
+        free(pin_node); free(pin_vx); free(pin_vy);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, NULL);
+    for (ii = 0; ii < np; ++ii) {
+        for (e = 0; e < 2; ++e) {
+            fq_xform fx, fy, req;
+            int rx, ry;
+            fq_dsu_constraint_xforms(pairs, sidx, ii, e, ptx, pty,
+                                     parent, topar, &fx, &fy, &req, &rx, &ry);
+            if (fx.m != req.m && npin < nsvert) {
+                double a1, b1, c1, d1, a2, b2, c2, d2, det, rhsx, rhsy, ux, uy;
+                fq_rot_matrix(fx.m, &a1, &b1, &c1, &d1);
+                fq_rot_matrix(req.m, &a2, &b2, &c2, &d2);
+                a1 -= a2; b1 -= b2; c1 -= c2; d1 -= d2;
+                rhsx = req.x - fx.x; rhsy = req.y - fx.y;
+                det = a1 * d1 - b1 * c1;
+                if (fabs(det) > 1e-12) {
+                    ux = (rhsx * d1 - rhsy * b1) / det;
+                    uy = (a1 * rhsy - c1 * rhsx) / det;
+                    pin_node[npin] = rx;
+                    pin_vx[npin] = ux; pin_vy[npin] = uy;
+                    ++npin;
+                }
+            }
+        }
+    }
+    for (s = 0; s < nsvert; ++s) {
+        double vx, vy;
+        sroot[s] = fq_dsu_find(parent, topar, (int)s, &storoot[s]);
+        fq_xf_apply(fq_xf_inv(storoot[s]),
+                    (double)lscm->uvs[sverts[s]].x,
+                    (double)lscm->uvs[sverts[s]].y, &vx, &vy);
+        rcnt[sroot[s]]++;
+    }
+    for (s = 0; s < nsvert; ++s)
+        if (rcnt[s] > 0) {
+            repx[s] = (double)lscm->uvs[sverts[s]].x;
+            repy[s] = (double)lscm->uvs[sverts[s]].y;
+        }
+    for (s = 0; s < npin; ++s) {
+        int nd = pin_node[s];
+        int r = sroot[nd];
+        double vx, vy;
+        fq_xf_apply(fq_xf_inv(storoot[nd]), pin_vx[s], pin_vy[s], &vx, &vy);
+        repx[r] = vx; repy[r] = vy; rpin[r] = 1;
+        pin_kind[r] = 1;
+    }
+    {
+        int32_t *cones = NULL;
+        size_t ncone = 0;
+        if (geomlib_orientation_field_cones(work, field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS && cones) {
+            size_t ci;
+            for (s = 0; s < nsvert; ++s) {
+                uint32_t ov = orig[sverts[s]];
+                for (ci = 0; ci < ncone; ++ci) {
+                    if ((uint32_t)cones[ci] == ov) {
+                        int r = sroot[s];
+                        if (!rpin[r]) {
+                            repx[r] = floor(repx[r] + 0.5);
+                            repy[r] = floor(repy[r] + 0.5);
+                            rpin[r] = 1;
+                            cone_rep[r] = 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            free(cones);
+        }
+    }
+    {
+        uint32_t anchors[2];
+        int ai;
+        anchors[0] = (uint32_t)pin0;
+        anchors[1] = (uint32_t)pin1;
+        for (ai = 0; ai < 2; ++ai) {
+            uint32_t av = anchors[ai];
+            if ((size_t)av < V && sidx[av] >= 0) {
+                int sidxa = sidx[av];
+                int r = sroot[sidxa];
+                if (!rpin[r]) {
+                    double vx, vy;
+                    fq_xf_apply(fq_xf_inv(storoot[sidxa]),
+                                (double)lscm->uvs[av].x,
+                                (double)lscm->uvs[av].y, &vx, &vy);
+                    repx[r] = vx; repy[r] = vy; rpin[r] = 1;
+                }
+            }
+        }
+    }
+    for (i = 0; i < V; ++i) {
+        wx[i] = (double)lscm->uvs[i].x;
+        wy[i] = (double)lscm->uvs[i].y;
+    }
+    for (s = 0; s < nsvert; ++s) {
+        double ox, oy;
+        fq_xf_apply(storoot[s], repx[sroot[s]], repy[sroot[s]], &ox, &oy);
+        wx[sverts[s]] = ox; wy[sverts[s]] = oy;
+    }
+    free(pin_node); free(pin_vx); free(pin_vy);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
+                               const int *sidx, const uint32_t *sverts,
+                               const int *sroot, const fq_xform *storoot,
+                               const uint8_t *rpin, const uint8_t *pin_kind,
+                               double *repx, double *repy,
+                               double *wx, double *wy)
+{
+    size_t V = cut->vertex_count, T = cut->triangle_count;
+    size_t v, t, s;
+    int *root_var = NULL, *vvar = NULL;
+    int8_t *vm = NULL;
+    double *vox = NULL, *voy = NULL, *fx = NULL, *fy = NULL;
+    double *z = NULL, *uvx = NULL, *uvy = NULL;
+    double *t00 = NULL, *t01 = NULL, *t10 = NULL, *t11 = NULL, *tarea = NULL;
+    fq_p4_ctx ctx;
+    size_t nvar = 0;
+    int verbose = getenv("FQ_DEBUG") != NULL;
+    double E = 1e300, mind = 0.0;
+    size_t flips = 0;
+    int ok = 0;
+
+    memset(&ctx, 0, sizeof(ctx));
+    root_var = (int *)malloc((nsvert ? nsvert : 1) * sizeof(int));
+    vvar = (int *)malloc((V ? V : 1) * sizeof(int));
+    vm = (int8_t *)calloc(V ? V : 1, 1);
+    vox = (double *)calloc(V ? V : 1, sizeof(double));
+    voy = (double *)calloc(V ? V : 1, sizeof(double));
+    fx = (double *)calloc(V ? V : 1, sizeof(double));
+    fy = (double *)calloc(V ? V : 1, sizeof(double));
+    uvx = (double *)malloc((V ? V : 1) * sizeof(double));
+    uvy = (double *)malloc((V ? V : 1) * sizeof(double));
+    t00 = (double *)calloc(T ? T : 1, sizeof(double));
+    t01 = (double *)calloc(T ? T : 1, sizeof(double));
+    t10 = (double *)calloc(T ? T : 1, sizeof(double));
+    t11 = (double *)calloc(T ? T : 1, sizeof(double));
+    tarea = (double *)calloc(T ? T : 1, sizeof(double));
+    if (!root_var || !vvar || !vm || !vox || !voy || !fx || !fy ||
+        !uvx || !uvy || !t00 || !t01 || !t10 || !t11 || !tarea)
+        goto cleanup;
+
+    for (s = 0; s < nsvert; ++s) root_var[s] = -1;
+    for (s = 0; s < nsvert; ++s) {
+        int r = sroot[s];
+        int fixed = rpin[r] != 0 && (!pin_kind || pin_kind[r] == 1);
+        if (!fixed && root_var[r] < 0) root_var[r] = (int)nvar++;
+        if (verbose && fixed && (size_t)r == s)
+            fprintf(stderr, "fq: P4 fixed root=%d kind=%d pin=%d\n", r, (int)(pin_kind ? pin_kind[r] : 0), (int)rpin[r]);
+    }
+    for (v = 0; v < V; ++v) {
+        if (sidx[v] >= 0) {
+            int sl = sidx[v];
+            int r = sroot[sl];
+            if (root_var[r] >= 0) {
+                vvar[v] = root_var[r];
+                vm[v] = (int8_t)(storoot[sl].m & 3);
+                vox[v] = storoot[sl].x;
+                voy[v] = storoot[sl].y;
+            } else {
+                vvar[v] = -1;
+                fq_xf_apply(storoot[sl], repx[r], repy[r], &fx[v], &fy[v]);
+            }
+        } else {
+            vvar[v] = (int)nvar++;
+            vm[v] = 0;
+            vox[v] = 0.0;
+            voy[v] = 0.0;
+        }
+    }
+    z = (double *)calloc((nvar ? 2 * nvar : 1), sizeof(double));
+    if (!z) goto cleanup;
+    for (s = 0; s < nsvert; ++s) {
+        if (root_var[s] >= 0) {
+            size_t rv = (size_t)root_var[s];
+            z[2 * rv] = repx[s];
+            z[2 * rv + 1] = repy[s];
+        }
+    }
+    for (v = 0; v < V; ++v) {
+        if (sidx[v] < 0) {
+            size_t vi = (size_t)vvar[v];
+            z[2 * vi] = wx[v];
+            z[2 * vi + 1] = wy[v];
+        }
+    }
+    for (t = 0; t < T; ++t) {
+        uint32_t i0 = cut->indices[3 * t];
+        uint32_t i1 = cut->indices[3 * t + 1];
+        uint32_t i2 = cut->indices[3 * t + 2];
+        geomlib_vec3 p0 = cut->vertices[i0];
+        geomlib_vec3 p1 = cut->vertices[i1];
+        geomlib_vec3 p2 = cut->vertices[i2];
+        geomlib_vec3 e1 = geomlib_vec3_sub(p1, p0);
+        geomlib_vec3 e2 = geomlib_vec3_sub(p2, p0);
+        geomlib_vec3 nn = geomlib_vec3_cross(e1, e2);
+        double nl = geomlib_vec3_length(nn);
+        double l1 = geomlib_vec3_length(e1);
+        double q2x, q2y, detp;
+        if (nl < 1e-20 || l1 < 1e-20) continue;
+        nn = geomlib_vec3_mul(nn, 1.0 / nl);
+        e1 = geomlib_vec3_mul(e1, 1.0 / l1);
+        {
+            geomlib_vec3 e2n = geomlib_vec3_cross(nn, e1);
+            q2x = geomlib_vec3_dot(e2, e1);
+            q2y = geomlib_vec3_dot(e2, e2n);
+        }
+        detp = l1 * q2y;
+        if (fabs(detp) < 1e-20) continue;
+        t00[t] = q2y / detp;
+        t01[t] = -q2x / detp;
+        t10[t] = 0.0;
+        t11[t] = l1 / detp;
+        tarea[t] = 0.5 * fabs(detp);
+    }
+    ctx.cut = cut; ctx.V = V; ctx.T = T; ctx.nvar = nvar;
+    ctx.vvar = vvar; ctx.vm = vm;
+    ctx.vox = vox; ctx.voy = voy;
+    ctx.fx = fx; ctx.fy = fy;
+    ctx.uvx = uvx; ctx.uvy = uvy;
+    ctx.t00 = t00; ctx.t01 = t01; ctx.t10 = t10; ctx.t11 = t11;
+    ctx.tarea = tarea;
+
+    E = fq_p4_eval(&ctx, z, NULL, 0.0, 0.0, 1.0, 1.0, &mind, &flips);
+    {
+        size_t flips_start = flips;
+        if (verbose) {
+            double md = 0.0;
+            size_t nfree_r = 0, nfix_r = 0, nseam = 0, nint = 0;
+            for (s = 0; s < nsvert; ++s) {
+                if (sroot[s] == (int)s) {
+                    if (root_var[s] >= 0) ++nfree_r; else ++nfix_r;
+                }
+                if (sidx[sverts[s]] >= 0) ++nseam;
+            }
+            for (v = 0; v < V; ++v) if (sidx[v] < 0) ++nint;
+            fq_p4_uv(&ctx, z);
+            for (v = 0; v < V; ++v) {
+                double dd = fabs(uvx[v] - wx[v]) + fabs(uvy[v] - wy[v]);
+                if (dd > md) md = dd;
+            }
+            fprintf(stderr, "fq: P4 map nvar=%zu free_r=%zu fix_r=%zu nseam=%zu nint=%zu uvdx=%.3g\n",
+                    nvar, nfree_r, nfix_r, nseam, nint, md);
+            for (s = 0; s < nsvert; ++s) {
+                int r;
+                if (sroot[s] != (int)s) continue;
+                r = (int)s;
+                fprintf(stderr, "fq: P4 root=%d %s%d:", r, root_var[r] >= 0 ? "free" : "fixed", (int)(pin_kind ? pin_kind[r] : 0));
+                {
+                    size_t s9;
+                    for (s9 = 0; s9 < nsvert; ++s9)
+                        if (sroot[s9] == r) fprintf(stderr, " %u", sverts[s9]);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
+        if (verbose)
+            fprintf(stderr, "fq: P4 reduced nvar=%zu flips_start=%zu mindet=%.5g\n",
+                    nvar, flips, mind);
+        if (nvar > 0) {
+            double wdir = 1.0, mu = 1.0, margin = 0.05, scale = 1.0;
+            int st, maxst = 40;
+            fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-10, verbose,
+                        &E, &mind, &flips);
+            {
+                size_t t9, nc = 0;
+                double *pos = (double *)malloc((T ? T : 1) * sizeof(double));
+                if (pos) {
+                    fq_p4_uv(&ctx, z);
+                    for (t9 = 0; t9 < T; ++t9) {
+                        uint32_t a9, b9, c9;
+                        double dd;
+                        if (tarea[t9] <= 0.0) continue;
+                        a9 = cut->indices[3 * t9];
+                        b9 = cut->indices[3 * t9 + 1];
+                        c9 = cut->indices[3 * t9 + 2];
+                        dd = (uvx[b9] - uvx[a9]) * (uvy[c9] - uvy[a9]) -
+                             (uvx[c9] - uvx[a9]) * (uvy[b9] - uvy[a9]);
+                        if (dd > 0.0) pos[nc++] = dd;
+                    }
+                    if (nc > 0) {
+                        size_t mid = nc / 2, ii, jj;
+                        /* quickselect-free insertion sort is fine for <= ~4000 */
+                        for (ii = 1; ii < nc; ++ii) {
+                            double key = pos[ii];
+                            jj = ii;
+                            while (jj > 0 && pos[jj - 1] > key) {
+                                pos[jj] = pos[jj - 1];
+                                --jj;
+                            }
+                            pos[jj] = key;
+                        }
+                        scale = (nc & 1) ? pos[mid] : 0.5 * (pos[mid - 1] + pos[mid]);
+                        if (!(scale > 1e-12)) scale = 1.0;
+                    }
+                    free(pos);
+                }
+            }
+            for (st = 0; st < maxst && flips > 0; ++st) {
+                double dn = mind / scale;
+                double C = -dn + margin * fmax(0.01, fabs(dn));
+                if (C <= 0.0) C = fmax(C, 1e-4);
+                fq_p4_lbfgs(&ctx, z, mu, C, scale, wdir, 600, 1e-9, verbose,
+                            &E, &mind, &flips);
+                if (verbose)
+                    fprintf(stderr, "fq: P4 bar%d C=%.4g mu=%.3g flips=%zu mindet=%.4g E=%.6g\n",
+                            st, C, mu, flips, mind, E);
+                margin *= 0.5;
+                if (margin < 1e-4) margin = 1e-4;
+            }
+        }
+        if (verbose)
+            fprintf(stderr, "fq: P4 reduced flips %zu -> %zu mindet=%.5g E=%.6g\n",
+                    flips_start, flips, mind, E);
+    }
+    for (s = 0; s < nsvert; ++s) {
+        if (root_var[s] >= 0) {
+            size_t rv = (size_t)root_var[s];
+            repx[s] = z[2 * rv];
+            repy[s] = z[2 * rv + 1];
+        }
+    }
+    for (v = 0; v < V; ++v) {
+        if (sidx[v] < 0) {
+            size_t vi = (size_t)vvar[v];
+            wx[v] = z[2 * vi];
+            wy[v] = z[2 * vi + 1];
+        }
+    }
+    for (s = 0; s < nsvert; ++s) {
+        uint32_t sv = sverts[s];
+        double ox, oy;
+        fq_xf_apply(storoot[s], repx[sroot[s]], repy[sroot[s]], &ox, &oy);
+        wx[sv] = ox;
+        wy[sv] = oy;
+    }
+    ok = 1;
+cleanup:
+    free(root_var); free(vvar); free(vm);
+    free(vox); free(voy); free(fx); free(fy);
+    free(z); free(uvx); free(uvy);
+    free(t00); free(t01); free(t10); free(t11); free(tarea);
+    return ok ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_MEMORY;
+}
+
 int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output)
@@ -4433,8 +5724,10 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
     }
     /* Open seam tips so the UV domain is a genuine disk. */
-    rc = fq_unpinch(&cut, seams, ns, &orig);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    if (!getenv("FQ_NO_UNPINCH")) {
+        rc = fq_unpinch(&cut, seams, ns, &orig);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    }
     V = cut.vertex_count;
     if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: unpinch V=%zu\n", cut.vertex_count);
 
@@ -4665,6 +5958,14 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 size_t np = 0;
                 if (fq_build_seam_pairs(&cut, orig, seams, ns, jumps, &pairs, &np) == GEOMLIB_MESH_SUCCESS && pairs) {
                     size_t pi;
+                    fq_seam_k_from_beta(&cut, beta, pairs, np);
+                    if (getenv("FQ_DEBUG")) {
+                        size_t kz = 0, kd = 0;
+                        for (pi = 0; pi < np; ++pi) {
+                            if (pairs[pi].k == 0) ++kz; else ++kd;
+                        }
+                        fprintf(stderr, "fq: kbeta k0=%zu knonzero=%zu np=%zu\n", kz, kd, np);
+                    }
                     double max_res = 0.0;
                     /* P3: DSU substitution constrained solve.
                      * Seam copies are expressed through reps: u_copy = R*u_rep + T
@@ -4675,6 +5976,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     {
                         double *ptx = (double *)calloc(np ? np : 1, sizeof(double));
                         double *pty = (double *)calloc(np ? np : 1, sizeof(double));
+                        double *cand_tx = NULL, *cand_ty = NULL;
+                        int ncand = 0;
                         int *sidx = (int *)malloc((V ? V : 1) * sizeof(int));
                         uint32_t *sverts = (uint32_t *)malloc((np ? 4 * np : 1) * sizeof(uint32_t));
                         int *parent = NULL;
@@ -4749,7 +6052,6 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 int *pin_node = (int *)malloc((nsvert ? nsvert : 1) * sizeof(int));
                                 double *pin_vx = (double *)malloc((nsvert ? nsvert : 1) * sizeof(double));
                                 double *pin_vy = (double *)malloc((nsvert ? nsvert : 1) * sizeof(double));
-                                size_t npin = 0;
                                 if (parent && topar && pin_node && pin_vx && pin_vy) {
                                     {
                                         uint8_t *is_tree = (uint8_t *)calloc(np ? 2 * np : 1, 1);
@@ -4811,64 +6113,82 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                                     }
                                                     ptx[jj] = basex; pty[jj] = basey;
                                                 }
-                                                /* normal equations (A^T A + damp I) delta = -A^T D0 */
+                                                /* Exact integer t solve: Gauss-Jordan
+                                                 * elimination on the cycle-defect
+                                                 * system A delta = -D0 with free
+                                                 * variables set to 0.  The matrix has
+                                                 * 0, +-1 entries (quarter-turn
+                                                 * transport); a pivot basis gives an
+                                                 * integer solution when the system is
+                                                 * consistent. */
                                                 {
-                                                    double *M = (double *)calloc(nvar * (nvar + 1), sizeof(double));
+                                                    size_t augc = nvar + 1;
+                                                    double *M = (double *)malloc((nrow ? nrow : 1) * augc * sizeof(double));
                                                     double *delta = (double *)calloc(nvar ? nvar : 1, sizeof(double));
+                                                    size_t *pivcol = (size_t *)malloc((nrow && nrow < nvar ? nrow : (nvar ? nvar : 1)) * sizeof(size_t));
                                                     int solved = 0;
-                                                    if (M && delta) {
-                                                        size_t r2, c2, k2;
+                                                    if (M && delta && pivcol) {
+                                                        size_t r2, c2, rank = 0;
                                                         for (r2 = 0; r2 < nrow; ++r2) {
-                                                            for (c2 = 0; c2 < nvar; ++c2) {
-                                                                double av = Arow[r2 * nvar + c2];
-                                                                if (av == 0.0) continue;
-                                                                for (k2 = 0; k2 < nvar; ++k2)
-                                                                    M[c2 * (nvar + 1) + k2] += av * Arow[r2 * nvar + k2];
-                                                                M[c2 * (nvar + 1) + nvar] += -av * D0[r2];
-                                                            }
+                                                            for (c2 = 0; c2 < nvar; ++c2)
+                                                                M[r2 * augc + c2] = Arow[r2 * nvar + c2];
+                                                            M[r2 * augc + nvar] = -D0[r2];
                                                         }
-                                                        for (c2 = 0; c2 < nvar; ++c2) M[c2 * (nvar + 1) + c2] += 1e-6;
-                                                        /* Gaussian elimination with partial pivoting */
-                                                        {
-                                                            size_t col;
-                                                            int singular = 0;
-                                                            for (col = 0; col < nvar && !singular; ++col) {
-                                                                size_t piv = col, r3;
-                                                                double bestv = fabs(M[col * (nvar + 1) + col]);
-                                                                for (r3 = col + 1; r3 < nvar; ++r3) {
-                                                                    double v = fabs(M[r3 * (nvar + 1) + col]);
-                                                                    if (v > bestv) { bestv = v; piv = r3; }
-                                                                }
-                                                                if (bestv < 1e-12) { singular = 1; break; }
-                                                                if (piv != col) {
-                                                                    size_t k3;
-                                                                    for (k3 = col; k3 <= nvar; ++k3) {
-                                                                        double tmp = M[col * (nvar + 1) + k3];
-                                                                        M[col * (nvar + 1) + k3] = M[piv * (nvar + 1) + k3];
-                                                                        M[piv * (nvar + 1) + k3] = tmp;
-                                                                    }
-                                                                }
-                                                                {
-                                                                    size_t r3;
-                                                                    for (r3 = col + 1; r3 < nvar; ++r3) {
-                                                                        double factor = M[r3 * (nvar + 1) + col] / M[col * (nvar + 1) + col];
-                                                                        size_t k3;
-                                                                        if (factor == 0.0) continue;
-                                                                        for (k3 = col; k3 <= nvar; ++k3)
-                                                                            M[r3 * (nvar + 1) + k3] -= factor * M[col * (nvar + 1) + k3];
-                                                                    }
+                                                        for (c2 = 0; c2 < nvar && rank < nrow; ++c2) {
+                                                            size_t piv = rank, r3, k3;
+                                                            double bestv = fabs(M[rank * augc + c2]);
+                                                            for (r3 = rank + 1; r3 < nrow; ++r3) {
+                                                                double v = fabs(M[r3 * augc + c2]);
+                                                                if (v > bestv) { bestv = v; piv = r3; }
+                                                            }
+                                                            if (bestv < 1e-9) continue;
+                                                            if (piv != rank) {
+                                                                for (k3 = 0; k3 <= nvar; ++k3) {
+                                                                    double tmp = M[rank * augc + k3];
+                                                                    M[rank * augc + k3] = M[piv * augc + k3];
+                                                                    M[piv * augc + k3] = tmp;
                                                                 }
                                                             }
-                                                            if (!singular) {
-                                                                size_t ii9 = nvar;
-                                                                solved = 1;
-                                                                while (ii9 > 0) {
-                                                                    size_t r3 = --ii9, k3;
-                                                                    double sum = M[r3 * (nvar + 1) + nvar];
-                                                                    for (k3 = r3 + 1; k3 < nvar; ++k3)
-                                                                        sum -= M[r3 * (nvar + 1) + k3] * delta[k3];
-                                                                    delta[r3] = sum / M[r3 * (nvar + 1) + r3];
+                                                            for (r3 = rank + 1; r3 < nrow; ++r3) {
+                                                                double factor = M[r3 * augc + c2] / M[rank * augc + c2];
+                                                                if (factor == 0.0) continue;
+                                                                for (k3 = c2; k3 <= nvar; ++k3)
+                                                                    M[r3 * augc + k3] -= factor * M[rank * augc + k3];
+                                                            }
+                                                            pivcol[rank++] = c2;
+                                                        }
+                                                        solved = 1;
+                                                        {
+                                                            size_t r3;
+                                                            for (r3 = rank; r3 < nrow; ++r3)
+                                                                if (fabs(M[r3 * augc + nvar]) > 1e-6) { solved = 0; break; }
+                                                        }
+                                                        if (solved) {
+                                                            size_t ii9 = rank;
+                                                            while (ii9 > 0) {
+                                                                size_t pr = --ii9, pc = pivcol[pr], k3;
+                                                                double sum = M[pr * augc + nvar];
+                                                                for (k3 = pc + 1; k3 < nvar; ++k3)
+                                                                    sum -= M[pr * augc + k3] * delta[k3];
+                                                                delta[pc] = sum / M[pr * augc + pc];
+                                                            }
+                                                            /* verify and round to integer */
+                                                            {
+                                                                size_t r3, c3;
+                                                                double maxres = 0.0, maxfrac = 0.0;
+                                                                for (c3 = 0; c3 < nvar; ++c3) {
+                                                                    double rd = floor(delta[c3] + 0.5);
+                                                                    double fr = fabs(delta[c3] - rd);
+                                                                    if (fr > maxfrac) maxfrac = fr;
+                                                                    delta[c3] = rd;
                                                                 }
+                                                                for (r3 = 0; r3 < nrow; ++r3) {
+                                                                    double rr = D0[r3];
+                                                                    for (c3 = 0; c3 < nvar; ++c3)
+                                                                        rr += Arow[r3 * nvar + c3] * delta[c3];
+                                                                    if (fabs(rr) > maxres) maxres = fabs(rr);
+                                                                }
+                                                                if (maxfrac > 1e-5 || maxres > 1e-5) solved = 0;
                                                             }
                                                         }
                                                     }
@@ -4876,7 +6196,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                                         size_t v2;
                                                         int any = 0;
                                                         for (v2 = 0; v2 < nvar; ++v2) {
-                                                            double rd = floor(delta[v2] + 0.5);
+                                                            double rd = delta[v2];
                                                             if (rd != 0.0) {
                                                                 any = 1;
                                                                 if (v2 % 2 == 0) ptx[v2 / 2] += rd; else pty[v2 / 2] += rd;
@@ -4884,7 +6204,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                                         }
                                                         if (!any) found_bad = 1;
                                                     } else found_bad = 1;
-                                                    free(M); free(delta);
+                                                    free(M); free(delta); free(pivcol);
                                                 }
                                                 if (found_bad) break;
                                             }
@@ -5043,139 +6363,196 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                         free(bfs_prev); free(bfs_ppair); free(bfs_pend); free(bfs_q);
                                         fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, NULL);
                                     }
-                                    fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, NULL);
-                                    /* rotation-holonomy pins from final forest */
                                     {
-                                        size_t ii2;
-                                        int e2;
-                                        for (ii2 = 0; ii2 < np; ++ii2) {
-                                            for (e2 = 0; e2 < 2; ++e2) {
-                                                fq_xform fx, fy, req;
-                                                int rx, ry;
-                                                fq_dsu_constraint_xforms(pairs, sidx, ii2, e2, ptx, pty,
-                                                                       parent, topar, &fx, &fy, &req, &rx, &ry);
-                                                if (fx.m != req.m && npin < nsvert) {
-                                                    double a1, b1, c1, d1, a2, b2, c2, d2, det, rhsx, rhsy, ux, uy;
-                                                    fq_rot_matrix(fx.m, &a1, &b1, &c1, &d1);
-                                                    fq_rot_matrix(req.m, &a2, &b2, &c2, &d2);
-                                                    a1 -= a2; b1 -= b2; c1 -= c2; d1 -= d2;
-                                                    rhsx = req.x - fx.x; rhsy = req.y - fx.y;
-                                                    det = a1 * d1 - b1 * c1;
-                                                    if (fabs(det) > 1e-12) {
-                                                        ux = (rhsx * d1 - rhsy * b1) / det;
-                                                        uy = (a1 * rhsy - c1 * rhsx) / det;
-                                                        pin_node[npin] = rx;
-                                                        pin_vx[npin] = ux; pin_vy[npin] = uy;
-                                                        ++npin;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    /* root transforms + rep values (average in rep space) */
-                                    if (storoot && sroot && rcnt && repx && repy && rpin) {
-                                        size_t s3;
-                                        for (s3 = 0; s3 < nsvert; ++s3) {
-                                            double vx, vy;
-                                            sroot[s3] = fq_dsu_find(parent, topar, (int)s3, &storoot[s3]);
-                                            fq_xf_apply(fq_xf_inv(storoot[s3]),
-                                                        (double)lscm.uvs[sverts[s3]].x,
-                                                        (double)lscm.uvs[sverts[s3]].y, &vx, &vy);
-                                            repx[sroot[s3]] += vx; repy[sroot[s3]] += vy;
-                                            rcnt[sroot[s3]]++;
-                                        }
-                                        for (s3 = 0; s3 < nsvert; ++s3)
-                                            if (rcnt[s3] > 0) { repx[s3] /= (double)rcnt[s3]; repy[s3] /= (double)rcnt[s3]; }
-                                        {
-                                            size_t s9;
-                                            for (s9 = 0; s9 < nsvert; ++s9) {
-                                                if (rcnt[s9] > 0) {
-                                                    repx[s9] = (double)lscm.uvs[sverts[s9]].x;
-                                                    repy[s9] = (double)lscm.uvs[sverts[s9]].y;
-                                                }
-                                            }
-                                        }
-                                        for (s3 = 0; s3 < npin; ++s3) {
-                                            int nd = pin_node[s3];
-                                            int r = sroot[nd];
-                                            double vx, vy;
-                                            fq_xf_apply(fq_xf_inv(storoot[nd]), pin_vx[s3], pin_vy[s3], &vx, &vy);
-                                            repx[r] = vx; repy[r] = vy; rpin[r] = 1;
-                                            if (pin_kind) pin_kind[r] = 1;
-                                        }
-                                        /* cone pins: integer lattice reps */
-                                        {
-                                            int32_t *cones3 = NULL;
-                                            size_t ncone3 = 0;
-                                            if (geomlib_orientation_field_cones(&work, &field, &cones3, &ncone3) == GEOMLIB_MESH_SUCCESS && cones3) {
-                                                size_t ci;
-                                                for (s3 = 0; s3 < nsvert; ++s3) {
-                                                    uint32_t ov = orig[sverts[s3]];
-                                                    for (ci = 0; ci < ncone3; ++ci) {
-                                                        if ((uint32_t)cones3[ci] == ov) {
-                                                            int r = sroot[s3];
-                                                            if (!rpin[r]) {
-                                                                repx[r] = floor(repx[r] + 0.5);
-                                                                repy[r] = floor(repy[r] + 0.5);
-                                                                rpin[r] = 1;
-                                                                if (cone_rep) cone_rep[r] = 1;
-                                                            }
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                free(cones3);
-                                            }
-                                        }
-                                        /* anchor pins: pin0 / pin1 reps */
-                                        {
-                                            uint32_t anchors[2];
-                                            int ai;
-                                            anchors[0] = (uint32_t)pin0;
-                                            anchors[1] = (uint32_t)pin1;
-                                            for (ai = 0; ai < 2; ++ai) {
-                                                uint32_t av = anchors[ai];
-                                                if (av < V && sidx[av] >= 0) {
-                                                    int sidxa = sidx[av];
-                                                    int r = sroot[sidxa];
-                                                    if (!rpin[r]) {
-                                                        double vx, vy;
-                                                        fq_xf_apply(fq_xf_inv(storoot[sidxa]),
-                                                                    (double)lscm.uvs[av].x,
-                                                                    (double)lscm.uvs[av].y, &vx, &vy);
-                                                        repx[r] = vx; repy[r] = vy; rpin[r] = 1;
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        int crc = fq_p4_choose_transitions(&cut, &lscm, pairs, np,
+                                                                           sidx, sverts, nsvert, ptx, pty,
+                                                                           &cand_tx, &cand_ty, &ncand);
+                                        if (crc != GEOMLIB_MESH_SUCCESS) { rc = crc; goto done; }
                                     }
                                 }
                                 free(pin_node); free(pin_vx); free(pin_vy);
                             }
                             /* working UVs + smoothing on reps/interior */
                             wx = (double *)malloc((V ? V : 1) * sizeof(double));
-                            wy = (double *)malloc((V ? V : 1) * sizeof(double));
-                            origx = (double *)malloc((V ? V : 1) * sizeof(double));
-                            origy = (double *)malloc((V ? V : 1) * sizeof(double));
-                            snapx = (float *)malloc((V ? V : 1) * sizeof(float));
-                            snapy = (float *)malloc((V ? V : 1) * sizeof(float));
-                            ispin = (uint8_t *)calloc(V ? V : 1, 1);
-                            if (wx && wy && origx && origy && snapx && snapy && ispin && parent && topar && storoot && sroot && repx && repy && rpin) {
-                                size_t s3;
-                                double bestscore = 1e300;
-                                int sweep;
-                                for (si2 = 0; si2 < V; ++si2) {
-                                    origx[si2] = lscm.uvs[si2].x; origy[si2] = lscm.uvs[si2].y;
-                                    wx[si2] = origx[si2]; wy[si2] = origy[si2];
+                                    wy = (double *)malloc((V ? V : 1) * sizeof(double));
+                                    origx = (double *)malloc((V ? V : 1) * sizeof(double));
+                                    origy = (double *)malloc((V ? V : 1) * sizeof(double));
+                                    snapx = (float *)malloc((V ? V : 1) * sizeof(float));
+                                    snapy = (float *)malloc((V ? V : 1) * sizeof(float));
+                                    ispin = (uint8_t *)calloc(V ? V : 1, 1);
+                                    if (wx && wy && origx && origy && snapx && snapy && ispin && parent && topar && storoot && sroot && repx && repy && rpin) {
+                                        size_t s3;
+                                        double bestscore = 1e300;
+                                        int sweep;
+                                        size_t cand_i, ntry = (ncand > 0 && cand_tx && cand_ty) ? (size_t)ncand : 1;
+                                        int want_p4 = (getenv("FQ_P4_EARLY") && !getenv("FQ_NO_P4"));
+                                        size_t best_fl = SIZE_MAX, best_i = 0, done_i = 0;
+                                        int have_best = 0;
+                                        double *sav_wx = NULL, *sav_wy = NULL, *sav_repx = NULL, *sav_repy = NULL;
+                                        double *sav_ptx = NULL, *sav_pty = NULL;
+                                        int *sav_parent = NULL, *sav_sroot = NULL, *sav_rcnt = NULL;
+                                        fq_xform *sav_topar = NULL, *sav_storoot = NULL;
+                                        uint8_t *sav_rpin = NULL, *sav_cone = NULL, *sav_pkind = NULL;
+                                        if (ntry > 1) {
+                                            sav_wx = (double *)malloc((V ? V : 1) * sizeof(double));
+                                            sav_wy = (double *)malloc((V ? V : 1) * sizeof(double));
+                                            sav_repx = (double *)malloc((nsvert ? nsvert : 1) * sizeof(double));
+                                            sav_repy = (double *)malloc((nsvert ? nsvert : 1) * sizeof(double));
+                                            sav_ptx = (double *)malloc((np ? np : 1) * sizeof(double));
+                                            sav_pty = (double *)malloc((np ? np : 1) * sizeof(double));
+                                            sav_parent = (int *)malloc((nsvert ? nsvert : 1) * sizeof(int));
+                                            sav_sroot = (int *)malloc((nsvert ? nsvert : 1) * sizeof(int));
+                                            sav_rcnt = (int *)malloc((nsvert ? nsvert : 1) * sizeof(int));
+                                            sav_topar = (fq_xform *)malloc((nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                            sav_storoot = (fq_xform *)malloc((nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                            sav_rpin = (uint8_t *)malloc(nsvert ? nsvert : 1);
+                                            sav_cone = (uint8_t *)malloc(nsvert ? nsvert : 1);
+                                            sav_pkind = (uint8_t *)malloc(nsvert ? nsvert : 1);
+                                            if (!sav_wx || !sav_wy || !sav_repx || !sav_repy || !sav_ptx ||
+                                                !sav_pty || !sav_parent || !sav_sroot || !sav_rcnt ||
+                                                !sav_topar || !sav_storoot || !sav_rpin || !sav_cone ||
+                                                !sav_pkind) {
+                                                free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
+                                                free(sav_ptx); free(sav_pty); free(sav_parent); free(sav_sroot);
+                                                free(sav_rcnt); free(sav_topar); free(sav_storoot);
+                                                free(sav_rpin); free(sav_cone); free(sav_pkind);
+                                                sav_wx = sav_wy = sav_repx = sav_repy = NULL;
+                                                sav_ptx = sav_pty = NULL;
+                                                sav_parent = sav_sroot = sav_rcnt = NULL;
+                                                sav_topar = sav_storoot = NULL;
+                                                sav_rpin = sav_cone = sav_pkind = NULL;
+                                                ntry = 1;
+                                            }
+                                        }
+                                        for (cand_i = 0; cand_i < ntry; ++cand_i) {
+                                            size_t fl_now = cut.triangle_count + 1;
+                                            int irc;
+                                            if (ncand > 0 && cand_tx && cand_ty) {
+                                                memcpy(ptx, cand_tx + cand_i * np, np * sizeof(double));
+                                                memcpy(pty, cand_ty + cand_i * np, np * sizeof(double));
+                                            }
+                                            irc = fq_p4_init_candidate(&cut, &lscm, &work, &field, orig,
+                                                                       pairs, np, sidx, sverts, nsvert,
+                                                                       (int)pin0, (int)pin1, ptx, pty,
+                                                                       parent, topar, storoot, sroot, rcnt,
+                                                                       repx, repy, rpin, cone_rep, pin_kind,
+                                                                       wx, wy);
+                                            if (irc != GEOMLIB_MESH_SUCCESS) {
+                                                free(cand_tx); free(cand_ty);
+                                                free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
+                                                free(sav_ptx); free(sav_pty); free(sav_parent); free(sav_sroot);
+                                                free(sav_rcnt); free(sav_topar); free(sav_storoot);
+                                                free(sav_rpin); free(sav_cone); free(sav_pkind);
+                                                rc = irc; goto done;
+                                            }
+                                            if (want_p4) {
+                                                size_t ti2;
+                                                irc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
+                                                                          sroot, storoot, rpin, pin_kind,
+                                                                          repx, repy, wx, wy);
+                                                if (irc != GEOMLIB_MESH_SUCCESS) {
+                                                    free(cand_tx); free(cand_ty);
+                                                    free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
+                                                    free(sav_ptx); free(sav_pty); free(sav_parent); free(sav_sroot);
+                                                    free(sav_rcnt); free(sav_topar); free(sav_storoot);
+                                                    free(sav_rpin); free(sav_cone); free(sav_pkind);
+                                                    rc = irc; goto done;
+                                                }
+                                                fl_now = 0;
+                                                for (ti2 = 0; ti2 < cut.triangle_count; ++ti2) {
+                                                    uint32_t qa = cut.indices[3 * ti2], qb = cut.indices[3 * ti2 + 1], qc = cut.indices[3 * ti2 + 2];
+                                                    if ((wx[qb] - wx[qa]) * (wy[qc] - wy[qa]) -
+                                                        (wx[qc] - wx[qa]) * (wy[qb] - wy[qa]) <= 0.0) ++fl_now;
+                                                }
+                                            }
+                                            if (getenv("FQ_DEBUG"))
+                                                fprintf(stderr, "fq: P4 attempt %zu/%zu flips=%zu\n",
+                                                        cand_i + 1, ntry, fl_now);
+                                            if (!have_best || fl_now < best_fl) {
+                                                have_best = 1; best_fl = fl_now; best_i = cand_i;
+                                                if (sav_wx) {
+                                                    memcpy(sav_wx, wx, (V ? V : 1) * sizeof(double));
+                                                    memcpy(sav_wy, wy, (V ? V : 1) * sizeof(double));
+                                                    memcpy(sav_repx, repx, (nsvert ? nsvert : 1) * sizeof(double));
+                                                    memcpy(sav_repy, repy, (nsvert ? nsvert : 1) * sizeof(double));
+                                                    memcpy(sav_ptx, ptx, (np ? np : 1) * sizeof(double));
+                                                    memcpy(sav_pty, pty, (np ? np : 1) * sizeof(double));
+                                                    memcpy(sav_parent, parent, (nsvert ? nsvert : 1) * sizeof(int));
+                                                    memcpy(sav_sroot, sroot, (nsvert ? nsvert : 1) * sizeof(int));
+                                                    memcpy(sav_rcnt, rcnt, (nsvert ? nsvert : 1) * sizeof(int));
+                                                    memcpy(sav_topar, topar, (nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                                    memcpy(sav_storoot, storoot, (nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                                    memcpy(sav_rpin, rpin, nsvert ? nsvert : 1);
+                                                    memcpy(sav_cone, cone_rep, nsvert ? nsvert : 1);
+                                                    memcpy(sav_pkind, pin_kind, nsvert ? nsvert : 1);
+                                                }
+                                            }
+                                            done_i = cand_i;
+                                            if (!want_p4 || fl_now == 0) break;
+                                        }
+                                        if (have_best && best_i != done_i && sav_wx) {
+                                            memcpy(wx, sav_wx, (V ? V : 1) * sizeof(double));
+                                            memcpy(wy, sav_wy, (V ? V : 1) * sizeof(double));
+                                            memcpy(repx, sav_repx, (nsvert ? nsvert : 1) * sizeof(double));
+                                            memcpy(repy, sav_repy, (nsvert ? nsvert : 1) * sizeof(double));
+                                            memcpy(ptx, sav_ptx, (np ? np : 1) * sizeof(double));
+                                            memcpy(pty, sav_pty, (np ? np : 1) * sizeof(double));
+                                            memcpy(parent, sav_parent, (nsvert ? nsvert : 1) * sizeof(int));
+                                            memcpy(sroot, sav_sroot, (nsvert ? nsvert : 1) * sizeof(int));
+                                            memcpy(rcnt, sav_rcnt, (nsvert ? nsvert : 1) * sizeof(int));
+                                            memcpy(topar, sav_topar, (nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                            memcpy(storoot, sav_storoot, (nsvert ? nsvert : 1) * sizeof(fq_xform));
+                                            memcpy(rpin, sav_rpin, nsvert ? nsvert : 1);
+                                            memcpy(cone_rep, sav_cone, nsvert ? nsvert : 1);
+                                            memcpy(pin_kind, sav_pkind, nsvert ? nsvert : 1);
+                                        }
+                                        free(cand_tx); free(cand_ty);
+                                        free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
+                                        free(sav_ptx); free(sav_pty); free(sav_parent); free(sav_sroot);
+                                        free(sav_rcnt); free(sav_topar); free(sav_storoot);
+                                        free(sav_rpin); free(sav_cone); free(sav_pkind);
+                                        for (si2 = 0; si2 < V; ++si2) {
+                                            origx[si2] = lscm.uvs[si2].x; origy[si2] = lscm.uvs[si2].y;
+                                        }
+                                        ispin[pin0 < V ? pin0 : 0] = 1;
+                                        ispin[pin1 < V ? pin1 : 0] = 1;
+                                        if (getenv("FQ_DEBUG"))
+                                            fprintf(stderr, "fq: DSU baseline flips=%zu (scaled LSCM)\n", fq_uv_flip_count(&lscm, &cut));
+                                if (getenv("FQ_DEBUG")) {
+                                    size_t wxf = 0, tff, nmoved = 0;
+                                    double maxd = 0.0;
+                                    for (tff = 0; tff < cut.triangle_count; ++tff) {
+                                        uint32_t ia = cut.indices[3*tff], ib = cut.indices[3*tff+1], ic = cut.indices[3*tff+2];
+                                        if ((wx[ib]-wx[ia])*(wy[ic]-wy[ia]) - (wx[ic]-wx[ia])*(wy[ib]-wy[ia]) < 0.0) ++wxf;
+                                    }
+                                    for (s3 = 0; s3 < nsvert; ++s3) {
+                                        uint32_t sv = sverts[s3];
+                                        double d = hypot(wx[sv] - lscm.uvs[sv].x, wy[sv] - lscm.uvs[sv].y);
+                                        if (d > 1e-4) ++nmoved;
+                                        if (d > maxd) maxd = d;
+                                    }
+                                    fprintf(stderr, "fq: wx hard flips=%zu moved_seam=%zu/%zu maxd=%.3f\n",
+                                            wxf, nmoved, nsvert, maxd);
                                 }
-                                ispin[pin0 < V ? pin0 : 0] = 1;
-                                ispin[pin1 < V ? pin1 : 0] = 1;
-                                if (getenv("FQ_DEBUG"))
-                                    fprintf(stderr, "fq: DSU baseline flips=%zu (scaled LSCM)\n", fq_uv_flip_count(&lscm, &cut));
-                                for (s3 = 0; s3 < nsvert; ++s3) {
-                                    double ox, oy;
-                                    fq_xf_apply(storoot[s3], repx[sroot[s3]], repy[sroot[s3]], &ox, &oy);
-                                    wx[sverts[s3]] = ox; wy[sverts[s3]] = oy;
+                                if (getenv("FQ_DEBUG")) {
+                                    size_t dbg_i, dbg_nf = 0; double dbg_res = 0.0;
+                                    for (dbg_i = 0; dbg_i < cut.triangle_count; ++dbg_i) {
+                                        uint32_t da = cut.indices[3*dbg_i], db = cut.indices[3*dbg_i+1], dc = cut.indices[3*dbg_i+2];
+                                        if ((wx[db]-wx[da])*(wy[dc]-wy[da]) - (wx[dc]-wx[da])*(wy[db]-wy[da]) <= 0.0) ++dbg_nf;
+                                    }
+                                    for (dbg_i = 0; dbg_i < np; ++dbg_i) {
+                                        fq_seam_pair *dp = &pairs[dbg_i];
+                                        int dk = ((dp->k % 4) + 4) % 4;
+                                        double dax = ((dk==0)?wx[dp->a0]:(dk==1)?-wy[dp->a0]:(dk==2)?-wx[dp->a0]:wy[dp->a0]);
+                                        double day = ((dk==0)?wy[dp->a0]:(dk==1)?wx[dp->a0]:(dk==2)?-wy[dp->a0]:-wx[dp->a0]);
+                                        double dbx = ((dk==0)?wx[dp->b0]:(dk==1)?-wy[dp->b0]:(dk==2)?-wx[dp->b0]:wy[dp->b0]);
+                                        double dby = ((dk==0)?wy[dp->b0]:(dk==1)?wx[dp->b0]:(dk==2)?-wy[dp->b0]:-wx[dp->b0]);
+                                        double dtx = floor(wx[dp->a1] - dax + 0.5), dty = floor(wy[dp->a1] - day + 0.5);
+                                        double dr = hypot(wx[dp->a1]-(dax+dtx), wy[dp->a1]-(day+dty)) +
+                                                    hypot(wx[dp->b1]-(dbx+dtx), wy[dp->b1]-(dby+dty));
+                                        if (dr > dbg_res) dbg_res = dr;
+                                    }
+                                    fprintf(stderr, "fq: P4 post flips=%zu maxres=%.6g\n", dbg_nf, dbg_res);
                                 }
                                 /* P4-lite: flip repair on DSU-reduced variables.
                                  * Interior vertices move directly; seam copies move
@@ -9436,6 +10813,20 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                             fq_xf_apply(storoot[ms8], repx[s8], repy[s8],
                                                         &wx[sverts[ms8]], &wy[sverts[ms8]]);
                                         }
+                                    }
+                                }
+                                /* P4: fold-free reduced-variable solve (symmetric
+                                 * Dirichlet + fold hinge, L-BFGS) while keeping
+                                 * the hard seam transitions exact.  Cone reps are
+                                 * free here (they start on the lattice); only
+                                 * rotation-holonomy classes stay pinned. */
+                                if (!getenv("FQ_NO_P4") && !getenv("FQ_P4_EARLY")) {
+                                    int p4rc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
+                                                                   sroot, storoot, rpin, pin_kind,
+                                                                   repx, repy, wx, wy);
+                                    if (p4rc != GEOMLIB_MESH_SUCCESS) {
+                                        rc = p4rc;
+                                        goto done;
                                     }
                                 }
                                 for (sweep = 0; sweep <= 0; ++sweep) {
