@@ -680,6 +680,16 @@ squared residuals in radians; cone-cut is the seam-edge count of
   trade of a non-manifold edge for an open hole; sphere-16x8 MIQ is
   unchanged (closed, chi=2).
 
+  Seam-class movability (derived and measured): a move that preserves every
+  seam relation exactly must satisfy delta_side1 = R^k delta_side0 on each
+  pair, hence delta_v = R^m_v Delta on a class. A cycle with rotation
+  r != 0 forces R^r Delta = Delta, whose only solution is Delta = 0, so
+  rotationally holonomic classes cannot move at all without changing the
+  residual. Sphere-16x8 has no such cycle (all classes movable); the torus
+  has 4 violating pairs. On the sphere, 200 seam passes give exactly the
+  same result as 20 (irr 64, flips 1): the remaining fold is not a
+  convergence issue.
+
   Seam-coordinated untangle (kept, gated QEx, `FQ_NO_SEAM_UNT` disables):
   seam equivalence classes (union-find with quarter-turn relations) move
   rigidly by x_v += R^{m_v} D, which preserves every seam relation
