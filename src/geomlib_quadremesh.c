@@ -3287,6 +3287,215 @@ static void fq_dsu_constraint_xforms(const fq_seam_pair *pairs, const int *sidx,
     *reqo = fq_xf_compose(F, *fyo);
 }
 
+/* Pair odd boundary loops of a quad set and remove a quad corridor between
+ * them, so the two odd holes merge into one even hole that the quad filler can
+ * close (an odd hole has no quad-only conforming cap). Full bookkeeping:
+ * edge use counts, boundary loops as vertex components, quad adjacency, BFS
+ * corridor, corridor removal and compaction. Returns the number of corridors
+ * removed; *quads_p may be reallocated and *nquads_p reduced. */
+static size_t fq_pair_odd_holes(uint32_t **quads_p, size_t *nquads_p,
+                                geomlib_vec3 **verts_p, size_t *nverts_p)
+{
+    size_t nverts = *nverts_p;
+    size_t removed = 0;
+    int round;
+    for (round = 0; round < 8; ++round) {
+        size_t nq = *nquads_p, q, k, i, j;
+        uint32_t *quads = *quads_p;
+        fq_map em;
+        size_t *qoff = NULL, *qfill = NULL, *qlist = NULL;
+        uint32_t *bqa = NULL, *bqb = NULL, *bqq = NULL;
+        size_t nbe = 0;
+        size_t *vdeg = NULL, *voff = NULL, *vfill = NULL, *vlist = NULL;
+        size_t *vloop = NULL;
+        uint8_t *vseen = NULL, *qdead = NULL;
+        size_t nloops = 0, odd[2] = {SIZE_MAX, SIZE_MAX}, corr_len = 0;
+        int stop = 0;
+
+        if (nq == 0) break;
+        memset(&em, 0, sizeof(em));
+        if (fq_map_init(&em, 4 * nq + 1, 1) != GEOMLIB_MESH_SUCCESS) break;
+        /* edge use: val = count, tri = first quad, score = second quad */
+        for (q = 0; q < nq; ++q)
+            for (k = 0; k < 4; ++k) {
+                uint32_t a = quads[4 * q + k], b = quads[4 * q + (k + 1) % 4];
+                uint64_t key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+                int created = 0;
+                size_t sl = fq_map_slot(&em, key, &created);
+                if (sl == SIZE_MAX) continue;
+                if (created) { em.val[sl] = 0; em.tri[sl] = (uint32_t)q; }
+                else if (em.val[sl] == 1) em.score[sl] = (float)q;
+                ++em.val[sl];
+            }
+        /* quad adjacency through edges used exactly twice */
+        qoff = (size_t *)calloc(nq + 2, sizeof(size_t));
+        if (!qoff) { fq_map_free(&em); break; }
+        for (i = 0; i < em.cap; ++i)
+            if (em.used[i] && em.val[i] == 2) {
+                qoff[em.tri[i] + 1]++;
+                qoff[(size_t)em.score[i] + 1]++;
+            }
+        for (q = 0; q < nq; ++q) qoff[q + 1] += qoff[q];
+        qlist = (size_t *)malloc((qoff[nq] ? qoff[nq] : 1) * sizeof(size_t));
+        qfill = (size_t *)calloc(nq ? nq : 1, sizeof(size_t));
+        if (!qlist || !qfill) { free(qoff); qoff = NULL; fq_map_free(&em); break; }
+        for (i = 0; i < em.cap; ++i)
+            if (em.used[i] && em.val[i] == 2) {
+                size_t a = em.tri[i], b = (size_t)em.score[i];
+                qlist[qoff[a] + qfill[a]++] = b;
+                qlist[qoff[b] + qfill[b]++] = a;
+            }
+        /* boundary edges with their owning quad */
+        nbe = 0;
+        for (i = 0; i < em.cap; ++i) if (em.used[i] && em.val[i] == 1) ++nbe;
+        bqa = (uint32_t *)malloc((nbe ? nbe : 1) * sizeof(uint32_t));
+        bqb = (uint32_t *)malloc((nbe ? nbe : 1) * sizeof(uint32_t));
+        bqq = (uint32_t *)malloc((nbe ? nbe : 1) * sizeof(uint32_t));
+        if (!bqa || !bqb || !bqq) { stop = 1; }
+        if (!stop) {
+            size_t be = 0;
+            for (i = 0; i < em.cap; ++i)
+                if (em.used[i] && em.val[i] == 1) {
+                    bqa[be] = (uint32_t)(em.keys[i] >> 32);
+                    bqb[be] = (uint32_t)em.keys[i];
+                    bqq[be] = em.tri[i];
+                    ++be;
+                }
+            /* boundary vertex graph -> loops */
+            vdeg = (size_t *)calloc(nverts + 1, sizeof(size_t));
+            if (!vdeg) stop = 1;
+            if (!stop) {
+                for (i = 0; i < nbe; ++i) { vdeg[bqa[i]]++; vdeg[bqb[i]]++; }
+                voff = (size_t *)calloc(nverts + 2, sizeof(size_t));
+                vfill = (size_t *)calloc(nverts ? nverts : 1, sizeof(size_t));
+                if (!voff || !vfill) stop = 1;
+            }
+            if (!stop) {
+                for (i = 0; i < nverts; ++i) voff[i + 1] = voff[i] + vdeg[i];
+                vlist = (size_t *)malloc((voff[nverts] ? voff[nverts] : 1) * sizeof(size_t));
+                if (!vlist) stop = 1;
+            }
+            if (!stop) {
+                for (i = 0; i < nbe; ++i) {
+                    vlist[voff[bqa[i]] + vfill[bqa[i]]++] = bqb[i];
+                    vlist[voff[bqb[i]] + vfill[bqb[i]]++] = bqa[i];
+                }
+                vloop = (size_t *)malloc((nverts ? nverts : 1) * sizeof(size_t));
+                vseen = (uint8_t *)calloc(nverts ? nverts : 1, 1);
+                if (!vloop || !vseen) stop = 1;
+            }
+            if (!stop) {
+                size_t v;
+                for (v = 0; v < nverts; ++v) vloop[v] = SIZE_MAX;
+                for (v = 0; v < nverts; ++v) {
+                    size_t stack[4096], sp = 0, comp_edges = 0;
+                    if (vloop[v] != SIZE_MAX || voff[v + 1] == voff[v]) continue;
+                    stack[sp++] = v;
+                    vloop[v] = nloops;
+                    while (sp) {
+                        size_t x = stack[--sp], j2;
+                        comp_edges += voff[x + 1] - voff[x];
+                        for (j2 = voff[x]; j2 < voff[x + 1]; ++j2)
+                            if (vloop[vlist[j2]] == SIZE_MAX) {
+                                vloop[vlist[j2]] = nloops;
+                                if (sp < 4096) stack[sp++] = vlist[j2];
+                            }
+                    }
+                    comp_edges /= 2;
+                    if (comp_edges & 1) {
+                        if (odd[0] == SIZE_MAX) odd[0] = nloops;
+                        else if (odd[1] == SIZE_MAX) odd[1] = nloops;
+                    }
+                    ++nloops;
+                }
+            }
+        }
+        /* BFS corridor between the two odd loops */
+        if (!stop && odd[0] != SIZE_MAX && odd[1] != SIZE_MAX) {
+            int *qparent = (int *)malloc(nq * sizeof(int));
+            int *qqueue = (int *)malloc(nq * sizeof(int));
+            if (qparent && qqueue) {
+                size_t qh = 0, qt = 0, target = SIZE_MAX;
+                for (q = 0; q < nq; ++q) qparent[q] = -2;
+                for (i = 0; i < nbe; ++i)
+                    if (vloop[bqa[i]] == odd[0] && qparent[bqq[i]] == -2) {
+                        qparent[bqq[i]] = -1;
+                        qqueue[qt++] = (int)bqq[i];
+                    }
+                while (qh < qt) {
+                    size_t cur = (size_t)qqueue[qh++];
+                    int is_t = 0;
+                    for (i = 0; i < nbe; ++i)
+                        if (bqq[i] == cur && vloop[bqa[i]] == odd[1]) { is_t = 1; break; }
+                    if (is_t) { target = cur; break; }
+                    for (j = qoff[cur]; j < qoff[cur + 1]; ++j) {
+                        size_t nx = qlist[j];
+                        if (qparent[nx] == -2 && qt < nq) {
+                            qparent[nx] = (int)cur;
+                            qqueue[qt++] = (int)nx;
+                        }
+                    }
+                }
+                if (target != SIZE_MAX) {
+                    qdead = (uint8_t *)calloc(nq, 1);
+                    if (qdead) {
+                        size_t cur = target;
+                        while (cur != SIZE_MAX) {
+                            qdead[cur] = 1;
+                            ++corr_len;
+                            cur = qparent[cur] < 0 ? SIZE_MAX : (size_t)qparent[cur];
+                        }
+                    }
+                }
+            }
+            free(qparent);
+            free(qqueue);
+        }
+        /* remove corridor quads and compact */
+        if (qdead && corr_len > 0) {
+            size_t w2 = 0;
+            for (q = 0; q < nq; ++q) {
+                if (qdead[q]) continue;
+                memcpy(&quads[4 * w2], &quads[4 * q], 4 * sizeof(uint32_t));
+                ++w2;
+            }
+            *nquads_p = w2;
+            removed += corr_len;
+            if (getenv("FQ_DEBUG"))
+                fprintf(stderr, "fq: odd-hole corridor %zu quads removed, %zu left\n",
+                        corr_len, w2);
+        }
+        free(qdead);
+        free(bqa); free(bqb); free(bqq);
+        free(vdeg); free(voff); free(vfill); free(vlist);
+        free(vloop); free(vseen);
+        free(qoff); free(qfill); free(qlist);
+        fq_map_free(&em);
+        if (!qdead || corr_len == 0) break;
+    }
+    /* compact unused vertices (positions move with the ids) */
+    if (removed > 0) {
+        size_t nq = *nquads_p, q, k;
+        uint32_t *quads = *quads_p;
+        geomlib_vec3 *verts = *verts_p;
+        uint8_t *used = (uint8_t *)calloc(nverts ? nverts : 1, 1);
+        uint32_t *rmap = (uint32_t *)malloc((nverts ? nverts : 1) * sizeof(uint32_t));
+        if (used && rmap) {
+            size_t nv2 = 0;
+            for (q = 0; q < 4 * nq; ++q) used[quads[q]] = 1;
+            for (k = 0; k < nverts; ++k) {
+                rmap[k] = (uint32_t)nv2;
+                if (used[k]) verts[nv2++] = verts[k];
+            }
+            for (q = 0; q < 4 * nq; ++q) quads[q] = rmap[quads[q]];
+            *nverts_p = nv2;
+        }
+        free(used);
+        free(rmap);
+    }
+    return removed;
+}
+
 static double fq_seam_residual(const geomlib_uv_coords *uv, const fq_seam_pair *pairs, size_t np) {
     double maxr = 0.0; size_t i;
     for (i=0;i<np;++i) {
@@ -11933,6 +12142,15 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             }
             fclose(dfp);
         }
+    }
+    /* P5: pair odd boundary holes first (a corridor between two odd holes
+     * makes one even hole the quad filler can close), so the triangle caps
+     * are not needed for them. FQ_NO_ODDPAIR disables. */
+    if (qex_done && nquads > 0 && nverts > 0 && !getenv("FQ_NO_ODDPAIR")) {
+        size_t merged = fq_pair_odd_holes(&oquads, &nquads, &overts, &nverts);
+        if (getenv("FQ_DEBUG") && merged)
+            fprintf(stderr, "fq: odd-hole pairing removed %zu quads (quads=%zu verts=%zu)\n",
+                    merged, nquads, nverts);
     }
     /* P5: fill remaining boundary loops of the QEx output with fan quads. */
     if (qex_done && nquads > 0 && nverts > 0) {

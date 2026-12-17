@@ -680,6 +680,17 @@ squared residuals in radians; cone-cut is the seam-edge count of
   trade of a non-manifold edge for an open hole; sphere-16x8 MIQ is
   unchanged (closed, chi=2).
 
+  Odd-hole pairing (kept, gated QEx, `FQ_NO_ODDPAIR` disables): before
+  filling, two odd boundary loops are merged by removing a shortest quad
+  corridor between them (BFS over quad adjacency), so the merged hole is
+  even and the ordinary quad filler closes it. Full bookkeeping: edge use
+  counts, boundary loops as vertex components with parity, quad adjacency,
+  corridor BFS, removal and vertex compaction. Measured: torus-16x8 MIU
+  becomes a **pure quad mesh** closed manifold chi=0 (Q=347, T=0, irr=108,
+  bnd=0, nm=0), i.e. the four triangle caps are gone; genus-2 MIU is closed
+  chi=-4 all-quad; sphere-16x8 MIU is unchanged (closed chi=2, irr=72);
+  sphere-64x32 MIU unchanged (bnd=6 chi=-2).
+
   Odd-hole triangle caps (kept, gated QEx, `FQ_NO_TRICAP` disables): an odd
   n-gon hole has no quad-only conforming cap (a midpoint on a boundary edge
   is a T-junction because the outside quad keeps the unsplit edge, and
