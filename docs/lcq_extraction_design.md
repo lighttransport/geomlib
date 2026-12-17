@@ -28,6 +28,25 @@ by measurement; the extraction is not yet solved.
 
 ## Cut-mesh topology (measured 2026-12-17, regenerated dumps)
 
+With the current tree-cotree cut (`b5b4181`) both cut meshes are genuine disks
+and the seam pairing gives the correct Euler characteristic directly, with no
+period lattice needed:
+
+| cut mesh | V | E | F | chi(cut) | boundary edges | boundary vertex occurrences / classes | edge pairs | chi after pairing |
+|---|---|---|---|---|---|---|---|---|
+| torus-16x8 | 162 | 417 | 256 | 1 | 66 (all degree 2) | 66 / 32 | 33 | 1-34+33 = **0** |
+| sphere-16x8 | 155 | 378 | 224 | 1 | 84 (all degree 2) | 84 / 43 | 42 | 1-41+42 = **2** |
+
+So the boundary pairing (a0~a1, b0~b1 per seam pair) is well defined and
+correct; the open problem is only transferring that pairing from the seam
+polyline to the staircase boundary of the rasterized cell complex, and the
+chart-transform machinery used earlier for that transfer is buggy (it
+invents a period (-1,0) on the sphere, where every pair transition is the
+identity). The next prototype must use the per-pair transitions only, never
+propagated chart transforms.
+
+### Earlier note (superseded by the table above)
+
 | cut mesh | V | E | F | chi | boundary | predicted chi after seam gluing |
 |---|---|---|---|---|---|---|
 | torus-16x8 | 162 | 417 | 256 | 1 | one simple loop, 66 half-edges, 33 seam pairs | 1 - (66-32) + 33 = **0** |
