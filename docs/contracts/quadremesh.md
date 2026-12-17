@@ -627,6 +627,14 @@ squared residuals in radians; cone-cut is the seam-edge count of
   strips) lowers irr further but regresses nonmanifold counts (field-64
   0->2, MIQ-64 1->5) and was rejected.
 
+  Cut choice (measured 2026-12-17): the tree-cotree cut plus singularity
+  branch cuts now beats the cone cut on both sphere fixtures, so the cone
+  cut is opt-in (`FQ_CONECUT=1`; `FQ_TREECUT=1` still forces the legacy
+  path). Gated with the legacy cut (`FQ_HARD_SEAM=1 FQ_QEX=1`):
+  sphere-16x8 MIQ Q=323 irr=56 jacmin 1e-3 closed chi=2 (cone cut: irr 64,
+  jacmin 0); sphere-64x32 MIQ Q=2895 irr=429 **closed chi=2 bnd=0 nm=0**
+  (cone cut: open bnd=6 chi=-2 irr 576). Torus unchanged (chi=0, irr 107).
+
   Exit-criteria status, gated path `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_QEX=1`
   (fresh bench runs at HEAD 7bc2315; exit = closed manifold, chi as the
   surface's, interior valence 4 except cones):

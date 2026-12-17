@@ -4391,7 +4391,13 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             int32_t *cones = NULL;
             size_t ncone = 0;
             int cone_ok = (geomlib_orientation_field_cones(&work, &field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS);
-            int use_cone_cut = !getenv("FQ_TREECUT") && (getenv("FQ_MIQ") || getenv("FQ_CONECUT"));
+            /* Measured 2026-12-17: the tree-cotree cut (plus singularity
+             * branch cuts) now gives better rows than the cone cut on both
+             * sphere fixtures (16x8 MIQ irr 56 vs 64, min sj 1e-3 vs 0;
+             * 64x32 MIQ closed chi=2 vs open chi=-2 irr 429 vs 576), so the
+             * cone cut is opt-in via FQ_CONECUT. FQ_TREECUT still forces the
+             * legacy path. */
+            int use_cone_cut = !getenv("FQ_TREECUT") && getenv("FQ_CONECUT");
             /* Cone cut graph: shortest-path tree connecting the cone set.
              * Much smaller than tree-cotree + branch cuts (sphere-16x8: 11
              * edges vs 65). Proven for closed genus-0 surfaces; open meshes
