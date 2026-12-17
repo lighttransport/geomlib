@@ -2856,6 +2856,216 @@ static size_t fq_count_flips(const geomlib_trimesh *m, const double *u, const do
  * interior corners along the gradient of its signed area just past the fold
  * line, guarded so no other incident triangle flips. Keeps the LSCM shape
  * (unlike the Tutte fallback) and can only reduce the local fold count. */
+/* Weighted union-find over cut vertices with quarter-turn relations
+ * x_v = R^rel[v] x_parent[v] + t. Iterative find with path compression. */
+static int32_t fq_suf_find(int32_t *par, int8_t *rel, int32_t x, int *rot_out)
+{
+    int32_t root = x;
+    int acc = 0;
+    while (par[root] != root) {
+        acc = (acc + rel[root]) & 3;
+        root = par[root];
+    }
+    {
+        int32_t cur = x;
+        int cur_acc = 0;
+        while (par[cur] != cur) {
+            int32_t nx = par[cur];
+            int8_t nr = rel[cur];
+            par[cur] = root;
+            rel[cur] = (int8_t)((acc - cur_acc) & 3);
+            cur_acc = (cur_acc + nr) & 3;
+            cur = nx;
+        }
+    }
+    *rot_out = acc;
+    return root;
+}
+
+/* Seam-coordinated untangle: moves each seam equivalence class rigidly by
+ * x_v += R^{m_v} D (x_v = R^{m_v} x_root + T_v), which preserves every seam
+ * relation x_side1 = R^k x_side0 + t. A class that carries a rotational
+ * holonomy (some pair has m_side1 != k + m_side0) admits no nonzero move
+ * invariant under it, so it is pinned instead. A line search keeps incident
+ * triangles positively oriented. Returns the number of vertices moved. */
+static size_t fq_untangle_seam(const geomlib_trimesh *m,
+                               double *u, double *v, const fq_seam_pair *pairs,
+                               size_t np, int passes)
+{
+    size_t V = m->vertex_count, F = m->triangle_count, i, f, k;
+    int32_t *par = NULL;
+    int8_t *rel = NULL;
+    uint8_t *inseam = NULL, *pinned = NULL;
+    uint32_t *cnt = NULL, *off = NULL, *nbr = NULL;
+    size_t moved_total = 0;
+    int pass;
+
+    if (!m || !u || !v || !pairs || np == 0 || V == 0) return 0;
+    par = (int32_t *)malloc(V * sizeof(int32_t));
+    rel = (int8_t *)calloc(V, 1);
+    inseam = (uint8_t *)calloc(V, 1);
+    pinned = (uint8_t *)calloc(V, 1);
+    cnt = (uint32_t *)calloc(V, sizeof(uint32_t));
+    if (!par || !rel || !inseam || !pinned || !cnt) goto done;
+    for (i = 0; i < V; ++i) par[i] = (int32_t)i;
+    for (i = 0; i < np; ++i) {
+        inseam[pairs[i].a0] = inseam[pairs[i].b0] = 1;
+        inseam[pairs[i].a1] = inseam[pairs[i].b1] = 1;
+    }
+    for (i = 0; i < np; ++i) {
+        uint32_t va[2], vb[2];
+        int side;
+        va[0] = pairs[i].a0; va[1] = pairs[i].b0;
+        vb[0] = pairs[i].a1; vb[1] = pairs[i].b1;
+        for (side = 0; side < 2; ++side) {
+            int32_t r0, r1;
+            int rot0, rot1;
+            r0 = fq_suf_find(par, rel, (int32_t)va[side], &rot0);
+            r1 = fq_suf_find(par, rel, (int32_t)vb[side], &rot1);
+            if (r0 == r1) {
+                /* The class closes with a rotation: if it is not the seam's
+                 * own k, no nonzero rigid move can preserve the pair. */
+                if (((rot1 - rot0 - (int)pairs[i].k) & 3) != 0)
+                    pinned[r0] = 1;
+                continue;
+            }
+            par[r1] = r0;
+            rel[r1] = (int8_t)(((int)pairs[i].k + rot0 - rot1) & 3);
+        }
+    }
+    {
+        uint32_t *fill;
+        memset(cnt, 0, V * sizeof(uint32_t));
+        for (f = 0; f < F; ++f)
+            for (k = 0; k < 3; ++k) {
+                cnt[m->indices[3 * f + k]]++;
+                cnt[m->indices[3 * f + (k + 1) % 3]]++;
+            }
+        off = (uint32_t *)malloc((V + 1) * sizeof(uint32_t));
+        if (!off) goto done;
+        off[0] = 0;
+        for (i = 0; i < V; ++i) off[i + 1] = off[i] + cnt[i];
+        nbr = (uint32_t *)malloc((off[V] ? off[V] : 1) * sizeof(uint32_t));
+        fill = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+        if (!nbr || !fill) { free(fill); goto done; }
+        for (f = 0; f < F; ++f)
+            for (k = 0; k < 3; ++k) {
+                uint32_t a = m->indices[3 * f + k], b = m->indices[3 * f + (k + 1) % 3];
+                nbr[off[a] + fill[a]++] = b;
+                nbr[off[b] + fill[b]++] = a;
+            }
+        free(fill);
+        for (i = 0; i < V; ++i) cnt[i] = off[i + 1] - off[i];
+    }
+    for (pass = 0; pass < passes; ++pass) {
+        uint32_t *mem_off = (uint32_t *)calloc(V + 1, sizeof(uint32_t));
+        uint32_t *mem_fill = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+        uint32_t *mem = NULL;
+        size_t moved = 0;
+        if (!mem_off || !mem_fill) { free(mem_off); free(mem_fill); break; }
+        for (i = 0; i < V; ++i)
+            if (inseam[i]) mem_off[(size_t)fq_suf_find(par, rel, (int32_t)i, &(int){0}) + 1]++;
+        for (i = 0; i < V; ++i) mem_off[i + 1] += mem_off[i];
+        mem = (uint32_t *)malloc((mem_off[V] ? mem_off[V] : 1) * sizeof(uint32_t));
+        if (!mem) { free(mem_off); free(mem_fill); break; }
+        for (i = 0; i < V; ++i) {
+            int32_t r;
+            int ro;
+            if (!inseam[i]) continue;
+            r = fq_suf_find(par, rel, (int32_t)i, &ro);
+            mem[mem_off[r] + mem_fill[r]++] = (uint32_t)i;
+        }
+        for (i = 0; i < V; ++i) {
+            size_t p, cntm = 0;
+            double Dx = 0.0, Dy = 0.0;
+            if (mem_off[i + 1] - mem_off[i] < 2) continue;
+            if (fq_suf_find(par, rel, (int32_t)i, &(int){0}) != (int32_t)i) continue;
+            if (pinned[i]) continue;
+            for (p = mem_off[i]; p < mem_off[i + 1]; ++p) {
+                uint32_t vv = mem[p];
+                size_t j;
+                int ro;
+                double cx = 0.0, cy = 0.0, dxv, dyv;
+                int q;
+                fq_suf_find(par, rel, (int32_t)vv, &ro);
+                if (cnt[vv] == 0) continue;
+                for (j = off[vv]; j < off[vv] + cnt[vv]; ++j) {
+                    cx += u[nbr[j]];
+                    cy += v[nbr[j]];
+                }
+                cx /= (double)cnt[vv];
+                cy /= (double)cnt[vv];
+                dxv = cx - u[vv];
+                dyv = cy - v[vv];
+                for (q = 0; q < ((4 - ro) & 3); ++q) { double tx = dxv; dxv = -dyv; dyv = tx; }
+                Dx += dxv;
+                Dy += dyv;
+                ++cntm;
+            }
+            if (cntm == 0) continue;
+            Dx /= (double)cntm;
+            Dy /= (double)cntm;
+            if (fabs(Dx) + fabs(Dy) < 1e-12) continue;
+            {
+                /* Backtracking line search on the real post-move areas: the
+                 * whole class moves together, so a per-vertex analytic bound
+                 * is not enough. */
+                double alpha = 1.0;
+                int accepted = 0;
+                while (alpha > 1e-6 && !accepted) {
+                    int bad = 0;
+                    for (p = mem_off[i]; p < mem_off[i + 1]; ++p) {
+                        uint32_t vv = mem[p];
+                        int ro, q2;
+                        double mx = Dx * alpha, my = Dy * alpha;
+                        fq_suf_find(par, rel, (int32_t)vv, &ro);
+                        for (q2 = 0; q2 < ro; ++q2) { double tx = mx; mx = -my; my = tx; }
+                        u[vv] += mx;
+                        v[vv] += my;
+                    }
+                    for (p = mem_off[i]; p < mem_off[i + 1] && !bad; ++p) {
+                        uint32_t vv = mem[p];
+                        for (f = 0; f < F; ++f) {
+                            int kk2, has = 0;
+                            for (kk2 = 0; kk2 < 3; ++kk2) if (m->indices[3 * f + kk2] == vv) has = 1;
+                            if (!has) continue;
+                            {
+                                uint32_t a = m->indices[3 * f], b = m->indices[3 * f + 1], c = m->indices[3 * f + 2];
+                                double ar = (u[b] - u[a]) * (v[c] - v[a]) - (u[c] - u[a]) * (v[b] - v[a]);
+                                if (ar < -1e-12) bad = 1;
+                            }
+                        }
+                    }
+                    if (bad) {
+                        for (p = mem_off[i]; p < mem_off[i + 1]; ++p) {
+                            uint32_t vv = mem[p];
+                            int ro, q2;
+                            double mx = Dx * alpha, my = Dy * alpha;
+                            fq_suf_find(par, rel, (int32_t)vv, &ro);
+                            for (q2 = 0; q2 < ro; ++q2) { double tx = mx; mx = -my; my = tx; }
+                            u[vv] -= mx;
+                            v[vv] -= my;
+                        }
+                        alpha *= 0.5;
+                    } else {
+                        accepted = 1;
+                    }
+                }
+                if (!accepted) continue;
+            }
+            moved += (size_t)(mem_off[i + 1] - mem_off[i]);
+        }
+        moved_total += moved;
+        free(mem_off);
+        free(mem_fill);
+        free(mem);
+        if (moved == 0) break;
+    }
+done:
+    free(par); free(rel); free(inseam); free(pinned); free(cnt); free(off); free(nbr);
+    return moved_total;
+}
+
 static size_t fq_repair_flips(const geomlib_trimesh *m, const uint8_t *isb,
                               double *u, double *v, int passes)
 {
@@ -9384,6 +9594,44 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                         if (mf) fclose(mf);
                         if (ufp) fclose(ufp);
                         if (pfp) fclose(pfp);
+                    }
+                    if (!getenv("FQ_NO_SEAM_UNT")) {
+                        double *su = (double *)malloc(V * sizeof(double));
+                        double *sv = (double *)malloc(V * sizeof(double));
+                        double *ou = (double *)malloc(V * sizeof(double));
+                        double *ov = (double *)malloc(V * sizeof(double));
+                        if (su && sv && ou && ov) {
+                            size_t vi;
+                            double res_before = fq_seam_residual(&lscm, pairs, np);
+                            size_t flips_before = fq_uv_flip_count(&lscm, &cut);
+                            size_t moved, flips_after;
+                            for (vi = 0; vi < V; ++vi) {
+                                su[vi] = ou[vi] = lscm.uvs[vi].x;
+                                sv[vi] = ov[vi] = lscm.uvs[vi].y;
+                            }
+                            moved = fq_untangle_seam(&cut, su, sv, pairs, np, 20);
+                            for (vi = 0; vi < V; ++vi) {
+                                lscm.uvs[vi].x = (float)su[vi];
+                                lscm.uvs[vi].y = (float)sv[vi];
+                            }
+                            flips_after = fq_uv_flip_count(&lscm, &cut);
+                            if (flips_after > flips_before) {
+                                /* No gain: keep the previous map. */
+                                for (vi = 0; vi < V; ++vi) {
+                                    lscm.uvs[vi].x = (float)ou[vi];
+                                    lscm.uvs[vi].y = (float)ov[vi];
+                                }
+                                flips_after = flips_before;
+                            }
+                            fprintf(stderr,
+                                    "fq: seam untangle moved=%zu residual %.3g -> %.3g flips %zu -> %zu\n",
+                                    moved, res_before, fq_seam_residual(&lscm, pairs, np),
+                                    flips_before, flips_after);
+                        }
+                        free(su);
+                        free(sv);
+                        free(ou);
+                        free(ov);
                     }
                     hard_seam_applied = 1;
                     free(pairs);

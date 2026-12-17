@@ -680,6 +680,17 @@ squared residuals in radians; cone-cut is the seam-edge count of
   trade of a non-manifold edge for an open hole; sphere-16x8 MIQ is
   unchanged (closed, chi=2).
 
+  Seam-coordinated untangle (kept, gated QEx, `FQ_NO_SEAM_UNT` disables):
+  seam equivalence classes (union-find with quarter-turn relations) move
+  rigidly by x_v += R^{m_v} D, which preserves every seam relation
+  x_side1 = R^k x_side0 + t exactly (measured residual 0 -> 0). Classes that
+  carry a rotational holonomy (a pair with m_side1 != k + m_side0, measured
+  on 4 torus pairs) admit no nonzero invariant move and are pinned. A
+  backtracking line search checks the real post-move triangle areas, and the
+  result is discarded if it increases the flip count (measured sphere-16x8
+  MIQ irr 72 -> 64 with flips unchanged at 1; torus unchanged at 107 after
+  the guard; both keep their chi).
+
   Odd-hole pairing (kept, gated QEx, `FQ_NO_ODDPAIR` disables): before
   filling, two odd boundary loops are merged by removing a shortest quad
   corridor between them (BFS over quad adjacency), so the merged hole is
