@@ -828,6 +828,23 @@ offset by a fraction of a cell necessarily degenerates quads; the integer grid
 has to be consistent across the seam by construction, i.e. this remains blocked
 on a seamless UV (Phases 3-5 in `plan.md`).
 
+## Pullback extraction finding (2026-12-17, Phase 2)
+
+The integer grid can be pulled back onto the cut surface per triangle and
+glued across mesh edges and seam pairs (`x1 = R^k x0 + t`) without a global
+UV raster, so overlapping UV patches are harmless. Measured on the gated tree-
+cotree dumps (`FQ_DUMP_UV`): torus-16x8 has 4 folded triangles -> F=405,
+E=797, V=396, chi=4 with valence {4:393, 5:2}; sphere-16x8 has 1 folded
+triangle -> F=515, E=1025, V=513, chi=3 with all 512 non-isolated vertices
+valence 4. Every edge has 2 incident faces and chi = chi_surface + number of
+folded triangles; all non-quad faces are adjacent to folded triangles. Thus
+the remaining P5 blocker is fold-free local UV, not extraction/valence: a
+single sphere chart with identity seams must have positive UV area equal to
+negative (closed-surface signed area sum is 0), so fold removal for the sphere
+requires multi-chart / cone-sheet transitions; the torus is topologically
+fold-free-able but its current UV has 4 folded triangles. Prototype:
+`tools/lcq_compare/canonical_pullback.py`.
+
 ## Baseline Comparisons
 
 The `tools/quad_compare/` harness measures geomlib quad remeshing quality
