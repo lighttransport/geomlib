@@ -1030,6 +1030,162 @@ static void test_matching_index(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* Smooth cylinder field with the faces round vertex v replaced by the
+ * in-plane radial direction: a controlled cone/dipole to clear. */
+static geomlib_face_field make_radial_cone_field(const geomlib_trimesh &m,
+                                                 size_t v)
+{
+    geomlib_orientation_field of = geomlib_orientation_field_create(0);
+    geomlib_face_field ff = geomlib_face_field_create(0);
+    geomlib_compute_orientation_field(&m, &of);
+    geomlib_face_field_from_vertex_field(&m, &of, &ff);
+    for (size_t t = 0; t < m.triangle_count; ++t) {
+        bool touch = false;
+        for (int k = 0; k < 3; ++k)
+            if (m.indices[3 * t + k] == v) touch = true;
+        if (!touch) continue;
+        geomlib_vec3 c = face_centroid(m, t);
+        geomlib_vec3 d = geomlib_vec3_sub(c, m.vertices[v]);
+        geomlib_vec3 a = geomlib_vec3_sub(m.vertices[m.indices[3 * t + 1]],
+                                         m.vertices[m.indices[3 * t]]);
+        geomlib_vec3 b = geomlib_vec3_sub(m.vertices[m.indices[3 * t + 2]],
+                                         m.vertices[m.indices[3 * t]]);
+        geomlib_vec3 n = geomlib_vec3_cross(a, b);
+        float nl = geomlib_vec3_length(n);
+        if (nl > 1e-9f) {
+            n = geomlib_vec3_div(n, nl);
+            d = geomlib_vec3_sub(d, geomlib_vec3_mul(n, geomlib_vec3_dot(d, n)));
+        }
+        float dl = geomlib_vec3_length(d);
+        if (dl > 1e-9f) ff.directions[t] = geomlib_vec3_div(d, dl);
+    }
+    geomlib_orientation_field_free(&of);
+    return ff;
+}
+
+static void test_clear_rims(void)
+{
+    /* Closed sphere: no rim, no-op success with the field untouched. */
+    {
+        geomlib_trimesh sphere = {};
+        geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+        geomlib_orientation_field of = geomlib_orientation_field_create(0);
+        geomlib_face_field ff = geomlib_face_field_create(0);
+        check(geomlib_compute_orientation_field(&sphere, &of) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "clear: sphere field succeeds");
+        check(geomlib_face_field_from_vertex_field(&sphere, &of, &ff) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "clear: sphere face field");
+        std::vector<geomlib_vec3> before(ff.directions,
+                                        ff.directions + ff.face_count);
+        size_t moved = 99, failed = 99;
+        check(geomlib_lcq_clear_rims(&sphere, &ff, 0.3, 1.0, 1.5, 6, &moved,
+                                     &failed) == GEOMLIB_MESH_SUCCESS,
+              "clear: closed sphere succeeds");
+        check(moved == 0 && failed == 0, "clear: closed sphere is a no-op");
+        bool same = true;
+        for (size_t i = 0; i < ff.face_count; ++i)
+            if (ff.directions[i].x != before[i].x ||
+                ff.directions[i].y != before[i].y ||
+                ff.directions[i].z != before[i].z)
+                same = false;
+        check(same, "clear: closed sphere field unchanged");
+        geomlib_face_field_free(&ff);
+        geomlib_orientation_field_free(&of);
+        geomlib_trimesh_free(&sphere);
+    }
+
+    const int N = 16, R = 6;
+    const double h = 0.5;
+    geomlib_trimesh cyl = make_open_cylinder(N, R);
+    geomlib_face_field f = make_radial_cone_field(cyl, 0);
+    geomlib_lcq_matching mt = {};
+    check(geomlib_lcq_field_matching(&cyl, &f, &mt) == GEOMLIB_MESH_SUCCESS,
+          "clear: cylinder matching");
+    size_t near = 0;
+    for (size_t v = 0; v < cyl.vertex_count; ++v) {
+        int r = (int)(v / (size_t)N);
+        if (r == 0 || r == R - 1) continue; /* boundary */
+        double z = 0.4 * (double)r;
+        double d = std::min(z, 0.4 * (double)(R - 1) - z);
+        if (mt.index[v] != 0 && d < 1.0 * h) ++near;
+    }
+    std::printf("clear: injected singulars near rim=%zu (h=%.2f)\n", near, h);
+    check(near > 0, "clear: injected singularity near the rim");
+
+    std::vector<geomlib_vec3> before(f.directions, f.directions + f.face_count);
+    size_t moved = 0, failed = 0;
+    check(geomlib_lcq_clear_rims(&cyl, &f, h, 1.0, 1.5, 6, &moved, &failed) ==
+              GEOMLIB_MESH_SUCCESS,
+          "clear: cylinder succeeds");
+    std::printf("clear: moved=%zu failed=%zu\n", moved, failed);
+    check(moved + failed == near, "clear: every near-rim singularity handled");
+    check(moved > 0, "clear: at least one singularity moved");
+
+    geomlib_lcq_matching after = {};
+    check(geomlib_lcq_field_matching(&cyl, &f, &after) ==
+              GEOMLIB_MESH_SUCCESS,
+          "clear: matching after");
+    long sum = 0, sum_before = 0;
+    size_t near_after = 0, band_singular = 0;
+    bool rim_zero = true;
+    for (size_t v = 0; v < cyl.vertex_count; ++v) {
+        int r = (int)(v / (size_t)N);
+        double z = 0.4 * (double)r;
+        double d = std::min(z, 0.4 * (double)(R - 1) - z);
+        sum += after.index[v];
+        sum_before += mt.index[v];
+        if ((r == 0 || r == R - 1) && after.index[v] != 0) rim_zero = false;
+        if (r != 0 && r != R - 1 && after.index[v] != 0) {
+            if (d < 1.0 * h) ++near_after;
+            if (d >= 1.5 * h && d < 2.0 * h) ++band_singular;
+        }
+    }
+    check(rim_zero, "clear: boundary vertices keep index 0");
+    check(sum == sum_before, "clear: index sum preserved");
+    check(near_after == 0, "clear: no singularity left within clearance");
+    check(band_singular > 0, "clear: singularity lands in the band");
+
+    /* No band (h too large): reported as failed, field untouched. */
+    geomlib_face_field g = make_radial_cone_field(cyl, 0);
+    std::vector<geomlib_vec3> g_before(g.directions,
+                                      g.directions + g.face_count);
+    size_t moved2 = 0, failed2 = 0;
+    check(geomlib_lcq_clear_rims(&cyl, &g, 1.0, 1.0, 1.5, 6, &moved2,
+                                 &failed2) == GEOMLIB_MESH_SUCCESS,
+          "clear: empty band still succeeds");
+    std::printf("clear: empty band moved=%zu failed=%zu\n", moved2, failed2);
+    check(moved2 == 0 && failed2 == near,
+          "clear: empty band reports the singularities failed");
+    bool g_same = true;
+    for (size_t i = 0; i < g.face_count; ++i)
+        if (g.directions[i].x != g_before[i].x ||
+            g.directions[i].y != g_before[i].y ||
+            g.directions[i].z != g_before[i].z)
+            g_same = false;
+    check(g_same, "clear: field untouched when nothing is accepted");
+
+    check(geomlib_lcq_clear_rims(NULL, &f, h, 1.0, 1.5, 6, NULL, NULL) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "clear: NULL mesh rejected");
+    check(geomlib_lcq_clear_rims(&cyl, NULL, h, 1.0, 1.5, 6, NULL, NULL) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "clear: NULL field rejected");
+    check(geomlib_lcq_clear_rims(&cyl, &f, 0.0, 1.0, 1.5, 6, NULL, NULL) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "clear: h<=0 rejected");
+    check(geomlib_lcq_clear_rims(&cyl, &f, h, 1.0, 1.5, 0, NULL, NULL) ==
+              GEOMLIB_MESH_ERROR_INVALID,
+          "clear: no candidates rejected");
+
+    geomlib_lcq_matching_free(&after);
+    geomlib_lcq_matching_free(&mt);
+    geomlib_face_field_free(&g);
+    geomlib_face_field_free(&f);
+    geomlib_trimesh_free(&cyl);
+}
+
 static void test_rosy(void)
 {
     const char *path = "test_lcqremesh_tmp.rosy";
@@ -1094,6 +1250,7 @@ int main(void)
     test_curvature_blend();
     test_collar();
     test_matching_index();
+    test_clear_rims();
     test_rosy();
 
     if (failures != 0) {

@@ -2709,3 +2709,367 @@ int geomlib_face_field_blend_curvature(const geomlib_trimesh *mesh,
     geomlib_face_field_free(&curv);
     return GEOMLIB_MESH_SUCCESS;
 }
+
+/* ==========================================================================
+ * Rim clearance (LCQ repair stage)
+ *
+ * Singular vertices closer than `clearance` h to a rim are moved to a band
+ * vertex `target`..`target+0.5 h` from the rim: the index travels along the
+ * matching (geomlib_lcq_move_index), the angles are refitted by one sparse
+ * solve with the matching held and free faces near the edit (the upstream
+ * `_prescribe`/`refit_angles`), and the move is accepted only when the
+ * recomputed index set is exactly the intended one.
+ *
+ * Note on delta: geomlib_lcq_move_index follows the upstream matching edit
+ * (matching[h] += step along the path), under which a vertex's index changes
+ * by -delta[v]. To move one quarter turn from `cone` to `target` we therefore
+ * pass delta[cone] = +1, delta[target] = -1.
+ * ======================================================================== */
+
+typedef struct {
+    double d;
+    uint32_t v;
+} lcq_cand;
+
+static int lcq_cmp_cand(const void *pa, const void *pb)
+{
+    const lcq_cand *a = (const lcq_cand *)pa;
+    const lcq_cand *b = (const lcq_cand *)pb;
+    if (a->d < b->d) return -1;
+    if (a->d > b->d) return 1;
+    if (a->v < b->v) return -1;
+    if (a->v > b->v) return 1;
+    return 0;
+}
+
+/*
+ * Angles for a fixed matching, pulled toward theta0 with per-face weights:
+ *   min sum_edges (theta_f - theta_g - kappa - pi/2 m)^2
+ *       + sum_f w_f (theta_f - theta0_f)^2
+ * assembled as the normal equations and solved by Jacobi PCG.
+ */
+static int lcq_refit_angles(const geomlib_trimesh *mesh,
+                            const lcq_halfedges *he, const double *theta0,
+                            const int32_t *matching, const double *weights,
+                            double *theta_out)
+{
+    const double half_pi = 1.5707963267948966;
+    size_t nf = he->nf, ne = he->ne, e, i, ntr = 0;
+    size_t cap = 4 * ne + nf + 1;
+    uint32_t *rows = NULL, *cols = NULL;
+    double *vals = NULL, *b = NULL, *x = NULL;
+    geomlib_spmat mat;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    memset(&mat, 0, sizeof(mat));
+    rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    vals = (double *)malloc(cap * sizeof(double));
+    b = (double *)calloc(nf, sizeof(double));
+    x = (double *)malloc(nf * sizeof(double));
+    if (!rows || !cols || !vals || !b || !x) goto done;
+    memcpy(x, theta0, nf * sizeof(double));
+
+    for (e = 0; e < ne; ++e) {
+        uint32_t fa = he->ea[e], fb = he->eb[e];
+        size_t k;
+        int64_t ha = -1;
+        double target;
+        for (k = 0; k < 3; ++k) {
+            if (mesh->indices[3 * (size_t)fa + k] == he->etail[e] &&
+                mesh->indices[3 * (size_t)fa + (k + 1) % 3] == he->ehead[e]) {
+                ha = (int64_t)(3 * (size_t)fa + k);
+                break;
+            }
+        }
+        if (ha < 0) continue;
+        target = he->kappa[e] + half_pi * (double)matching[ha];
+        /* A row [ +1 at fa, -1 at fb ]; accumulate A^T A and A^T target. */
+        rows[ntr] = fa; cols[ntr] = fa; vals[ntr++] = 1.0;
+        rows[ntr] = fb; cols[ntr] = fb; vals[ntr++] = 1.0;
+        rows[ntr] = fa; cols[ntr] = fb; vals[ntr++] = -1.0;
+        rows[ntr] = fb; cols[ntr] = fa; vals[ntr++] = -1.0;
+        b[fa] += target;
+        b[fb] -= target;
+    }
+    for (i = 0; i < nf; ++i) {
+        double w = weights[i] > 0.0 ? weights[i] : 1e-12;
+        rows[ntr] = (uint32_t)i; cols[ntr] = (uint32_t)i; vals[ntr++] = w;
+        b[i] += w * theta0[i];
+    }
+    if (geomlib_spmat_from_triplets(rows, cols, vals, ntr, nf, nf, &mat) !=
+        GEOMLIB_SPARSE_SUCCESS) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    {
+        geomlib_sparse_solve_params params = geomlib_sparse_solve_params_default();
+        int src;
+        params.tolerance = 1e-8;
+        params.max_iterations = (int)(200 + 20 * (nf > 100000 ? 100000 : nf));
+        params.use_jacobi = true;
+        src = geomlib_solve_cg_sparse(&mat, b, x, &params);
+        if (src == GEOMLIB_SPARSE_ERROR_MEMORY) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto done;
+        }
+        if (src != GEOMLIB_SPARSE_SUCCESS) {
+            rc = GEOMLIB_MESH_ERROR_INVALID;
+            goto done;
+        }
+    }
+    memcpy(theta_out, x, nf * sizeof(double));
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(rows);
+    free(cols);
+    free(vals);
+    free(b);
+    free(x);
+    if (mat.rowptr) geomlib_spmat_free(&mat);
+    return rc;
+}
+
+/*
+ * Try moving `cone`'s whole index charge to `target`. On success the field
+ * directions and *mt (matching/index) are updated and *accepted is set; on a
+ * rejected candidate nothing is modified. Returns an error code (a rejection
+ * is GEOMLIB_MESH_SUCCESS with *accepted == 0).
+ */
+static int lcq_clear_attempt(const geomlib_trimesh *mesh,
+                             const lcq_halfedges *he,
+                             geomlib_face_field *field,
+                             geomlib_lcq_matching *mt, size_t cone,
+                             size_t target, double h, int *accepted)
+{
+    size_t nf = he->nf, nv = mesh->vertex_count, i;
+    int32_t *m2 = NULL, *delta = NULL, *intended = NULL;
+    double *weights = NULL, *theta0 = NULL, *theta = NULL;
+    geomlib_vec3 *new_dirs = NULL;
+    geomlib_lcq_matching nm;
+    geomlib_vec3 pc, pt, ab;
+    double ab2, radius;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    memset(&nm, 0, sizeof(nm));
+    *accepted = 0;
+    m2 = (int32_t *)malloc(3 * nf * sizeof(int32_t));
+    delta = (int32_t *)calloc(nv, sizeof(int32_t));
+    intended = (int32_t *)malloc(nv * sizeof(int32_t));
+    weights = (double *)malloc(nf * sizeof(double));
+    theta0 = (double *)malloc(nf * sizeof(double));
+    theta = (double *)malloc(nf * sizeof(double));
+    new_dirs = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    if (!m2 || !delta || !intended || !weights || !theta0 || !theta ||
+        !new_dirs)
+        goto done;
+    memcpy(m2, mt->matching, 3 * nf * sizeof(int32_t));
+    memcpy(intended, mt->index, nv * sizeof(int32_t));
+
+    /* Upstream matching-edit semantics: index changes by -delta[v], and
+     * delta is the index in excess of what it should be. Moving `cone`'s
+     * whole charge q to `target` means delta[cone] = q, delta[target] = -q. */
+    {
+        int32_t q = mt->index[cone];
+        delta[cone] = q;
+        delta[target] = -q;
+        intended[cone] = 0;
+        intended[target] += q;
+    }
+    rc = geomlib_lcq_move_index(mesh, m2, delta, NULL, NULL);
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        rc = GEOMLIB_MESH_SUCCESS; /* unreachable target: reject */
+        goto done;
+    }
+    pc = mesh->vertices[cone];
+    pt = mesh->vertices[target];
+    ab = geomlib_vec3_sub(pt, pc);
+    ab2 = (double)geomlib_vec3_dot(ab, ab);
+    radius = 3.0 * h + 0.5 * sqrt(ab2);
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *idx = &mesh->indices[3 * i];
+        geomlib_vec3 c = geomlib_vec3_div(
+            geomlib_vec3_add(geomlib_vec3_add(mesh->vertices[idx[0]],
+                                              mesh->vertices[idx[1]]),
+                             mesh->vertices[idx[2]]),
+            3.0f);
+        geomlib_vec3 ac = geomlib_vec3_sub(c, pc);
+        double t = ab2 > 0.0 ? (double)geomlib_vec3_dot(ac, ab) / ab2 : 0.0;
+        geomlib_vec3 q;
+        double d;
+        int ok = 0;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        q = geomlib_vec3_sub(c, geomlib_vec3_add(
+            pc, geomlib_vec3_mul(ab, (float)t)));
+        d = (double)geomlib_vec3_length(q);
+        weights[i] = d < radius ? 0.001 : 10.0;
+        theta0[i] = he->valid[i]
+                        ? lcq_dir_angle(he, i, field->directions[i], &ok)
+                        : 0.0;
+    }
+    rc = lcq_refit_angles(mesh, he, theta0, m2, weights, theta);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < nf; ++i) {
+        if (he->valid[i])
+            new_dirs[i] = geomlib_vec3_add(
+                geomlib_vec3_mul(he->e1[i], (float)cos(theta[i])),
+                geomlib_vec3_mul(he->e2[i], (float)sin(theta[i])));
+        else
+            new_dirs[i] = field->directions[i];
+    }
+    {
+        geomlib_face_field tmp = *field;
+        tmp.directions = new_dirs;
+        rc = geomlib_lcq_field_matching(mesh, &tmp, &nm);
+    }
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    {
+        int same = 1;
+        for (i = 0; i < nv; ++i)
+            if (nm.index[i] != intended[i]) {
+                same = 0;
+                break;
+            }
+        if (!same) {
+            rc = GEOMLIB_MESH_SUCCESS;
+            goto done;
+        }
+    }
+    memcpy(field->directions, new_dirs, nf * sizeof(geomlib_vec3));
+    geomlib_lcq_matching_free(mt);
+    *mt = nm;
+    memset(&nm, 0, sizeof(nm));
+    *accepted = 1;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    geomlib_lcq_matching_free(&nm);
+    free(m2);
+    free(delta);
+    free(intended);
+    free(weights);
+    free(theta0);
+    free(theta);
+    free(new_dirs);
+    return rc;
+}
+
+int geomlib_lcq_clear_rims(const geomlib_trimesh *mesh,
+                           geomlib_face_field *field, double h,
+                           double clearance, double target, int candidates,
+                           size_t *moved_out, size_t *failed_out)
+{
+    lcq_halfedges he;
+    geomlib_lcq_matching mt;
+    unsigned char *on_rim = NULL;
+    geomlib_vec3 *rim_pts = NULL;
+    double *dist = NULL;
+    unsigned char *band = NULL;
+    geomlib_kdtree *tree = NULL;
+    int32_t *cones = NULL;
+    size_t n_cones = 0, ci;
+    size_t nf, nv, i, n_rim = 0, moved = 0, failed = 0;
+    int rc;
+
+    if (moved_out) *moved_out = 0;
+    if (failed_out) *failed_out = 0;
+    rc = lcq_validate_face_field_mesh(mesh, field);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    if (!(h > 0.0) || !(clearance >= 0.0) || !(target >= 0.0) ||
+        candidates < 1)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    nf = mesh->triangle_count;
+    nv = mesh->vertex_count;
+    if (nf == 0) return GEOMLIB_MESH_SUCCESS;
+
+    memset(&he, 0, sizeof(he));
+    memset(&mt, 0, sizeof(mt));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    on_rim = (unsigned char *)calloc(nv, sizeof(unsigned char));
+    if (!on_rim) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < 3 * nf; ++i) {
+        if (he.opp[i] >= 0) continue;
+        on_rim[mesh->indices[i]] = 1;
+        on_rim[mesh->indices[(i % 3 + 1) % 3 + 3 * (i / 3)]] = 1;
+    }
+    for (i = 0; i < nv; ++i) n_rim += on_rim[i];
+    if (n_rim == 0) { rc = GEOMLIB_MESH_SUCCESS; goto done; } /* closed */
+
+    rim_pts = (geomlib_vec3 *)malloc(n_rim * sizeof(geomlib_vec3));
+    dist = (double *)malloc(nv * sizeof(double));
+    band = (unsigned char *)calloc(nv, sizeof(unsigned char));
+    if (!rim_pts || !dist || !band) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    {
+        size_t w = 0;
+        for (i = 0; i < nv; ++i)
+            if (on_rim[i]) rim_pts[w++] = mesh->vertices[i];
+    }
+    tree = geomlib_kdtree_build(rim_pts, n_rim);
+    if (!tree) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < nv; ++i) {
+        uint32_t hit = 0;
+        float d = 0.0f;
+        if (geomlib_kdtree_knn(tree, mesh->vertices[i], 1, &hit, &d) != 1) {
+            rc = GEOMLIB_MESH_ERROR_INVALID;
+            goto done;
+        }
+        dist[i] = (double)d / h;
+        (void)hit;
+    }
+    for (i = 0; i < nv; ++i)
+        if (!on_rim[i] && dist[i] >= target && dist[i] < target + 0.5)
+            band[i] = 1;
+
+    rc = geomlib_lcq_field_matching(mesh, field, &mt);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+
+    /* Snapshot the singular vertices (upstream iterates a sorted snapshot;
+     * singularities created by an accepted move are left for a later call). */
+    cones = (int32_t *)malloc((nv + 1) * sizeof(int32_t));
+    if (!cones) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < nv; ++i)
+        if (mt.index[i] != 0) cones[n_cones++] = (int32_t)i;
+
+    for (ci = 0; ci < n_cones; ++ci) {
+        lcq_cand *cands = NULL;
+        size_t nc = 0, cj;
+        int accepted = 0;
+        i = (size_t)cones[ci];
+        if (mt.index[i] == 0 || on_rim[i] || dist[i] >= clearance) continue;
+        cands = (lcq_cand *)malloc(nv * sizeof(lcq_cand));
+        if (!cands) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        for (cj = 0; cj < nv; ++cj) {
+            if (!band[cj] || mt.index[cj] != 0) continue;
+            cands[nc].v = (uint32_t)cj;
+            cands[nc].d = (double)geomlib_vec3_length(geomlib_vec3_sub(
+                mesh->vertices[cj], mesh->vertices[i]));
+            ++nc;
+        }
+        qsort(cands, nc, sizeof(lcq_cand), lcq_cmp_cand);
+        for (cj = 0; cj < nc && cj < (size_t)candidates; ++cj) {
+            rc = lcq_clear_attempt(mesh, &he, field, &mt, i, cands[cj].v, h,
+                                   &accepted);
+            if (rc != GEOMLIB_MESH_SUCCESS) {
+                free(cands);
+                goto done;
+            }
+            if (accepted) break;
+        }
+        free(cands);
+        if (accepted) ++moved; else ++failed;
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    if (tree) geomlib_kdtree_free(tree);
+    free(cones);
+    free(rim_pts);
+    free(dist);
+    free(band);
+    free(on_rim);
+    geomlib_lcq_matching_free(&mt);
+    lcq_halfedges_free(&he);
+    if (moved_out) *moved_out = moved;
+    if (failed_out) *failed_out = failed;
+    return rc;
+}

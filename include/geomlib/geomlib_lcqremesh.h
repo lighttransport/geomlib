@@ -272,6 +272,36 @@ int geomlib_lcq_move_index(const geomlib_trimesh *mesh, int32_t *matching,
                            int32_t *delta, geomlib_lcq_index_move **moves_out,
                            size_t *move_count_out);
 
+/*
+ * Rim clearance (LCQ field repair): move singular vertices that are closer
+ * than `clearance` * h to a rim (the mesh boundary) out to a band vertex
+ * `target`..`target` + 0.5 h from the rim.
+ *
+ * The Euclidean distance from every vertex to the nearest rim vertex is
+ * measured with a k-d tree and divided by h. Band vertices are interior
+ * vertices in [target, target + 0.5) h. Each singular vertex (index != 0,
+ * interior, within clearance) tries its `candidates` nearest free band
+ * vertices: the vertex's index charge is routed there with
+ * geomlib_lcq_move_index, the angles are refitted by one sparse solve with
+ * the matching held (faces near the cone->target segment nearly free, the
+ * rest held), and the move is accepted only if the recomputed index set is
+ * exactly the intended one; otherwise the matching and field are restored
+ * and the next candidate is tried.
+ *
+ * A closed mesh (no boundary) is a no-op success. moved_out / failed_out
+ * (both optional) report accepted moves and singularities with no accepted
+ * candidate. LCQ defaults: clearance 1.0, target 1.5, candidates 6.
+ *
+ * Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, h <= 0,
+ * clearance < 0, target < 0, candidates < 1, a face-count mismatch, or a
+ * refit solve that does not converge; GEOMLIB_MESH_ERROR_MEMORY on allocation
+ * failure. The field is modified only by accepted moves.
+ */
+int geomlib_lcq_clear_rims(const geomlib_trimesh *mesh,
+                           geomlib_face_field *field, double h,
+                           double clearance, double target, int candidates,
+                           size_t *moved_out, size_t *failed_out);
+
 /* ============================================================================
  * Collars round openings
  *

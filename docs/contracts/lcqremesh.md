@@ -19,7 +19,7 @@ nothing is pushed without the AGENTS.md pre-push audit and explicit approval.
 |---|---|---|
 | Mesh cleanup (dedup faces/flaps, drop crowding faces, orient, split bowties) | `geomlib_mesh`/`healing` helpers | not started |
 | Field I/O (`.npz` direction+confidence, `.rosy`, Directional `.rawfield`) | C API takes arrays; `.rosy` read/write landed in `geomlib_lcqremesh` (count, `4`, per-face direction; normalized on read, confidence 1/0); `.npz` stays in the Python converter | `.rosy` done |
-| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment + curvature blend landed (below); collars/dipoles/rim-clearance not started |
+| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment, curvature blend, collars and rim clearance landed (below); dipole cancellation not started |
 | Seamless cut + continuous map, conformal grid density | `geomlib_parameterization`, `geomlib_atlas`, `fq_*` in `geomlib_quadremesh.c` | existing (gated hard-seam path P3) |
 | Loop tracing + families | `geomlib_lcqremesh` (new) | landed (below) |
 | Loop-constrained MIQ parameterization (`ring_parameterizer`) | extend hard-seam path with per-ring transverse-period = 0 constraints | not started |
@@ -135,9 +135,44 @@ quarter turn from vertex 41 (index 1 to 0) to vertex 0 (0 to 1), only those
 two indices change, the total stays 8, and the matching changes by exactly
 2*edges.
 
-Still not landed: plates/symmetry-held faces, dipole cancellation, rim
-clearance, protrusion collars, and the loop-constrained MIQ parameterization
-itself.
+### Rim clearance (landed)
+
+`geomlib_lcq_clear_rims(mesh, field, h, clearance, target, candidates,
+moved_out, failed_out)` is the third repair consumer, after the algorithm of
+upstream `field/repair.py clear_rims` / `move_singularity` and
+`field/singularities.py move_index`:
+
+- Distance from every vertex to the nearest rim vertex (the mesh boundary,
+  via `geomlib_kdtree_*`) divided by `h`.
+- Band = interior vertices with `target <= distance < target + 0.5`
+  (upstream defaults clearance 1.0, target 1.5, candidates 6).
+- For each singular vertex (`index != 0`, interior, `distance < clearance`),
+  snapshot-ordered as upstream: try the `candidates` nearest free band
+  vertices. For a target, the cone's whole index charge is routed there with
+  `geomlib_lcq_move_index` (upstream matching-edit convention: `delta` is the
+  index in excess, so a vertex's index changes by `-delta`; the field is not
+  edited by the routing alone). Angles are then refitted by one sparse solve
+  with the matching held: `min sum_edges (theta_f - theta_g - kappa - pi/2 m)^2
+  + sum_f w_f (theta_f - theta0_f)^2`, free faces (w=0.001) within
+  `3h + 0.5|cone-target|` of the segment, others held (w=10). The move is
+  accepted only when the index recomputed from the refitted field equals the
+  intended index set exactly; otherwise the field and matching are untouched
+  and the next candidate is tried.
+- Closed mesh: no rim, no-op success. The field changes only through accepted
+  moves.
+
+Verified (`tests/test_lcqremesh.cpp`): closed sphere (16x8) -> success,
+moved=failed=0, field bitwise unchanged. Open cylinder 16x6, injected cone by
+replacing the faces round boundary vertex 0 with the in-plane radial direction
+(index +1/-1 at two ring-1 vertices): with h=0.5, clearance 1.0, target 1.5,
+candidates 6 -> near-rim singulars 2, moved 2, failed 0; afterwards no
+singularity within clearance, at least one singularity in the band, all
+boundary vertices index 0, index sum preserved (0). Same field with h=1.0 (band
+empty, nearest-rim distance max 0.8 h): moved 0, failed 2, field bitwise
+unchanged. NULL mesh/field, h<=0 and candidates<1 are rejected.
+
+Still not landed: plates/symmetry-held faces, dipole cancellation, protrusion
+collars, and the loop-constrained MIQ parameterization itself.
 
 ## Compare/verify harness (`tools/quad_compare`)
 
