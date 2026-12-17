@@ -1,7 +1,81 @@
 # Design note: exact integer-grid cell extraction for P5
 
-Status: open. This note records the verified facts and the formulation reached
-by measurement; the extraction is not yet solved.
+Status: implemented design (2026-12-18). The extraction now uses the exact
+unit-cell pullback on the hard-seam cut atlas; the earlier diagnostics below
+are kept as measurement history.
+
+## Production design (2026-12-18)
+
+Gate: `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_QEX=1` (with `FQ_NO_UNPINCH=1
+FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
+
+1. **Deterministic seam rotations `k`.** For closed surfaces with
+   `chi = V - E + F > 0` the seam holonomy must carry the Gauss-Bonnet
+   charge. Choose `N = 4*chi` seam-graph vertices (vertices incident to seam
+   pairs with seam degree > 1; fall back to all seam vertices if fewer than
+   `N`), using deterministic farthest-point sampling in 3D seeded at the
+   maximum-x seam vertex (ties lower original-vertex index). Assign target
+   `delta = +1` (quarter-turn index) at those vertices and solve the seam
+   tree flow bottom-up on a BFS spanning tree rooted at the smallest seam
+   vertex; non-tree pairs keep `k = 0`. For `chi <= 0` (torus/genus > 0)
+   set all `k = 0`; negative branch points are handled in step 2. This
+   reproduces the clean sphere-16x8 (`{3:8,4:...}`), sphere-64x32,
+   cube, torus (`{4:...}`) and genus-2 (`{4:...,8:2}`) seam assignments.
+
+2. **Branch-point lattice placement.** For `chi <= 0` all seam rotations
+   are zero, and the P4 barrier solve first reaches a fold-free UV. The
+   solver then accumulates UV angles per original vertex across its cut
+   copies and computes the quarter-turn defect `4 - angle_sum/(pi/2)`.
+   Negative branch points with defect below `-1.5` (genus-2 has two `-4`
+   vertices with `8*(pi/2)` total angle) are snapped to the nearest
+   half-quad lattice point `(round(2*u)/2, round(2*v)/2)`. For each such
+   vertex one unpinned DSU representative/cut copy per seam class gets a
+   spring target; a deterministic 14-stage L-BFGS continuation grows the
+   pin weight (`1e-4 * 8^stage`, `FQ_P4_SNAP_MU` default `1e-3`) while
+   keeping all triangle determinants positive, and the final stage writes the
+   exact lattice target into the reduced variable. The solver refreshes the
+   context pin pointers after allocating auto-pins. Post-solve SLIM, cone
+   re-snap, seam untangle, and the final local untangle/Tutte stages are
+   skipped on the `FQ_QEX` path so the lattice pins and exact seam transforms
+   survive. The genus-2 dump reaches zero flips and a clean chi = -2
+   pullback (field `V=2298, E=4600, F=2300`; MIQ `V=2894, E=5792,
+   F=2896`), with both rows closed, manifold, oriented, and only the two
+   valence-8 branch points irregular.
+
+3. **Unit-cell pullback extraction.** Work in doubled quad UV (`U = 2*u`,
+   `V = 2*v`); this makes every cone/branch singularity land on a unit-grid
+   vertex (sphere cones at integer or half-integer quad UV, genus-2 branch
+   points at `(6,21)`/`(13.5,22)` -> `(12,42)`/`(27,44)`).
+   - For each cut triangle, enumerate face pieces `(tri, cell)` with positive
+     intersection area against the open unit square (`area_eps = 1e-14` so
+     tiny degenerate slivers still participate instead of opening holes),
+     edge pieces `(tri, unit segment)` clipped to the closed triangle, and
+     vertex pieces `(tri, integer point)` in the closed triangle.
+   - Build directed seam transforms from the final P4 pair list and the
+     final UV: `x_side1 = R^k x_side0 + t` with integer
+     `t = round(mid1 - R^k mid0)` from the endpoints.
+   - Glue pieces across every shared interior mesh edge and across every
+     boundary seam edge: face pieces whose cells meet the shared edge are
+     identified via the exact integer cell transform; edge/vertex pieces on
+     the edge are identified by exact segment/point transform. Pieces are
+     joined by DSUs (faces, edges, vertices).
+   - For every face piece component, propagate integer frames by BFS from
+     the lowest-index piece. A face is valid only if all four abstract cell
+     corners map into each piece's vertex pieces and resolve to exactly one
+     vertex DSU component each; duplicate corners are rejected.
+   - Lift each used vertex component to 3D by barycentric interpolation in
+     its first contributing cut triangle and emit its oriented quad.
+
+4. **Acceptance invariants.** Emit the extracted quad mesh only when every
+   face has four distinct corners, every undirected edge has exactly two
+   oppositely oriented incident quads, and there are no boundary or
+   non-manifold edges. The log line
+   `fq: PB V=... E=... F=... chi=... badface=... bnd=... nm=... ori_bad=...
+   incon=... seam_miss=...` records the result. On acceptance the pullback
+   output replaces the legacy QEx output and skips its cleanup passes
+   (duplicate/component filtering, doublet merge, edge flips, odd-hole
+   pairing, hole fill). The old QEx path remains the fallback when the
+   pullback rejects (e.g. an unexpected non-lattice singularity).
 
 ## Verified facts (from `FQ_DUMP_UV` dumps, gated path)
 
@@ -96,7 +170,7 @@ LSCM UV map **overlaps itself**: the seam period lattice has determinant 15
 per-cell extraction, so the exact zipper can only be validated after the UV
 is injective (the P4 work), not before.
 
-## Next steps
+## Historical next steps (superseded by the production design above)
 
 1. Derive the exact vertex-pair count from `fq_unpinch`'s fan split (which
    copy is adjacent to which boundary half-edge) on a hand-checkable fixture

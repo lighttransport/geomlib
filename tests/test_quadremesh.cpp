@@ -14,6 +14,7 @@
 #include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
 #include <geomlib/geomlib_repair.h>
+#include <geomlib/geomlib_sdf.h>
 #include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
@@ -80,6 +81,42 @@ static geomlib_trimesh make_torus(float R, float r, int nu, int nv)
             geomlib_trimesh_add_triangle(&m, b, d, c);
         }
     return m;
+}
+
+static geomlib_trimesh make_genus2_fixture(void)
+{
+    const uint32_t res = 34;
+    const float voxel = 0.14f;
+    const float half = 0.5f * voxel * (float)res;
+    geomlib_sdf sdf;
+    std::memset(&sdf, 0, sizeof(sdf));
+    sdf.resolution[0] = sdf.resolution[1] = sdf.resolution[2] = res;
+    sdf.voxel_size = voxel;
+    sdf.origin = geomlib_vec3_create(-half, -half, -half);
+    sdf.extent = geomlib_vec3_create(2.0f * half, 2.0f * half, 2.0f * half);
+    sdf.total_voxels = (size_t)res * res * res;
+    sdf.bounds.min = sdf.origin;
+    sdf.bounds.max = geomlib_vec3_create(half, half, half);
+    std::vector<float> values(sdf.total_voxels);
+    for (uint32_t z = 0; z < res; ++z)
+        for (uint32_t y = 0; y < res; ++y)
+            for (uint32_t x = 0; x < res; ++x) {
+                geomlib_vec3 p = geomlib_vec3_create(
+                    sdf.origin.x + voxel * (float)x,
+                    sdf.origin.y + voxel * (float)y,
+                    sdf.origin.z + voxel * (float)z);
+                float q1 = std::sqrt((p.x + 0.6f) * (p.x + 0.6f) + p.y * p.y) - 0.8f;
+                float f1 = std::sqrt(q1 * q1 + p.z * p.z) - 0.45f;
+                float q2 = std::sqrt((p.x - 0.6f) * (p.x - 0.6f) + p.y * p.y) - 0.8f;
+                float f2 = std::sqrt(q2 * q2 + p.z * p.z) - 0.45f;
+                values[(size_t)z * res * res + (size_t)y * res + x] = std::fmin(f1, f2);
+            }
+    sdf.values = values.data();
+    geomlib_trimesh out;
+    geomlib_trimesh_init(&out, 0, 0);
+    if (geomlib_sdf_extract_surface(&sdf, &out) != GEOMLIB_MESH_SUCCESS)
+        std::fprintf(stderr, "genus-2 fixture extraction failed\n");
+    return out;
 }
 
 static void check_mixed(const char *label, const geomlib_trimesh *in,
@@ -686,6 +723,124 @@ static void test_hard_seam_p4(void)
     geomlib_trimesh_free(&cube);
 }
 
+/* Run the gated P5 pullback path on a closed fixture and verify that the
+ * emitted quad complex is closed, manifold, consistently oriented, has the
+ * expected Euler characteristic and only cone valence exceptions. */
+static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
+                           int use_miq, int expected_chi, size_t expected_irr)
+{
+    if (use_miq) setenv("FQ_MIQ", "1", 1);
+    else unsetenv("FQ_MIQ");
+
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    FILE *cap = std::tmpfile();
+    int saved_fd = -1;
+    if (cap) {
+        std::fflush(stderr);
+        saved_fd = dup(fileno(stderr));
+        if (saved_fd >= 0) dup2(fileno(cap), fileno(stderr));
+    }
+    int rc = geomlib_quadrangulate_field(mesh, &p, &out);
+    std::fflush(stderr);
+    if (saved_fd >= 0) { dup2(saved_fd, fileno(stderr)); close(saved_fd); }
+
+    std::string log;
+    if (cap) {
+        std::rewind(cap);
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), cap)) > 0)
+            log.append(buf, n);
+        std::fclose(cap);
+    }
+
+    char name[160];
+    std::snprintf(name, sizeof(name), "%s: P5 pullback pipeline succeeds", label);
+    check(rc == GEOMLIB_MESH_SUCCESS, name);
+    bool pb_used = log.find("fq: PB V=") != std::string::npos &&
+                   log.find("fq: PB rejected") == std::string::npos;
+    std::snprintf(name, sizeof(name), "%s: P5 pullback accepted", label);
+    check(pb_used, name);
+    bool p4_zero = log.find("fq: P4 post flips=0 maxres=") != std::string::npos;
+    std::snprintf(name, sizeof(name), "%s: P5 P4 has zero flips", label);
+    check(p4_zero, name);
+
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        std::printf("%s: P5 V=%zu Q=%zu chi=%d irr=%zu bnd=%zu nm=%zu\n",
+                    label, st.vertex_count, out.quad_count,
+                    st.euler_characteristic, st.irregular_vertices,
+                    st.boundary_edges, st.nonmanifold_edges);
+        std::snprintf(name, sizeof(name), "%s: P5 output is valid", label);
+        check(vr == GEOMLIB_MESH_SUCCESS, name);
+        std::snprintf(name, sizeof(name), "%s: P5 output is all quads", label);
+        check(out.triangle_count == 0 && out.quad_count > 0, name);
+        std::snprintf(name, sizeof(name), "%s: P5 output is closed manifold", label);
+        check(st.boundary_edges == 0 && st.nonmanifold_edges == 0 &&
+              st.is_manifold && st.is_oriented, name);
+        std::snprintf(name, sizeof(name), "%s: P5 Euler characteristic matches", label);
+        check(st.euler_characteristic == expected_chi, name);
+        std::snprintf(name, sizeof(name), "%s: P5 interior valence 4 except cones", label);
+        check(st.irregular_vertices == expected_irr, name);
+        geomlib_quadmesh_free(&out);
+    }
+}
+
+static void test_hard_seam_p5(void)
+{
+    setenv("FQ_NO_UNPINCH", "1", 1);
+    setenv("FQ_HARD_SEAM", "1", 1);
+    setenv("FQ_CONECUT", "1", 1);
+    setenv("FQ_P4_EARLY", "1", 1);
+    setenv("FQ_QEX", "1", 1);
+    setenv("FQ_DEBUG", "1", 1);
+
+    geomlib_trimesh sphere16, sphere64, torus16, torus64;
+    geomlib_create_sphere(&sphere16, 1.0f, 16, 8);
+    geomlib_create_sphere(&sphere64, 1.0f, 64, 32);
+    torus16 = make_torus(1.0f, 0.35f, 16, 8);
+    torus64 = make_torus(1.0f, 0.35f, 64, 32);
+    geomlib_trimesh soup, cube;
+    geomlib_create_box(&soup, 1.0f, 1.0f, 1.0f);
+    int wrc = geomlib_soup_to_mesh(soup.vertices, soup.vertex_count,
+                                   soup.indices, soup.triangle_count * 3,
+                                   1e-6f, &cube);
+    geomlib_trimesh_free(&soup);
+    check(wrc == GEOMLIB_MESH_SUCCESS, "P5 cube welding succeeds");
+    geomlib_trimesh genus2 = make_genus2_fixture();
+
+    const geomlib_trimesh *meshes[6] = {
+        &sphere16, &sphere64, &torus16, &torus64, &cube, &genus2};
+    const char *names[6] = {
+        "sphere-16x8", "sphere-64x32", "torus-16x8", "torus-64x32", "cube", "genus-2"};
+    const int chis[6] = {2, 2, 0, 0, 2, -2};
+    const size_t irrs[6] = {8, 8, 0, 0, 8, 2};
+    for (int miq = 0; miq < 2; ++miq) {
+        for (int i = 0; i < 6; ++i) {
+            char label[96];
+            std::snprintf(label, sizeof(label), "%s%s", names[i], miq ? " MIQ" : "");
+            run_p5_fixture(label, meshes[i], miq, chis[i], irrs[i]);
+        }
+    }
+
+    unsetenv("FQ_MIQ");
+    unsetenv("FQ_DEBUG");
+    unsetenv("FQ_QEX");
+    unsetenv("FQ_P4_EARLY");
+    unsetenv("FQ_CONECUT");
+    unsetenv("FQ_HARD_SEAM");
+    unsetenv("FQ_NO_UNPINCH");
+
+    geomlib_trimesh_free(&sphere16);
+    geomlib_trimesh_free(&sphere64);
+    geomlib_trimesh_free(&torus16);
+    geomlib_trimesh_free(&torus64);
+    geomlib_trimesh_free(&cube);
+    geomlib_trimesh_free(&genus2);
+}
+
 int main(void)
 {
     test_grid();
@@ -698,6 +853,7 @@ int main(void)
     test_field_highres_patch();
     test_cone_cut_graph();
     test_hard_seam_p4();
+    test_hard_seam_p5();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */

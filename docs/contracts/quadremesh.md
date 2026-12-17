@@ -154,6 +154,12 @@ for large inputs.
   sphere/torus at 16x8 and 64x32 plus welded cube, field and MIQ, all reach
   zero P4 flips, zero final cut-UV flips, exact P4 seam residual (<=1e-12),
   propagated residual <=1e-4, and valid all-quad output;
+- gated P5 unit-cell pullback path (`FQ_QEX=1 FQ_HARD_SEAM=1 FQ_CONECUT=1
+  FQ_P4_EARLY=1 FQ_NO_UNPINCH=1`): sphere/torus at 16x8 and 64x32, welded
+  cube and SDF genus-2, field and MIQ (12 rows); every row accepts the
+  pullback, has zero P4 post flips, and produces a valid, consistently
+  oriented, closed manifold all-quad mesh with Euler characteristic
+  `2/2/0/0/2/-2` and irregular count `8/8/0/0/8/2`;
 - optional pre-remeshing still yields a valid mesh.
 
 `web/smoke.mjs` continues to check a nonzero quad count through the unchanged
@@ -168,12 +174,15 @@ for large inputs.
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
-- The field-aligned path (`geomlib_quadrangulate_field`) is a single-chart open
-  patch, not a closed atlas: the seam is not stitched and the pairing path
-  remains the default. Its output can contain a few geometrically twisted
-  (bow-tie) cells kept for patch connectivity, so the minimum scaled Jacobian
-  can be 0 even though `geomlib_quadmesh_validate` passes; the seamless solve
-  in `plan.md` Phases 3-5 is what removes them.
+- The default field-aligned path (`geomlib_quadrangulate_field`) is a
+  single-chart open patch, not a closed atlas: the seam is not stitched and
+  the pairing path remains the default. Its output can contain a few
+  geometrically twisted (bow-tie) cells kept for patch connectivity, so the
+  minimum scaled Jacobian can be 0 even though `geomlib_quadmesh_validate`
+  passes. The gated P5 unit-cell pullback path (`FQ_QEX=1` with
+  `FQ_CONECUT=1 FQ_HARD_SEAM=1`) produces closed manifold output on the
+  tested fixtures but remains opt-in; the legacy QEx tracer is retained as a
+  fallback if the pullback rejects.
 
 ## Field-aligned quadrangulation (experimental)
 
@@ -471,7 +480,31 @@ squared residuals in radians; cone-cut is the seam-edge count of
   (including the separate `make_torus` fixture) and checks 0 P4 flips, final
   flips, P4 residual <=1e-12, propagated residual <=1e-4 and valid all-quad
   output. Default/ungated output is unchanged.
-- **Seam-aware extraction (P5, attempted, blocked).** Two gated variants were
+- **Unit-cell pullback extraction (P5, gated, implemented).** Behind
+  `FQ_QEX=1` with `FQ_CONECUT=1 FQ_HARD_SEAM=1` (closed fixtures also use
+  `FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`), the hard-seam path now emits the exact
+  pullback of the doubled quad UV grid (`U = 2*u`, `V = 2*v`). Seam rotations
+  are chosen deterministically from topology: closed `chi > 0` surfaces place
+  `4*chi` quarter-turn cone vertices on the seam graph by deterministic
+  farthest-point sampling and solve the seam tree flow bottom-up; `chi <= 0`
+  surfaces use all-zero seam rotations and place negative branch points by
+  angle-defect detection plus lattice-pinned spring continuation (genus-2
+  has two `-4` quarter-turn branch points). Post-solve SLIM, cone re-snap,
+  seam untangle, and final untangle/Tutte stages are bypassed on this gate so
+  the exact lattice and seam transforms survive. The pullback enumerates
+  positive-area face/edge/vertex pieces per cut triangle, glues them across
+  interior edges and seam pairs via exact integer transforms
+  (`x_side1 = R^k x_side0 + t`), checks face corner consistency and closed
+  manifold/oriented edge incidence, and replaces the legacy QEx output; the
+  old QEx tracer remains the fallback when the pullback rejects. Measured
+  (`test_quadremesh`, field / MIQ; `V/Q/chi/irr`):
+  sphere-16x8 `178/176/2/8` / `186/184/2/8`; sphere-64x32 `1860/1858/2/8` /
+  `1942/1940/2/8`; torus-16x8 `216/216/0/0` / `272/272/0/0`; torus-64x32
+  `680/680/0/0` / `1380/1380/0/0`; cube `64/62/2/8` / `84/82/2/8`; genus-2
+  `2298/2300/-2/2` / `2894/2896/-2/2`. All 12 rows have P4 post flips=0,
+  pullback accepted, `bnd=0`, `nm=0`, `ori_bad=0`, and `is_manifold &&
+  is_oriented`. Default/ungated output is unchanged.
+- **Seam-aware extraction (P5, historical attempts before the pullback).** Two gated variants were
   implemented and measured on the hard-seam path, then left opt-in
   (`FQ_SEAM_WELD` / `FQ_SEAM_FOLD`, off by default): (1) canonical corner/cell
   keys via inverse seam transitions (association by best-triangle side1
