@@ -64,6 +64,19 @@ one on the sphere: `#edge pairs - #vertex pairs = 1`, which depends on the
 exact tip pairing (a tree slit with `m` edges has `m+1` tree vertices, and the
 boundary visits each twice).
 
+## Why the exact zipper cannot be validated yet (measured 2026-12-17)
+
+On the torus-16x8 MIQ dump (cut mesh a verified disk), the boundary unit
+edges of the rasterized cell complex were paired by seam parameter with
+endpoint correspondence from `x1 = R^k x0 + t`. Result: only **4 of 118**
+boundary unit edges are crossed by the seam (sphere: 0 of 66). The seam is
+not the boundary of the covered region for most of its length because the
+LSCM UV map **overlaps itself**: the seam period lattice has determinant 15
+(one fundamental domain is ~15 unit cells) while the covered image spans
+~120 cells. An overlapping parameterization has no well-defined one-quad-
+per-cell extraction, so the exact zipper can only be validated after the UV
+is injective (the P4 work), not before.
+
 ## Next steps
 
 1. Derive the exact vertex-pair count from `fq_unpinch`'s fan split (which
