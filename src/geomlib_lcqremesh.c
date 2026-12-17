@@ -3073,3 +3073,291 @@ done:
     if (failed_out) *failed_out = failed;
     return rc;
 }
+
+/* ==========================================================================
+ * Dipole cancellation (LCQ repair stage)
+ *
+ * +1/-1 singular pairs closer than `max_units` local edge lengths are
+ * cancelled closest first, with multiplicity |index|. Each pair moves one
+ * quarter turn from the negative vertex to the positive one along the
+ * matching (geomlib_lcq_move_index), refits the angles by one sparse solve
+ * with the matching held (the upstream `_prescribe`/`refit_angles`), and is
+ * kept only when the recomputed index set is exactly the intended one.
+ * ======================================================================== */
+
+typedef struct {
+    double d;
+    uint32_t a, b;
+} lcq_dipole;
+
+static int lcq_cmp_dipole(const void *pa, const void *pb)
+{
+    const lcq_dipole *a = (const lcq_dipole *)pa;
+    const lcq_dipole *b = (const lcq_dipole *)pb;
+    if (a->d < b->d) return -1;
+    if (a->d > b->d) return 1;
+    if (a->a < b->a) return -1;
+    if (a->a > b->a) return 1;
+    if (a->b < b->b) return -1;
+    if (a->b > b->b) return 1;
+    return 0;
+}
+
+/*
+ * Per-vertex local edge length: the mean incident edge length, rescaled so
+ * that the mesh-wide mean is h when h > 0 (h == 0 keeps the raw lengths).
+ */
+static int lcq_local_edge_lengths(const geomlib_trimesh *mesh, double h,
+                                  double *local)
+{
+    size_t nv = mesh->vertex_count, t, i, k, n = 0;
+    double *count = (double *)calloc(nv, sizeof(double));
+    double mean = 0.0;
+    if (!count) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < nv; ++i) local[i] = 0.0;
+    for (t = 0; t < mesh->triangle_count; ++t) {
+        const uint32_t *idx = &mesh->indices[3 * t];
+        for (k = 0; k < 3; ++k) {
+            uint32_t a = idx[k], b = idx[(k + 1) % 3];
+            double l = (double)geomlib_vec3_length(
+                geomlib_vec3_sub(mesh->vertices[a], mesh->vertices[b]));
+            local[a] += l;
+            local[b] += l;
+            count[a] += 1.0;
+            count[b] += 1.0;
+        }
+    }
+    for (i = 0; i < nv; ++i) {
+        if (count[i] > 0.0) {
+            local[i] /= count[i];
+            mean += local[i];
+            ++n;
+        } else {
+            local[i] = 0.0;
+        }
+    }
+    free(count);
+    if (n) mean /= (double)n;
+    if (h > 0.0 && mean > 0.0)
+        for (i = 0; i < nv; ++i) local[i] *= h / mean;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/*
+ * Try to cancel one dipole: move a quarter turn from b to a, refit the
+ * angles, and accept only if the recomputed index set is exactly the
+ * intended one. On a rejected pair nothing is modified. Returns an error
+ * code (a rejection is GEOMLIB_MESH_SUCCESS with *accepted == 0).
+ */
+static int lcq_dipole_attempt(const geomlib_trimesh *mesh,
+                              const lcq_halfedges *he,
+                              geomlib_face_field *field,
+                              geomlib_lcq_matching *mt, size_t a, size_t b,
+                              const double *local, int *accepted)
+{
+    size_t nf = he->nf, nv = mesh->vertex_count, i;
+    int32_t *m2 = NULL, *delta = NULL, *intended = NULL;
+    double *weights = NULL, *theta0 = NULL, *theta = NULL;
+    geomlib_vec3 *new_dirs = NULL;
+    geomlib_lcq_matching nm;
+    geomlib_vec3 pa, pb, ab;
+    double ab2, radius;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    memset(&nm, 0, sizeof(nm));
+    *accepted = 0;
+    if (mt->index[a] <= 0 || mt->index[b] >= 0) return GEOMLIB_MESH_SUCCESS;
+    m2 = (int32_t *)malloc(3 * nf * sizeof(int32_t));
+    delta = (int32_t *)calloc(nv, sizeof(int32_t));
+    intended = (int32_t *)malloc(nv * sizeof(int32_t));
+    weights = (double *)malloc(nf * sizeof(double));
+    theta0 = (double *)malloc(nf * sizeof(double));
+    theta = (double *)malloc(nf * sizeof(double));
+    new_dirs = (geomlib_vec3 *)malloc(nf * sizeof(geomlib_vec3));
+    if (!m2 || !delta || !intended || !weights || !theta0 || !theta ||
+        !new_dirs)
+        goto done;
+    memcpy(m2, mt->matching, 3 * nf * sizeof(int32_t));
+    memcpy(intended, mt->index, nv * sizeof(int32_t));
+
+    /* Upstream `_prescribe`: delta = index - wanted. Cancelling a +1 at a
+     * and a -1 at b wants (a-1, b+1), so delta[a] = +1, delta[b] = -1 and
+     * the index changes by -delta. */
+    intended[a] -= 1;
+    intended[b] += 1;
+    delta[a] = 1;
+    delta[b] = -1;
+    rc = geomlib_lcq_move_index(mesh, m2, delta, NULL, NULL);
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        rc = GEOMLIB_MESH_SUCCESS; /* unreachable pair: reject */
+        goto done;
+    }
+    pa = mesh->vertices[a];
+    pb = mesh->vertices[b];
+    ab = geomlib_vec3_sub(pb, pa);
+    ab2 = (double)geomlib_vec3_dot(ab, ab);
+    radius = 4.0 * 0.5 * (local[a] + local[b]) + 0.5 * sqrt(ab2);
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *idx = &mesh->indices[3 * i];
+        geomlib_vec3 c = geomlib_vec3_div(
+            geomlib_vec3_add(geomlib_vec3_add(mesh->vertices[idx[0]],
+                                              mesh->vertices[idx[1]]),
+                             mesh->vertices[idx[2]]),
+            3.0f);
+        geomlib_vec3 ac = geomlib_vec3_sub(c, pa);
+        double t = ab2 > 0.0 ? (double)geomlib_vec3_dot(ac, ab) / ab2 : 0.0;
+        geomlib_vec3 q;
+        double d;
+        int ok = 0;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        q = geomlib_vec3_sub(c, geomlib_vec3_add(
+            pa, geomlib_vec3_mul(ab, (float)t)));
+        d = (double)geomlib_vec3_length(q);
+        weights[i] = d < radius ? 0.001 : 10.0;
+        theta0[i] = he->valid[i]
+                        ? lcq_dir_angle(he, i, field->directions[i], &ok)
+                        : 0.0;
+    }
+    rc = lcq_refit_angles(mesh, he, theta0, m2, weights, theta);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < nf; ++i) {
+        if (he->valid[i])
+            new_dirs[i] = geomlib_vec3_add(
+                geomlib_vec3_mul(he->e1[i], (float)cos(theta[i])),
+                geomlib_vec3_mul(he->e2[i], (float)sin(theta[i])));
+        else
+            new_dirs[i] = field->directions[i];
+    }
+    {
+        geomlib_face_field tmp = *field;
+        tmp.directions = new_dirs;
+        rc = geomlib_lcq_field_matching(mesh, &tmp, &nm);
+    }
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    {
+        int same = 1;
+        for (i = 0; i < nv; ++i)
+            if (nm.index[i] != intended[i]) {
+                same = 0;
+                break;
+            }
+        if (!same) {
+            rc = GEOMLIB_MESH_SUCCESS;
+            goto done;
+        }
+    }
+    memcpy(field->directions, new_dirs, nf * sizeof(geomlib_vec3));
+    geomlib_lcq_matching_free(mt);
+    *mt = nm;
+    memset(&nm, 0, sizeof(nm));
+    *accepted = 1;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    geomlib_lcq_matching_free(&nm);
+    free(m2);
+    free(delta);
+    free(intended);
+    free(weights);
+    free(theta0);
+    free(theta);
+    free(new_dirs);
+    return rc;
+}
+
+int geomlib_lcq_cancel_dipoles(const geomlib_trimesh *mesh,
+                               geomlib_face_field *field, double h,
+                               double max_units, size_t *pairs_out,
+                               size_t *failed_out)
+{
+    lcq_halfedges he;
+    geomlib_lcq_matching mt;
+    double *local = NULL;
+    lcq_dipole *pairs = NULL, *chosen = NULL;
+    int32_t *used = NULL;
+    size_t nf, nv, i, j, np = 0, nch = 0, npos = 0, nneg = 0;
+    size_t accepted = 0, failed = 0;
+    int rc;
+
+    if (pairs_out) *pairs_out = 0;
+    if (failed_out) *failed_out = 0;
+    rc = lcq_validate_face_field_mesh(mesh, field);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    if (!isfinite(h) || h < 0.0 || !isfinite(max_units) || max_units < 0.0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    nf = mesh->triangle_count;
+    nv = mesh->vertex_count;
+    if (nf == 0 || max_units == 0.0) return GEOMLIB_MESH_SUCCESS;
+
+    memset(&he, 0, sizeof(he));
+    memset(&mt, 0, sizeof(mt));
+    rc = lcq_halfedges_build(mesh, &he);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    local = (double *)malloc(nv * sizeof(double));
+    if (!local) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    rc = lcq_local_edge_lengths(mesh, h, local);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    rc = geomlib_lcq_field_matching(mesh, field, &mt);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+
+    for (i = 0; i < nv; ++i) {
+        if (mt.index[i] > 0) ++npos;
+        if (mt.index[i] < 0) ++nneg;
+    }
+    if (npos == 0 || nneg == 0) { rc = GEOMLIB_MESH_SUCCESS; goto done; }
+    pairs = (lcq_dipole *)malloc(npos * nneg * sizeof(lcq_dipole));
+    chosen = (lcq_dipole *)malloc(npos * nneg * sizeof(lcq_dipole));
+    used = (int32_t *)calloc(nv, sizeof(int32_t));
+    if (!pairs || !chosen || !used) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+
+    for (i = 0; i < nv; ++i) {
+        if (mt.index[i] <= 0) continue;
+        for (j = 0; j < nv; ++j) {
+            double den, d;
+            if (mt.index[j] >= 0) continue;
+            den = 0.5 * (local[i] + local[j]);
+            if (!(den > 0.0)) continue;
+            d = (double)geomlib_vec3_length(
+                    geomlib_vec3_sub(mesh->vertices[i], mesh->vertices[j])) /
+                den;
+            if (d < max_units) {
+                pairs[np].d = d;
+                pairs[np].a = (uint32_t)i;
+                pairs[np].b = (uint32_t)j;
+                ++np;
+            }
+        }
+    }
+    qsort(pairs, np, sizeof(lcq_dipole), lcq_cmp_dipole);
+    for (i = 0; i < np; ++i) {
+        uint32_t a = pairs[i].a, b = pairs[i].b;
+        int32_t ca = mt.index[a], cb = mt.index[b];
+        if (used[a] < (ca > 0 ? ca : -ca) && used[b] < (cb > 0 ? cb : -cb)) {
+            used[a] += 1;
+            used[b] += 1;
+            chosen[nch++] = pairs[i];
+        }
+    }
+
+    for (i = 0; i < nch; ++i) {
+        int ok = 0;
+        rc = lcq_dipole_attempt(mesh, &he, field, &mt, chosen[i].a,
+                                chosen[i].b, local, &ok);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+        if (ok)
+            ++accepted;
+        else if (mt.index[chosen[i].a] > 0 && mt.index[chosen[i].b] < 0)
+            ++failed;
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(local);
+    free(pairs);
+    free(chosen);
+    free(used);
+    geomlib_lcq_matching_free(&mt);
+    lcq_halfedges_free(&he);
+    if (pairs_out) *pairs_out = accepted;
+    if (failed_out) *failed_out = failed;
+    return rc;
+}

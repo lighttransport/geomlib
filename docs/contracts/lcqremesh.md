@@ -19,7 +19,7 @@ nothing is pushed without the AGENTS.md pre-push audit and explicit approval.
 |---|---|---|
 | Mesh cleanup (dedup faces/flaps, drop crowding faces, orient, split bowties) | `geomlib_mesh`/`healing` helpers | not started |
 | Field I/O (`.npz` direction+confidence, `.rosy`, Directional `.rawfield`) | C API takes arrays; `.rosy` read/write landed in `geomlib_lcqremesh` (count, `4`, per-face direction; normalized on read, confidence 1/0); `.npz` stays in the Python converter | `.rosy` done |
-| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment, curvature blend, collars and rim clearance landed (below); dipole cancellation not started |
+| Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment, curvature blend, collars, rim clearance and dipole cancellation landed (below); protrusion collars and generic singularity moves not started |
 | Seamless cut + continuous map, conformal grid density | `geomlib_parameterization`, `geomlib_atlas`, `fq_*` in `geomlib_quadremesh.c` | existing (gated hard-seam path P3) |
 | Loop tracing + families | `geomlib_lcqremesh` (new) | landed (below) |
 | Loop-constrained MIQ parameterization (`ring_parameterizer`) | extend hard-seam path with per-ring transverse-period = 0 constraints | not started |
@@ -123,7 +123,7 @@ per edge and mirrored, boundary zero) and the per-vertex index
 (`round((sum residuals + angle defect)/(pi/2))`, boundary vertices forced 0).
 Verified: sphere index sum 8 = 4*chi, torus 0, open-cylinder rim vertices 0,
 matching exactly antisymmetric across every edge. This is the layer rim
-clearance and dipole cancellation need (both still not landed).
+clearance and dipole cancellation need (both landed below).
 
 `geomlib_lcq_field_index` recomputes the index for an edited matching, and
 `geomlib_lcq_move_index` routes index surplus along shortest interior-edge
@@ -171,8 +171,39 @@ boundary vertices index 0, index sum preserved (0). Same field with h=1.0 (band
 empty, nearest-rim distance max 0.8 h): moved 0, failed 2, field bitwise
 unchanged. NULL mesh/field, h<=0 and candidates<1 are rejected.
 
-Still not landed: plates/symmetry-held faces, dipole cancellation, protrusion
-collars, and the loop-constrained MIQ parameterization itself.
+Still not landed: plates/symmetry-held faces, protrusion collars, generic
+singularity moves, and the loop-constrained MIQ parameterization itself.
+
+### Dipole cancellation (landed)
+
+`geomlib_lcq_cancel_dipoles(mesh, field, h, max_units, pairs_out,
+failed_out)` follows upstream `field/repair.py cancel_dipoles` /
+`_prescribe` on top of the matching layer:
+
+- Singular vertices (`index != 0`) are paired (+ with -) when
+  `|Va - Vb| / (0.5 * (local[a] + local[b])) < max_units` (LCQ default 2.0).
+  `local[v]` is the mean incident edge length, rescaled so the mesh-wide mean
+  is `h` when `h > 0`; `h == 0` keeps the raw mean lengths. The pairing is
+  brute force over the singular set (small by construction), sorted closest
+  first, and greedy with multiplicity: a vertex takes part up to `|index|`
+  times.
+- For each chosen pair `(a, b)` one quarter turn moves from `b` to `a` with
+  `geomlib_lcq_move_index` (`delta = index - wanted`, i.e. `delta[a] = +1`,
+  `delta[b] = -1`; a vertex's index changes by `-delta`).
+- Angles are refitted by one sparse solve with the new matching held: free
+  faces (`w=0.001`) within `4 * 0.5 * (local[a] + local[b]) + 0.5 |a-b|` of the
+  `a-b` segment, others held (`w=10`) to their current field. The pair is
+  kept only when the index recomputed from the refitted field equals the
+  intended set exactly (`a` loses one, `b` gains one); otherwise matching and
+  field are restored and the pair counts as failed.
+
+Verified (`tests/test_lcqremesh.cpp`): sphere 16x8 from the orientation
+field -> 8 singulars, sum 8, pairs 0, failed 0, unchanged (the smooth field
+has no dipole). Open cylinder 16x6 with a radial cone field at vertex 0 ->
+2 singulars (+1/-1) become 0 after one accepted pair; at vertex 34 -> 4
+singulars become 0 after two accepted pairs; index sum 0 preserved and every
+boundary vertex stays 0. `max_units = 0` is a no-op success; NULL
+mesh/field, negative `h`/`max_units` and NaN `h` are rejected.
 
 ## Compare/verify harness (`tools/quad_compare`)
 

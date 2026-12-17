@@ -302,6 +302,35 @@ int geomlib_lcq_clear_rims(const geomlib_trimesh *mesh,
                            double clearance, double target, int candidates,
                            size_t *moved_out, size_t *failed_out);
 
+/*
+ * Dipole cancellation (LCQ field repair): cancel pairs of singular vertices
+ * of opposite sign that are closer than `max_units` local edge lengths.
+ *
+ * The singular vertices (index != 0) of the field's matching are paired
+ * (+ with -) closest first, with multiplicity: a vertex takes part up to
+ * |index| times. For each chosen pair (a, b) one quarter turn is moved from
+ * b to a with geomlib_lcq_move_index, and the angles are refitted by one
+ * sparse solve holding the new matching (faces near the a-b segment nearly
+ * free, the rest held to the current field). The pair is kept only when the
+ * index recomputed from the refitted field is exactly the intended one
+ * (a loses one, b gains one); otherwise the matching and field are restored
+ * and the pair counts as failed. LCQ default max_units is 2.0.
+ *
+ * `h` is the target edge length used to scale the per-vertex local length
+ * (the mean incident edge length); h == 0 uses the raw mean lengths. The
+ * distance test is |Va - Vb| / (0.5 * (local[a] + local[b])).
+ *
+ * pairs_out / failed_out (both optional) report accepted and rejected
+ * pairs. Returns GEOMLIB_MESH_ERROR_INVALID for NULL arguments, h < 0,
+ * max_units < 0, non-finite h/max_units, a face-count mismatch, or a refit
+ * solve that does not converge; GEOMLIB_MESH_ERROR_MEMORY on allocation
+ * failure. The field changes only through accepted pairs.
+ */
+int geomlib_lcq_cancel_dipoles(const geomlib_trimesh *mesh,
+                               geomlib_face_field *field, double h,
+                               double max_units, size_t *pairs_out,
+                               size_t *failed_out);
+
 /* ============================================================================
  * Collars round openings
  *

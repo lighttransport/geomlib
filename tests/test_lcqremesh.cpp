@@ -1186,6 +1186,155 @@ static void test_clear_rims(void)
     geomlib_trimesh_free(&cyl);
 }
 
+static size_t singular_count(const geomlib_lcq_matching &mt)
+{
+    size_t n = 0;
+    for (size_t v = 0; v < mt.vertex_count; ++v)
+        if (mt.index[v] != 0) ++n;
+    return n;
+}
+
+static long index_sum(const geomlib_lcq_matching &mt)
+{
+    long s = 0;
+    for (size_t v = 0; v < mt.vertex_count; ++v) s += mt.index[v];
+    return s;
+}
+
+static void test_cancel_dipoles(void)
+{
+    /* Closed sphere: no dipole to cancel, the count cannot grow and the
+     * index sum stays 4*chi = 8. */
+    {
+        geomlib_trimesh sphere = {};
+        geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+        geomlib_orientation_field of = geomlib_orientation_field_create(0);
+        geomlib_face_field ff = geomlib_face_field_create(0);
+        check(geomlib_compute_orientation_field(&sphere, &of) ==
+                  GEOMLIB_MESH_SUCCESS &&
+                  geomlib_face_field_from_vertex_field(&sphere, &of, &ff) ==
+                      GEOMLIB_MESH_SUCCESS,
+              "cancel: sphere field");
+        geomlib_lcq_matching before = {};
+        check(geomlib_lcq_field_matching(&sphere, &ff, &before) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "cancel: sphere matching before");
+        size_t pairs = 99, failed = 99;
+        check(geomlib_lcq_cancel_dipoles(&sphere, &ff, 0.0, 2.0, &pairs,
+                                         &failed) == GEOMLIB_MESH_SUCCESS,
+              "cancel: sphere succeeds");
+        geomlib_lcq_matching after = {};
+        check(geomlib_lcq_field_matching(&sphere, &ff, &after) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "cancel: sphere matching after");
+        std::printf("cancel: sphere singulars %zu -> %zu sum %ld -> %ld "
+                    "(pairs=%zu failed=%zu)\n",
+                    singular_count(before), singular_count(after),
+                    index_sum(before), index_sum(after), pairs, failed);
+        check(singular_count(after) <= singular_count(before),
+              "cancel: sphere singular count does not increase");
+        check(index_sum(after) == index_sum(before),
+              "cancel: sphere index sum preserved");
+        check(index_sum(before) == 8, "cancel: sphere index sum is 8");
+        geomlib_lcq_matching_free(&after);
+        geomlib_lcq_matching_free(&before);
+        geomlib_face_field_free(&ff);
+        geomlib_orientation_field_free(&of);
+        geomlib_trimesh_free(&sphere);
+    }
+
+    /* Synthetic close +1/-1 dipoles on the open cylinder: a radial cone
+     * field at a vertex leaves one dipole (two singulars) for v = 0 and two
+     * (four singulars) for v = 34. Cancellation must remove them all. */
+    {
+        const int N = 16, R = 6;
+        geomlib_trimesh cyl = make_open_cylinder(N, R);
+        const size_t sources[2] = {0, 34};
+        const size_t expect_singular[2] = {2, 4};
+        for (int s = 0; s < 2; ++s) {
+            geomlib_face_field f = make_radial_cone_field(cyl, sources[s]);
+            geomlib_lcq_matching before = {};
+            check(geomlib_lcq_field_matching(&cyl, &f, &before) ==
+                      GEOMLIB_MESH_SUCCESS,
+                  "cancel: injected matching before");
+            std::printf("cancel: inject %zu singulars=%zu\n", sources[s],
+                        singular_count(before));
+            check(singular_count(before) == expect_singular[s],
+                  "cancel: injected dipole pair(s)");
+            bool has_pos = false, has_neg = false;
+            for (size_t v = 0; v < cyl.vertex_count; ++v) {
+                if (before.index[v] > 0) has_pos = true;
+                if (before.index[v] < 0) has_neg = true;
+            }
+            check(has_pos && has_neg, "cancel: injected + and - vertices");
+            size_t pairs = 0, failed = 0;
+            check(geomlib_lcq_cancel_dipoles(&cyl, &f, 0.4, 2.0, &pairs,
+                                             &failed) ==
+                      GEOMLIB_MESH_SUCCESS,
+                  "cancel: cylinder succeeds");
+            geomlib_lcq_matching after = {};
+            check(geomlib_lcq_field_matching(&cyl, &f, &after) ==
+                      GEOMLIB_MESH_SUCCESS,
+                  "cancel: injected matching after");
+            std::printf("cancel: inject %zu -> pairs=%zu failed=%zu "
+                        "singulars=%zu sum=%ld\n",
+                        sources[s], pairs, failed, singular_count(after),
+                        index_sum(after));
+            check(pairs > 0, "cancel: at least one dipole cancelled");
+            check(singular_count(after) < singular_count(before),
+                  "cancel: dipole cancellation reduces singulars");
+            check(index_sum(after) == index_sum(before),
+                  "cancel: cylinder index sum preserved");
+            bool rim_zero = true;
+            for (int r = 0; r < R; r += R - 1)
+                for (int i = 0; i < N; ++i)
+                    if (after.index[r * N + i] != 0) rim_zero = false;
+            check(rim_zero, "cancel: boundary vertices keep index 0");
+            geomlib_lcq_matching_free(&after);
+            geomlib_lcq_matching_free(&before);
+            geomlib_face_field_free(&f);
+        }
+        geomlib_trimesh_free(&cyl);
+    }
+
+    /* max_units == 0 is a no-op success; invalid arguments are rejected. */
+    {
+        geomlib_trimesh cyl = make_open_cylinder(8, 4);
+        geomlib_face_field f = make_radial_cone_field(cyl, 0);
+        std::vector<geomlib_vec3> before(f.directions,
+                                        f.directions + f.face_count);
+        size_t pairs = 99, failed = 99;
+        check(geomlib_lcq_cancel_dipoles(&cyl, &f, 0.0, 0.0, &pairs,
+                                         &failed) == GEOMLIB_MESH_SUCCESS,
+              "cancel: zero reach succeeds");
+        check(pairs == 0 && failed == 0, "cancel: zero reach cancels nothing");
+        bool same = true;
+        for (size_t i = 0; i < f.face_count; ++i)
+            if (f.directions[i].x != before[i].x ||
+                f.directions[i].y != before[i].y ||
+                f.directions[i].z != before[i].z)
+                same = false;
+        check(same, "cancel: zero reach leaves the field unchanged");
+        check(geomlib_lcq_cancel_dipoles(NULL, &f, 0.0, 2.0, NULL, NULL) ==
+                  GEOMLIB_MESH_ERROR_INVALID,
+              "cancel: NULL mesh rejected");
+        check(geomlib_lcq_cancel_dipoles(&cyl, NULL, 0.0, 2.0, NULL, NULL) ==
+                  GEOMLIB_MESH_ERROR_INVALID,
+              "cancel: NULL field rejected");
+        check(geomlib_lcq_cancel_dipoles(&cyl, &f, -1.0, 2.0, NULL, NULL) ==
+                  GEOMLIB_MESH_ERROR_INVALID,
+              "cancel: negative h rejected");
+        check(geomlib_lcq_cancel_dipoles(&cyl, &f, 0.0, -1.0, NULL, NULL) ==
+                  GEOMLIB_MESH_ERROR_INVALID,
+              "cancel: negative max_units rejected");
+        check(geomlib_lcq_cancel_dipoles(&cyl, &f, std::nan(""), 2.0, NULL,
+                                         NULL) == GEOMLIB_MESH_ERROR_INVALID,
+              "cancel: NaN h rejected");
+        geomlib_face_field_free(&f);
+        geomlib_trimesh_free(&cyl);
+    }
+}
+
 static void test_rosy(void)
 {
     const char *path = "test_lcqremesh_tmp.rosy";
@@ -1251,6 +1400,7 @@ int main(void)
     test_collar();
     test_matching_index();
     test_clear_rims();
+    test_cancel_dipoles();
     test_rosy();
 
     if (failures != 0) {
