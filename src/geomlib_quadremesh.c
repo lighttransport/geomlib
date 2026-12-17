@@ -3912,6 +3912,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     size_t np5g = 0;
     geomlib_vec3 *overts = NULL;
     uint32_t *oquads = NULL;
+    uint32_t *otris = NULL;
+    size_t otris_cap = 0, ntris = 0;
     size_t nverts = 0, nquads = 0;
 
     if (!input || !output || !input->vertices || !input->indices || input->triangle_count == 0)
@@ -12185,6 +12187,65 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                             cenz3 += overts[loopv[ci13]].z;
                         }
                         cenx3 /= (double)nlv; ceny3 /= (double)nlv; cenz3 /= (double)nlv;
+                        /* Odd hole: no quad-only conforming cap exists (a
+                         * midpoint on a boundary edge is a T-junction: the
+                         * outside quad keeps the unsplit edge). Close it with
+                         * triangles instead: the n-gon itself for n=3, else a
+                         * centre plus n triangles. Measured: the four
+                         * triangular holes of the torus keep it open at
+                         * bnd=12, chi=-4; a quad cap cannot close them. */
+                        if ((npoly3 & 1) && npoly3 < 1029 && !getenv("FQ_NO_TRICAP")) {
+                            int ei13;
+                            if (npoly3 == 3) {
+                                if (poly3[0] != poly3[1] && poly3[1] != poly3[2] &&
+                                    poly3[2] != poly3[0]) {
+                                    if (ntris + 1 > otris_cap) {
+                                        size_t nc3 = otris_cap ? otris_cap * 2 : 64;
+                                        uint32_t *na3 = (uint32_t *)realloc(otris, nc3 * 3 * sizeof(uint32_t));
+                                        if (!na3) continue;
+                                        otris = na3; otris_cap = nc3;
+                                    }
+                                    otris[3 * ntris] = poly3[0];
+                                    otris[3 * ntris + 1] = poly3[1];
+                                    otris[3 * ntris + 2] = poly3[2];
+                                    ++ntris;
+                                    ++nfilled;
+                                    continue;
+                                }
+                            }
+                            if (nverts < capv_hf) { /* grow through realloc below */ }
+                            if (nverts >= capv_hf) {
+                                size_t nc3 = capv_hf * 2;
+                                geomlib_vec3 *na3 = (geomlib_vec3 *)realloc(overts, nc3 * sizeof(geomlib_vec3));
+                                if (!na3) continue;
+                                overts = na3; capv_hf = nc3;
+                            }
+                            {
+                                uint32_t center3 = (uint32_t)nverts;
+                                overts[nverts].x = (float)cenx3;
+                                overts[nverts].y = (float)ceny3;
+                                overts[nverts].z = (float)cenz3;
+                                ++nverts;
+                                if (ntris + (size_t)npoly3 > otris_cap) {
+                                    size_t nc3 = otris_cap ? otris_cap : 64;
+                                    uint32_t *na3;
+                                    while (ntris + (size_t)npoly3 > nc3) nc3 *= 2;
+                                    na3 = (uint32_t *)realloc(otris, nc3 * 3 * sizeof(uint32_t));
+                                    if (!na3) continue;
+                                    otris = na3; otris_cap = nc3;
+                                }
+                                for (ei13 = 0; ei13 < npoly3; ++ei13) {
+                                    uint32_t a3 = poly3[ei13], b3 = poly3[(ei13 + 1) % npoly3];
+                                    if (a3 == b3 || a3 == center3 || b3 == center3) continue;
+                                    otris[3 * ntris] = center3;
+                                    otris[3 * ntris + 1] = a3;
+                                    otris[3 * ntris + 2] = b3;
+                                    ++ntris;
+                                }
+                                ++nfilled;
+                                continue;
+                            }
+                        }
                         if ((npoly3 & 1) && npoly3 < 1029) {
                             int beste3 = 0, ei13;
                             double bestd3 = -1.0;
@@ -12283,8 +12344,11 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     output->vertex_count = nverts;
     output->quads = oquads;
     output->quad_count = nquads;
+    output->triangles = otris;
+    output->triangle_count = ntris;
     overts = NULL;
     oquads = NULL;
+    otris = NULL;
     if (getenv("FQ_DEBUG")) {
         double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
         for (i = 0; i < V; ++i) {
