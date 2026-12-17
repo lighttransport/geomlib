@@ -106,12 +106,62 @@ is injective (the P4 work), not before.
 3. Only then port into the gated `FQ_QEX` path (the production walk would be
    replaced by the canonical extraction).
 
+## Pullback cell complex on the cut mesh (2026-12-17, Phase 2 attempt)
+
+`tools/lcq_compare/canonical_pullback.py` replaces the global raster with the
+exact pullback of the integer grid onto the cut surface: for each triangle it
+constructs face pieces `(triangle, unit cell)`, edge pieces
+`(triangle, unit grid segment)` and vertex pieces `(triangle, integer point)`,
+then glues them across shared mesh edges and across seam pairs using only the
+per-pair transitions `x1 = R^k x0 + t`.
+
+Measured on the current dumps (`tuv2`, `suv2`):
+
+| dump | folded triangles | F | E | V | chi | face_edge_hist | eface | valence |
+|---|---|---|---|---|---|---|---|---|
+| tuv2 (torus) | 4 | 405 | 797 | 396 | **4** | nonquad 118, quad 287 | 2 every | 4:393, 5:2 |
+| suv2 (sphere) | 1 | 515 | 1025 | 513 | **3** | nonquad 54, quad 461 | 2 every | 4:512, 0 irregular |
+
+Key results:
+
+- Global UV overlap is harmless: the pullback builds a closed cell complex on
+  the surface regardless of how many sheets cover the same UV cell.
+- Every edge has exactly two incident faces in both dumps.
+- The Euler characteristic is exactly `chi_surface + #folded_triangles`
+  (torus `0 + 4 = 4`, sphere `2 + 1 = 3`), and every non-quad face contains a
+  fold-triangle piece (torus: all 118; sphere: 51/54, the rest adjacent).
+- Valence is almost everywhere 4 (torus 393/395, sphere 512/513; the 1 extra
+  vertex is isolated). This is the valence structure the target extraction
+  needs, far better than the walk output (irr 56/107/429).
+
+So the remaining blocker is strictly **local fold-free UV**:
+1. Sphere: a single seamless chart with identity transitions is impossible
+   fold-free. The signed UV area over the closed surface must sum to zero, so
+   any single-chart map has positive area equal to negative area; the current
+   sphere dump has 1 folded triangle of area ~258, balancing the positive
+   triangles. Eliminating all sphere folds requires multi-chart / cone-sheet
+   transitions, not another descent.
+2. Torus: topology allows a fold-free periodic map; current dump has 4 folded
+   triangles (2 interior, 1 boundary, 1 mixed). A fold-free torus UV would
+   make the pullback extraction produce an all-quad closed chi=0 torus with
+   valence 4 everywhere without further extraction changes.
+
+### Plan impact
+
+Phase 2's sheet-labeled canonical extraction is proven to work on positive
+triangles (valence and local manifoldness are right); the port into C waits on
+Phase 1's fold-free/multi-chart parameterization. The single-chart sphere
+target must be dropped/replaced by a cone-chart formulation rather than
+retried by optimizers.
+
 ## Tooling committed
 
 - `FQ_DUMP_QUADS`, `FQ_DUMP_UV`, `FQ_HIST` (field_bench) diagnostics.
 - `tools/lcq_compare/canonical_cells.py` (rasterized quotient prototype,
   torus chi = 0 in the closed variant).
 - `tools/lcq_compare/canonical_cells_exact.py` (cell-level seam gluing
-  prototype, torus chi = -1 / sphere chi = 1).
+  prototype, torus chi = 0 / sphere chi = 2 via seam pairing).
+- `tools/lcq_compare/canonical_pullback.py` (pullback cell complex on the cut
+  mesh; exact except folded triangles, valence measured as above).
 - `tools/lcq_compare/field_dump.c`, `compare_field.py` (stagewise field
   comparison against the LCQ reference).
