@@ -1297,13 +1297,12 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
             return geomlib_compute_cut_graph(mesh, seam_edges, seam_count);
         }
         if (has_boundary) {
-            /* Open/boundary: start from tree-cotree cut graph (or empty for an
+            /* Open/boundary: start from the disk cut graph (empty for an
              * already-disk mesh), then attach cone shortest paths to existing
              * seam anchors. For a bare disk with no seam anchors, seed from
-             * boundary vertices so interior cones can be reached; when the path
-             * would terminate on a raw boundary vertex, stop one step before
-             * boundary (or use a single interior spur) to avoid disk-breaking
-             * boundary-touching slits. */
+             * boundary vertices so interior cones can be reached; avoid
+             * boundary-terminating long slits (stop before boundary) and use a
+             * short interior spur for length-1 boundary contacts. */
             uint32_t *base = NULL; size_t nbase = 0;
             uint32_t *out = NULL; size_t cap = 0, nout = 0;
             uint8_t *is_anchor = NULL, *is_bv = NULL, *seen = NULL;
