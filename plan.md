@@ -46,6 +46,10 @@ Status: in progress.
 
 ## Next items, ordered (recorded 2026-12-15)
 
+Finalization (2026-12-18): items 1-4 completed. P5 remains opt-in (pairing faster);
+obsolete QEx tracer/experimental flags already retired; MIQ genus-2 workaround removed;
+open/boundary cone-aware cut graph anchors added.
+
 Evidence says the critical path is the field and the extraction, not more UV
 tuning: 26 seam conflicts survive switching `k` from face angles to field
 values, the MIQ field only moves seam pairs 55 -> 39 with 22 conflicts, and the
