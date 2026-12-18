@@ -3289,6 +3289,33 @@ typedef struct fq_seam_pair {
     int32_t k;       /* period jump: side1 frame = R90^k * transported side0 */
 } fq_seam_pair;
 
+typedef struct fq_he_key {
+    uint32_t a, b;
+    uint32_t idx;
+} fq_he_key;
+
+typedef struct fq_bhe_key {
+    uint32_t u, v;
+    uint32_t a, b;
+    uint32_t idx;
+} fq_bhe_key;
+
+static int fq_he_key_cmp(const void *pa, const void *pb)
+{
+    const fq_he_key *x = (const fq_he_key *)pa, *y = (const fq_he_key *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return x->idx < y->idx ? -1 : (x->idx > y->idx ? 1 : 0);
+}
+
+static int fq_bhe_key_cmp(const void *pa, const void *pb)
+{
+    const fq_bhe_key *x = (const fq_bhe_key *)pa, *y = (const fq_bhe_key *)pb;
+    if (x->u != y->u) return x->u < y->u ? -1 : 1;
+    if (x->v != y->v) return x->v < y->v ? -1 : 1;
+    return x->idx < y->idx ? -1 : (x->idx > y->idx ? 1 : 0);
+}
+
 static int fq_build_seam_pairs(const geomlib_trimesh *cut,
                                const uint32_t *orig_v,
                                const uint32_t *seam_edges,
@@ -3297,100 +3324,94 @@ static int fq_build_seam_pairs(const geomlib_trimesh *cut,
                                fq_seam_pair **out_pairs,
                                size_t *out_n)
 {
-    /* Collect boundary directed half-edges of cut mesh. */
-    size_t F = cut->triangle_count;
-    size_t maxhe = 3 * F;
-    uint32_t *ha = NULL, *hb = NULL;
+    size_t F = cut->triangle_count, maxhe = 3 * F, i, m, np = 0;
+    fq_he_key *all = NULL, *sorted = NULL;
+    fq_bhe_key *bhe = NULL;
     uint8_t *used = NULL;
-    size_t nhe = 0, i, m, np = 0;
+    size_t nhe = 0;
     fq_seam_pair *pairs = NULL;
-    /* Build directed half-edge list from faces. */
-    typedef struct { uint32_t a,b; uint32_t idx; } he;
-    he *all = (he*)malloc((maxhe ? maxhe : 1) * sizeof(he));
-    if (!all) return GEOMLIB_MESH_ERROR_MEMORY;
+    if (!cut || !orig_v || !seam_edges || !out_pairs || !out_n)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    *out_pairs = NULL;
+    *out_n = 0;
+    all = (fq_he_key *)malloc((maxhe ? maxhe : 1) * sizeof(fq_he_key));
+    sorted = (fq_he_key *)malloc((maxhe ? maxhe : 1) * sizeof(fq_he_key));
+    bhe = (fq_bhe_key *)malloc((maxhe ? maxhe : 1) * sizeof(fq_bhe_key));
+    used = (uint8_t *)calloc((maxhe ? maxhe : 1), 1);
+    pairs = (fq_seam_pair *)malloc((seam_count ? seam_count : 1) * sizeof(fq_seam_pair));
+    if (!all || !sorted || !bhe || !used || !pairs) {
+        free(all); free(sorted); free(bhe); free(used); free(pairs);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
     for (i = 0; i < F; ++i) {
-        uint32_t v0 = cut->indices[3*i], v1 = cut->indices[3*i+1], v2 = cut->indices[3*i+2];
-        all[3*i+0].a=v0; all[3*i+0].b=v1; all[3*i+0].idx=(uint32_t)(3*i+0);
-        all[3*i+1].a=v1; all[3*i+1].b=v2; all[3*i+1].idx=(uint32_t)(3*i+1);
-        all[3*i+2].a=v2; all[3*i+2].b=v0; all[3*i+2].idx=(uint32_t)(3*i+2);
+        uint32_t v0 = cut->indices[3 * i], v1 = cut->indices[3 * i + 1],
+                 v2 = cut->indices[3 * i + 2];
+        all[3 * i + 0].a = v0; all[3 * i + 0].b = v1; all[3 * i + 0].idx = (uint32_t)(3 * i + 0);
+        all[3 * i + 1].a = v1; all[3 * i + 1].b = v2; all[3 * i + 1].idx = (uint32_t)(3 * i + 1);
+        all[3 * i + 2].a = v2; all[3 * i + 2].b = v0; all[3 * i + 2].idx = (uint32_t)(3 * i + 2);
     }
-    /* mark boundary half-edges: those whose opposite does not exist */
-    /* sort by (a,b) */
-    /* build lookup by key */
-    /* simpler: for each half-edge, see if opposite exists */
-    /* use hash-like sort */
-    /* create arrays for opposite search */
-    {
-        he *sorted = (he*)malloc((maxhe ? maxhe : 1) * sizeof(he));
-        if (!sorted) { free(all); return GEOMLIB_MESH_ERROR_MEMORY; }
-        memcpy(sorted, all, maxhe * sizeof(he));
-        /* sort by (a,b) */
-        /* insertion-like qsort via comparator */
-        /* we'll just do O(n log n) with qsort */
-        /* need comparator */
-        /* but can't define nested function in C; use global-like approach not possible.
-           Instead do a simple manual sort. */
-        /* Use qsort with a static-less pattern: we'll use a trampoline via global is bad.
-           Easier: just linear scan for boundary (meshes are small). */
-        free(sorted);
-    }
-    /* Linear scan: find boundary half-edges (no opposite) */
-    ha = (uint32_t*)malloc((maxhe?maxhe:1)*sizeof(uint32_t));
-    hb = (uint32_t*)malloc((maxhe?maxhe:1)*sizeof(uint32_t));
-    used = (uint8_t*)calloc(maxhe?maxhe:1, 1);
-    if (!ha || !hb || !used) { free(all); free(ha); free(hb); free(used); return GEOMLIB_MESH_ERROR_MEMORY; }
+    memcpy(sorted, all, maxhe * sizeof(fq_he_key));
+    qsort(sorted, maxhe, sizeof(fq_he_key), fq_he_key_cmp);
+    /* Boundary half-edges are those with no opposite directed half-edge. */
     for (i = 0; i < maxhe; ++i) {
-        size_t j; int found = 0;
-        for (j = 0; j < maxhe; ++j) {
-            if (all[j].a == all[i].b && all[j].b == all[i].a) { found = 1; break; }
+        size_t lo = 0, hi = maxhe;
+        int found = 0;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            uint32_t qa = all[i].b, qb = all[i].a;
+            if (qa < sorted[mid].a || (qa == sorted[mid].a && qb < sorted[mid].b)) hi = mid;
+            else if (qa > sorted[mid].a || (qa == sorted[mid].a && qb > sorted[mid].b)) lo = mid + 1;
+            else { found = 1; break; }
         }
-        if (!found) { ha[nhe] = all[i].a; hb[nhe] = all[i].b; ++nhe; }
+        if (!found) {
+            uint32_t oa = orig_v[all[i].a], ob = orig_v[all[i].b];
+            bhe[nhe].a = all[i].a;
+            bhe[nhe].b = all[i].b;
+            bhe[nhe].idx = all[i].idx;
+            if (oa < ob) { bhe[nhe].u = oa; bhe[nhe].v = ob; }
+            else { bhe[nhe].u = ob; bhe[nhe].v = oa; }
+            ++nhe;
+        }
     }
-    pairs = (fq_seam_pair*)malloc((seam_count ? seam_count : 1) * sizeof(fq_seam_pair));
-    if (!pairs) { free(all); free(ha); free(hb); free(used); return GEOMLIB_MESH_ERROR_MEMORY; }
+    qsort(bhe, nhe, sizeof(fq_bhe_key), fq_bhe_key_cmp);
     for (m = 0; m < seam_count; ++m) {
-        uint32_t oa = seam_edges[2*m], ob = seam_edges[2*m+1];
-        /* find boundary half-edge with orig (oa,ob) */
-        size_t p1 = (size_t)-1, p2 = (size_t)-1;
-        for (i = 0; i < nhe; ++i) {
-            if (used[i]) continue;
-            uint32_t ra = orig_v[ha[i]], rb = orig_v[hb[i]];
-            if (ra == oa && rb == ob) { if (p1 == (size_t)-1) p1 = i; else p2 = i; }
+        uint32_t oa = seam_edges[2 * m], ob = seam_edges[2 * m + 1];
+        uint32_t u = oa < ob ? oa : ob, v = oa < ob ? ob : oa;
+        size_t lo = 0, hi = nhe, first, last, j, p1 = (size_t)-1, p2 = (size_t)-1;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (bhe[mid].u < u || (bhe[mid].u == u && bhe[mid].v < v)) lo = mid + 1;
+            else hi = mid;
         }
-        if (p1 == (size_t)-1 || p2 == (size_t)-1) {
-            /* try opposite direction */
-            for (i = 0; i < nhe; ++i) {
-                if (used[i]) continue;
-                uint32_t ra = orig_v[ha[i]], rb = orig_v[hb[i]];
-                if (ra == ob && rb == oa) { if (p1 == (size_t)-1) p1 = i; else if (p2 == (size_t)-1) p2 = i; }
-            }
-            if (p1 != (size_t)-1 && p2 != (size_t)-1) {
-                pairs[np].a0 = ha[p1]; pairs[np].b0 = hb[p1];
-                pairs[np].a1 = hb[p2]; pairs[np].b1 = ha[p2];
-                pairs[np].orig_a = ob; pairs[np].orig_b = oa;
-                pairs[np].k = jumps ? -jumps[m] : 0;
-                used[p1]=used[p2]=1; ++np; continue;
-            }
-            continue;
+        first = lo;
+        for (j = first; j < nhe && bhe[j].u == u && bhe[j].v == v; ++j) {}
+        last = j;
+        if (last - first < 2) continue;
+        /* Pick the boundary copy directed oa->ob as side 0, the other as side 1. */
+        for (j = first; j < last; ++j) {
+            uint32_t ha = bhe[j].a, hb = bhe[j].b;
+            if (used[bhe[j].idx]) continue;
+            if (orig_v[ha] == oa && orig_v[hb] == ob) p1 = j;
+            else if (orig_v[ha] == ob && orig_v[hb] == oa) p2 = j;
         }
-        pairs[np].a0 = ha[p1]; pairs[np].b0 = hb[p1];
-        /* side 1 is the opposite direction */
-        /* find opposite */
-        p2 = (size_t)-1;
-        for (i = 0; i < nhe; ++i) {
-            if (used[i] || i == p1) continue;
-            uint32_t ra = orig_v[ha[i]], rb = orig_v[hb[i]];
-            if (ra == ob && rb == oa) { p2 = i; break; }
+        if (p1 == (size_t)-1 || p2 == (size_t)-1) continue;
+        if (bhe[p1].a == bhe[p2].a || bhe[p1].b == bhe[p2].b) continue;
+        {
+            uint32_t s0a = bhe[p1].a, s0b = bhe[p1].b;
+            uint32_t s1a = bhe[p2].a, s1b = bhe[p2].b;
+            uint32_t a1 = orig_v[s1a] == orig_v[s0a] ? s1a : s1b;
+            uint32_t b1 = orig_v[s1a] == orig_v[s0a] ? s1b : s1a;
+            pairs[np].a0 = s0a; pairs[np].b0 = s0b;
+            pairs[np].a1 = a1; pairs[np].b1 = b1;
+            pairs[np].orig_a = orig_v[s0a]; pairs[np].orig_b = orig_v[s0b];
+            pairs[np].k = jumps ? jumps[m] : 0;
+            used[bhe[p1].idx] = used[bhe[p2].idx] = 1;
+            ++np;
         }
-        if (p2 == (size_t)-1) continue;
-        pairs[np].a1 = hb[p2]; pairs[np].b1 = ha[p2]; /* corresponds to a0->b0 */
-        pairs[np].orig_a = oa; pairs[np].orig_b = ob;
-        pairs[np].k = jumps ? jumps[m] : 0;
-        used[p1]=used[p2]=1;
-        ++np;
     }
-    free(all); free(ha); free(hb); free(used);
-    *out_pairs = pairs; *out_n = np;
+    free(all); free(sorted); free(bhe); free(used);
+    *out_pairs = pairs;
+    *out_n = np;
     return GEOMLIB_MESH_SUCCESS;
 }
 
@@ -5033,8 +5054,8 @@ static int fq_p4_choose_transitions(const geomlib_trimesh *cut,
              * are cheap; 16x8-torus-sized meshes get enough samples to find a
              * feasible candidate in the first few slots, while large meshes
              * use a smaller budget to bound the search cost. */
-            size_t N = (cut->triangle_count <= 32) ? 200000
-                     : (cut->triangle_count <= 512 ? 20000 : 4000);
+            size_t N = (cut->triangle_count <= 32) ? 20000
+                     : (cut->triangle_count <= 512 ? 4000 : 1000);
             size_t it, j;
             uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
             cvec = (int *)malloc((size_t)dim * sizeof(int));
@@ -5448,7 +5469,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
         if (nvar > 0) {
             double mu = 1.0, margin = 0.05;
             int st, maxst = 40;
-            fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-10, verbose,
+            fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-3, verbose,
                         &E, &mind, &flips);
             {
                 size_t t9, nc = 0;
@@ -7088,7 +7109,31 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
         if (pin1 == 0) pin1 = V > 1 ? 1 : 0;
         if (pin1 == pin0) pin1 = (pin0 + 1) % (V ? V : 1);
-        {
+        /* On the gated P5 closed chi != 0 path, the discrete conformal
+         * vertex-scaling metric gives the UV directly; skip the expensive
+         * LSCM solve unless metric development fails. */
+        if (gate_p5 && chi0 != 0) {
+            int32_t *mc = NULL;
+            size_t mnc = 0;
+            double *mu = NULL, *dux = NULL, *duy = NULL;
+            if (geomlib_orientation_field_cones(&work, &field, &mc, &mnc) == GEOMLIB_MESH_SUCCESS && mc) {
+                if (fq_discrete_conformal_metric(&work, mc, &mu) == GEOMLIB_MESH_SUCCESS &&
+                    fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
+                    for (i = 0; i < V; ++i) {
+                        lscm.uvs[i].x = (float)dux[i];
+                        lscm.uvs[i].y = (float)duy[i];
+                    }
+                    metric_uv_applied = 1;
+                    if (getenv("FQ_DEBUG"))
+                        fprintf(stderr, "fq: metric UV developed V=%zu\n", V);
+                } else if (getenv("FQ_DEBUG")) {
+                    fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
+                }
+                free(mc);
+            } else free(mc);
+            free(mu); free(dux); free(duy);
+        }
+        if (!metric_uv_applied) {
             int lsrc = geomlib_parameterize_lscm_free(&cut, (uint32_t)pin0,
                                                       (uint32_t)pin1, &lscm);
             if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: lscm rc=%d\n", lsrc);
@@ -7116,27 +7161,6 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "fq: LSCM failed, using the Tutte boundary\n");
             }
-        }
-        if (gate_p5 && chi0 != 0) {
-            int32_t *mc = NULL;
-            size_t mnc = 0;
-            double *mu = NULL, *dux = NULL, *duy = NULL;
-            if (geomlib_orientation_field_cones(&work, &field, &mc, &mnc) == GEOMLIB_MESH_SUCCESS && mc) {
-                if (fq_discrete_conformal_metric(&work, mc, &mu) == GEOMLIB_MESH_SUCCESS &&
-                    fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
-                    for (i = 0; i < V; ++i) {
-                        lscm.uvs[i].x = (float)dux[i];
-                        lscm.uvs[i].y = (float)duy[i];
-                    }
-                    metric_uv_applied = 1;
-                    if (getenv("FQ_DEBUG"))
-                        fprintf(stderr, "fq: metric UV developed V=%zu\n", V);
-                } else if (getenv("FQ_DEBUG")) {
-                    fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
-                }
-                free(mc);
-            } else free(mc);
-            free(mu); free(dux); free(duy);
         }
         for (i = 0; i < V; ++i) if (isb[i]) ++nb; else ++nint;
 
