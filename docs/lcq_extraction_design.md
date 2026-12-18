@@ -75,8 +75,10 @@ FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
    incon=... seam_miss=...` records the result. On acceptance the pullback
    output replaces the legacy QEx output and skips its cleanup passes
    (duplicate/component filtering, doublet merge, edge flips, odd-hole
-   pairing, hole fill). The old QEx path remains the fallback when the
-   pullback rejects (e.g. an unexpected non-lattice singularity).
+   pairing, hole fill). The legacy QEx tracer fallback and its obsolete
+   experimental A/B flags were retired in the 2026-12-18 cleanup; when the
+   pullback rejects, the gated path reports rejection instead of falling back,
+   and the default (ungated) path is unchanged.
 
 ## Phase 6 evaluation status (2026-12-18)
 

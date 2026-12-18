@@ -188,9 +188,10 @@ for large inputs.
   0.27-16.7 s runtime). It is closed-manifold only: on open/non-closed inputs
   the hard-seam flags are ignored and the default path runs (regression test
   covers plane and cylinder, avoiding the previous P4 stall); `field_bench`
-  still skips P5 rows for such inputs. The legacy QEx tracer is retained as a
-  fallback if the pullback rejects. Run `field_bench --p5 --time` to
-  reproduce the table below.
+  still skips P5 rows for such inputs. The legacy QEx tracer fallback and
+  obsolete experimental A/B flags were retired (2026-12-18); a pullback
+  rejection now reports rejection without falling back, and the default path
+  is unchanged. Run `field_bench --p5 --time` to reproduce the table below.
 
 ## Field-aligned quadrangulation (experimental)
 
@@ -503,8 +504,9 @@ squared residuals in radians; cone-cut is the seam-edge count of
   positive-area face/edge/vertex pieces per cut triangle, glues them across
   interior edges and seam pairs via exact integer transforms
   (`x_side1 = R^k x_side0 + t`), checks face corner consistency and closed
-  manifold/oriented edge incidence, and replaces the legacy QEx output; the
-  old QEx tracer remains the fallback when the pullback rejects. Measured
+  manifold/oriented edge incidence, and replaces the retired legacy QEx
+  output. A pullback rejection reports rejection rather than falling back
+  (cleanup 2026-12-18); the default/ungated path is unchanged. Measured
   (`test_quadremesh`, field / MIQ; `V/Q/chi/irr`):
   sphere-16x8 `178/176/2/8` / `186/184/2/8`; sphere-64x32 `1860/1858/2/8` /
   `1942/1940/2/8`; torus-16x8 `216/216/0/0` / `272/272/0/0`; torus-64x32
@@ -512,7 +514,12 @@ squared residuals in radians; cone-cut is the seam-edge count of
   `2298/2300/-2/2` / `2894/2896/-2/2`. All 12 rows have P4 post flips=0,
   pullback accepted, `bnd=0`, `nm=0`, `ori_bad=0`, and `is_manifold &&
   is_oriented`. Default/ungated output is unchanged.
-- **Seam-aware extraction (P5, historical attempts before the pullback).** Two gated variants were
+- **Seam-aware extraction (P5, historical attempts before the pullback).**
+  Historical A/B flags named in this log and other obsolete experimental
+  toggles (`FQ_RAWINDEX`, `FQ_DROP_BOWTIE`, `FQ_TREECUT`, `FQ_P4_KCONE/KJUMP/KMOD/KZERO/PIN/SNAP_MU`,
+  `FQ_SLIMCONT`, `FQ_NO_*`, `FQ_RING`, `FQ_LOAD_UV`, `FQ_DUMP_QUADS`,
+  `FQ_BIG_EDGE_FACTOR`, `FQ_SEAM_WELD/FOLD`) were removed in the 2026-12-18
+  cleanup; this log is retained as measurement history. Two gated variants were
   implemented and measured on the hard-seam path, then left opt-in
   (`FQ_SEAM_WELD` / `FQ_SEAM_FOLD`, off by default): (1) canonical corner/cell
   keys via inverse seam transitions (association by best-triangle side1
