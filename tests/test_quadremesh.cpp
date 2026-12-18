@@ -1033,6 +1033,37 @@ static void test_open_cone_cut_graph(void)
             }
             free(seams);
         }
+        /* Synthetic interior cone on an open disk/boundary mesh: must be
+         * attached and preserve a disk cut (chi==1), including bare-disk case. */
+        uint32_t pick = UINT32_MAX;
+        for (size_t v = 0; v < mesh->vertex_count; ++v)
+            if (!on_bnd[v]) { pick = (uint32_t)v; break; }
+        if (pick != UINT32_MAX && expect_disk_cut) {
+            std::vector<int32_t> syn(mesh->vertex_count, 0);
+            syn[pick] = 1;
+            uint32_t *seams2 = NULL; size_t ns2 = 0;
+            rc = geomlib_cut_graph_through_cones(mesh, syn.data(), &seams2, &ns2);
+            check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: synthetic cone graph succeeds");
+            if (rc == GEOMLIB_MESH_SUCCESS) {
+                std::vector<uint8_t> on2(mesh->vertex_count, 0);
+                for (size_t e = 0; e < ns2; ++e) { on2[seams2[2 * e]] = 1; on2[seams2[2 * e + 1]] = 1; }
+                check(on2[pick] || on_bnd[pick], "open cone cut: synthetic interior cone attached");
+                geomlib_trimesh cut2 = {}; uint32_t *orig2 = NULL;
+                rc = geomlib_cut_mesh(mesh, seams2, ns2, &cut2, &orig2);
+                check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: synthetic cut succeeds");
+                if (rc == GEOMLIB_MESH_SUCCESS) {
+                    std::vector<uint64_t> es2; es2.reserve(cut2.triangle_count * 3);
+                    for (size_t t = 0; t < cut2.triangle_count; ++t)
+                        for (int k = 0; k < 3; ++k) { uint32_t a = cut2.indices[3 * t + k], b = cut2.indices[3 * t + (k + 1) % 3]; if (a>b) std::swap(a,b); es2.push_back(((uint64_t)a<<32)|b); }
+                    std::sort(es2.begin(),es2.end()); es2.erase(std::unique(es2.begin(),es2.end()),es2.end());
+                    long long chi2 = (long long)cut2.vertex_count - (long long)es2.size() + (long long)cut2.triangle_count;
+                    std::printf("%s: synthetic cone ns=%zu chi=%lld\n", name, ns2, chi2);
+                    check(chi2 == 1, "open cone cut: synthetic cone preserves disk");
+                    geomlib_trimesh_free(&cut2); free(orig2);
+                }
+                free(seams2);
+            }
+        }
         free(cones);
         geomlib_orientation_field_free(&of);
     };

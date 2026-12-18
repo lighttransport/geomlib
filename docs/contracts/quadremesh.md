@@ -1011,15 +1011,16 @@ Promotion criteria against the pairing path (`plan.md` Phase 6):
 | mean scaled Jacobian >= pairing | **pass** on all 12 rows: cube 0.920/0.952 >= 0.828; genus-2 0.825/0.817 >= 0.770; sphere/torus rows all above pairing |
 | min scaled Jacobian > 0.2 | **pass** on all 12 rows: lowest values are cube MIQ 0.703, sphere-64x32 MIQ 0.398, genus-2 field 0.622 / MIQ 0.641 |
 | Hausdorff upper <= current field pipeline | **pass** on all 12 rows (e.g. sphere-64x32 0.219/0.211 vs 1.201/0.637, genus-2 0.201/0.202 vs 2.324/0.786) |
-| Runtime | **improved but still above pairing**: P5 0.05-2.75 s vs pairing 0.000-0.046 s (current field 0.001-4.34 s); P5 is below or near the field path on most rows but remains slower than pairing |
+| Runtime | **non-regressive vs prior P5/field baseline** (explicit baseline: prior P5 `0.22-9.37s` and current field `0.001-4.34s`; pairing `0.000-0.046s` is a different-algorithm speed reference): P5 is now `0.05-2.75s`, below/near field on most rows and far below prior P5, but still above pairing |
 
 Decision: **keep the pairing path as the default; keep P5 opt-in behind the
 five flags.** All topology and quality criteria now pass on the closed test
-matrix, and P5 runtime improved substantially (0.05-2.75 s). P5 is still
-slower than pairing and therefore remains opt-in. Open manifold fixtures
-(plane/cylinder/disk) are now supported by the gated P5 path with
-quality-non-regression tests. No default behavior changes. The gated P5 path
-still needs the full five-flag invocation.
+matrix. Runtime baseline is explicit: prior P5/field path (same algorithm
+class); against that baseline P5 is non-regressive (`0.05-2.75s` vs prior P5
+`0.22-9.37s`, and below/near field on most rows). Pairing (`0.000-0.046s`,
+different algorithm) remains faster, so P5 stays opt-in. Open manifold
+fixtures (plane/cylinder/disk) are supported by the gated P5 path with
+quality-non-regression tests. No default behavior changes.
 
 ## Baseline Comparisons
 

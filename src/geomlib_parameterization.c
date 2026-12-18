@@ -1299,12 +1299,14 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
         if (has_boundary) {
             /* Open/boundary: start from tree-cotree cut graph (or empty for an
              * already-disk mesh), then attach cone shortest paths to existing
-             * seam vertices. This preserves the cut graph's disk-cut property
-             * because only tree branches are added. Cones already on boundary
-             * are satisfied by the boundary cut. */
+             * seam anchors. For a bare disk with no seam anchors, seed from
+             * boundary vertices so interior cones can be reached; when the path
+             * would terminate on a raw boundary vertex, stop one step before
+             * boundary (or use a single interior spur) to avoid disk-breaking
+             * boundary-touching slits. */
             uint32_t *base = NULL; size_t nbase = 0;
             uint32_t *out = NULL; size_t cap = 0, nout = 0;
-            uint8_t *is_anchor = NULL, *seen = NULL;
+            uint8_t *is_anchor = NULL, *is_bv = NULL, *seen = NULL;
             uint32_t *parent = NULL, *queue = NULL;
             size_t *degc = NULL; uint32_t *offc = NULL, *adjc = NULL, *fillc = NULL;
             if (chi == 1) {
@@ -1316,6 +1318,7 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
             cap = nbase + mesh->vertex_count + 8;
             out = (uint32_t *)malloc((cap ? 2 * cap : 2) * sizeof(uint32_t));
             is_anchor = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
+            is_bv = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
             seen = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
             parent = (uint32_t *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(uint32_t));
             queue = (uint32_t *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(uint32_t));
@@ -1326,8 +1329,8 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                 adjc = (uint32_t *)malloc((adj_n ? adj_n : 1) * sizeof(uint32_t));
             }
             fillc = (uint32_t *)malloc((mesh->vertex_count + 1) * sizeof(uint32_t));
-            if (!out || !is_anchor || !seen || !parent || !queue || !degc || !offc || !adjc || !fillc) {
-                free(base); free(out); free(is_anchor); free(seen); free(parent); free(queue);
+            if (!out || !is_anchor || !is_bv || !seen || !parent || !queue || !degc || !offc || !adjc || !fillc) {
+                free(base); free(out); free(is_anchor); free(is_bv); free(seen); free(parent); free(queue);
                 free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv);
                 return GEOMLIB_MESH_ERROR_MEMORY;
             }
@@ -1339,6 +1342,8 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                 ++nout;
             }
             free(base);
+            for (i = 0; i < ne; ++i)
+                if (e[i].nf == 1) { is_bv[e[i].a] = 1; is_bv[e[i].b] = 1; }
             for (i = 0; i < ne; ++i) { degc[e[i].a]++; degc[e[i].b]++; }
             offc[0] = 0;
             for (i = 0; i < mesh->vertex_count; ++i) offc[i + 1] = offc[i] + (uint32_t)degc[i];
@@ -1351,8 +1356,10 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                 for (v = 0; v < mesh->vertex_count; ++v) parent[v] = (uint32_t)v;
                 for (v = 0; v < mesh->vertex_count; ++v)
                     if (is_anchor[v]) { seen[v] = 1; queue[tail++] = (uint32_t)v; has_seed = 1; }
-                /* If no seam anchors exist (disk), do not attach cone paths to
-                 * raw boundary vertices: that can break the disk cut. */
+                if (!has_seed) {
+                    for (v = 0; v < mesh->vertex_count; ++v)
+                        if (is_bv[v] && !seen[v]) { seen[v] = 1; is_anchor[v] = 1; queue[tail++] = (uint32_t)v; has_seed = 1; }
+                }
                 if (has_seed) {
                     while (head < tail) {
                         uint32_t x = queue[head++], k;
@@ -1364,23 +1371,53 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                     }
                     for (v = 0; v < mesh->vertex_count; ++v) {
                         uint32_t x;
+                        size_t path_len = 0;
                         if (!cones[v] || is_anchor[v] || !seen[v]) continue;
                         x = (uint32_t)v;
+                        while (!is_anchor[x]) { ++path_len; x = parent[x]; }
+                        x = (uint32_t)v;
                         while (!is_anchor[x]) {
+                            uint32_t px = parent[x];
+                            if (is_bv[px] && path_len > 1) {
+                                /* Long path to raw boundary: stop one step before
+                                 * boundary to keep the cut disk-preserving. */
+                                is_anchor[x] = 1;
+                                break;
+                            }
+                            if (is_bv[px] && path_len == 1) {
+                                /* Length-1 contact with boundary: add a short
+                                 * interior spur instead of a boundary edge. */
+                                uint32_t k, spur = UINT32_MAX;
+                                for (k = offc[x]; k < offc[x + 1]; ++k) {
+                                    uint32_t y = adjc[k];
+                                    if (!is_bv[y] && y != px) { spur = y; break; }
+                                }
+                                if (spur != UINT32_MAX) {
+                                    if (nout + 1 > cap) {
+                                        uint32_t *grown = (uint32_t *)realloc(out, 2 * (cap * 2) * sizeof(uint32_t));
+                                        if (!grown) { free(out); free(is_anchor); free(is_bv); free(seen); free(parent); free(queue); free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv); return GEOMLIB_MESH_ERROR_MEMORY; }
+                                        out = grown; cap *= 2;
+                                    }
+                                    out[2 * nout] = x; out[2 * nout + 1] = spur; ++nout;
+                                }
+                                is_anchor[x] = 1;
+                                break;
+                            }
                             if (nout + 1 > cap) {
                                 uint32_t *grown = (uint32_t *)realloc(out, 2 * (cap * 2) * sizeof(uint32_t));
-                                if (!grown) { free(out); free(is_anchor); free(seen); free(parent); free(queue); free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv); return GEOMLIB_MESH_ERROR_MEMORY; }
+                                if (!grown) { free(out); free(is_anchor); free(is_bv); free(seen); free(parent); free(queue); free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv); return GEOMLIB_MESH_ERROR_MEMORY; }
                                 out = grown; cap *= 2;
                             }
-                            out[2 * nout] = x; out[2 * nout + 1] = parent[x]; ++nout;
+                            out[2 * nout] = x; out[2 * nout + 1] = px; ++nout;
                             is_anchor[x] = 1;
-                            x = parent[x];
+                            x = px;
+                            --path_len;
                         }
                     }
                 }
             }
             *seam_edges = out; *seam_count = nout;
-            free(is_anchor); free(seen); free(parent); free(queue);
+            free(is_anchor); free(is_bv); free(seen); free(parent); free(queue);
             free(degc); free(offc); free(adjc); free(fillc);
             free(e); free(fe); free(cv);
             return GEOMLIB_MESH_SUCCESS;
