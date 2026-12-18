@@ -1292,10 +1292,97 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                         (long long)mesh->triangle_count;
         int has_boundary = 0;
         for (i = 0; i < ne; ++i) if (e[i].nf == 1) { has_boundary = 1; break; }
-        if (nc < 2 || has_boundary) {
+        if (nc == 0) {
             free(e); free(fe); free(cv);
-            if (chi != 2 || has_boundary)
-                return geomlib_compute_cut_graph(mesh, seam_edges, seam_count);
+            return geomlib_compute_cut_graph(mesh, seam_edges, seam_count);
+        }
+        if (has_boundary) {
+            /* Open/boundary: start from tree-cotree cut graph (or empty for an
+             * already-disk mesh), then attach cone shortest paths to existing
+             * seam vertices. This preserves the cut graph's disk-cut property
+             * because only tree branches are added. Cones already on boundary
+             * are satisfied by the boundary cut. */
+            uint32_t *base = NULL; size_t nbase = 0;
+            uint32_t *out = NULL; size_t cap = 0, nout = 0;
+            uint8_t *is_anchor = NULL, *seen = NULL;
+            uint32_t *parent = NULL, *queue = NULL;
+            size_t *degc = NULL; uint32_t *offc = NULL, *adjc = NULL, *fillc = NULL;
+            if (chi == 1) {
+                rc = GEOMLIB_MESH_SUCCESS; base = NULL; nbase = 0;
+            } else {
+                rc = geomlib_compute_cut_graph(mesh, &base, &nbase);
+            }
+            if (rc != GEOMLIB_MESH_SUCCESS) { free(e); free(fe); free(cv); return rc; }
+            cap = nbase + mesh->vertex_count + 8;
+            out = (uint32_t *)malloc((cap ? 2 * cap : 2) * sizeof(uint32_t));
+            is_anchor = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
+            seen = (uint8_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, 1);
+            parent = (uint32_t *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(uint32_t));
+            queue = (uint32_t *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(uint32_t));
+            degc = (size_t *)calloc(mesh->vertex_count + 1, sizeof(size_t));
+            offc = (uint32_t *)malloc((mesh->vertex_count + 1) * sizeof(uint32_t));
+            {
+                size_t adj_n = 2 * ne;
+                adjc = (uint32_t *)malloc((adj_n ? adj_n : 1) * sizeof(uint32_t));
+            }
+            fillc = (uint32_t *)malloc((mesh->vertex_count + 1) * sizeof(uint32_t));
+            if (!out || !is_anchor || !seen || !parent || !queue || !degc || !offc || !adjc || !fillc) {
+                free(base); free(out); free(is_anchor); free(seen); free(parent); free(queue);
+                free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv);
+                return GEOMLIB_MESH_ERROR_MEMORY;
+            }
+            for (i = 0; i < nbase; ++i) {
+                out[2 * nout] = base[2 * i];
+                out[2 * nout + 1] = base[2 * i + 1];
+                is_anchor[out[2 * nout]] = 1;
+                is_anchor[out[2 * nout + 1]] = 1;
+                ++nout;
+            }
+            free(base);
+            for (i = 0; i < ne; ++i) { degc[e[i].a]++; degc[e[i].b]++; }
+            offc[0] = 0;
+            for (i = 0; i < mesh->vertex_count; ++i) offc[i + 1] = offc[i] + (uint32_t)degc[i];
+            memcpy(fillc, offc, (mesh->vertex_count + 1) * sizeof(uint32_t));
+            for (i = 0; i < ne; ++i) { adjc[fillc[e[i].a]++] = e[i].b; adjc[fillc[e[i].b]++] = e[i].a; }
+            {
+                size_t head = 0, tail = 0, v;
+                int has_seed = 0;
+                memset(seen, 0, mesh->vertex_count);
+                for (v = 0; v < mesh->vertex_count; ++v) parent[v] = (uint32_t)v;
+                for (v = 0; v < mesh->vertex_count; ++v)
+                    if (is_anchor[v]) { seen[v] = 1; queue[tail++] = (uint32_t)v; has_seed = 1; }
+                /* If no seam anchors exist (disk), do not attach cone paths to
+                 * raw boundary vertices: that can break the disk cut. */
+                if (has_seed) {
+                    while (head < tail) {
+                        uint32_t x = queue[head++], k;
+                        for (k = offc[x]; k < offc[x + 1]; ++k) {
+                            uint32_t y = adjc[k];
+                            if (seen[y]) continue;
+                            seen[y] = 1; parent[y] = x; queue[tail++] = y;
+                        }
+                    }
+                    for (v = 0; v < mesh->vertex_count; ++v) {
+                        uint32_t x;
+                        if (!cones[v] || is_anchor[v] || !seen[v]) continue;
+                        x = (uint32_t)v;
+                        while (!is_anchor[x]) {
+                            if (nout + 1 > cap) {
+                                uint32_t *grown = (uint32_t *)realloc(out, 2 * (cap * 2) * sizeof(uint32_t));
+                                if (!grown) { free(out); free(is_anchor); free(seen); free(parent); free(queue); free(degc); free(offc); free(adjc); free(fillc); free(e); free(fe); free(cv); return GEOMLIB_MESH_ERROR_MEMORY; }
+                                out = grown; cap *= 2;
+                            }
+                            out[2 * nout] = x; out[2 * nout + 1] = parent[x]; ++nout;
+                            is_anchor[x] = 1;
+                            x = parent[x];
+                        }
+                    }
+                }
+            }
+            *seam_edges = out; *seam_count = nout;
+            free(is_anchor); free(seen); free(parent); free(queue);
+            free(degc); free(offc); free(adjc); free(fillc);
+            free(e); free(fe); free(cv);
             return GEOMLIB_MESH_SUCCESS;
         }
         if (chi != 2) {

@@ -974,6 +974,80 @@ static void test_hard_seam_open_p5(void)
     geomlib_trimesh_free(&disk);
 }
 
+
+static void test_open_cone_cut_graph(void)
+{
+    auto check_one = [](const char *name, const geomlib_trimesh *mesh, bool expect_disk_cut) {
+        geomlib_orientation_field of = geomlib_orientation_field_create(0);
+        int rc = geomlib_compute_orientation_field(mesh, &of);
+        check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: field succeeds");
+        if (rc != GEOMLIB_MESH_SUCCESS) { geomlib_orientation_field_free(&of); return; }
+        int32_t *cones = NULL; size_t ncones = 0;
+        rc = geomlib_orientation_field_cones(mesh, &of, &cones, &ncones);
+        check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: cones succeed");
+        if (rc != GEOMLIB_MESH_SUCCESS) { geomlib_orientation_field_free(&of); return; }
+        std::vector<uint8_t> on_bnd(mesh->vertex_count, 0);
+        {
+            std::vector<uint64_t> es;
+            es.reserve(mesh->triangle_count * 3);
+            for (size_t t = 0; t < mesh->triangle_count; ++t)
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t a = mesh->indices[3 * t + k], b = mesh->indices[3 * t + (k + 1) % 3];
+                    if (a > b) std::swap(a, b);
+                    es.push_back(((uint64_t)a << 32) | b);
+                }
+            std::sort(es.begin(), es.end());
+            for (size_t i = 0; i < es.size();) {
+                size_t j = i + 1; while (j < es.size() && es[j] == es[i]) ++j;
+                if (j - i == 1) { on_bnd[(uint32_t)(es[i] >> 32)] = 1; on_bnd[(uint32_t)es[i]] = 1; }
+                i = j;
+            }
+        }
+        uint32_t *seams = NULL; size_t ns = 0;
+        rc = geomlib_cut_graph_through_cones(mesh, cones, &seams, &ns);
+        check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: graph succeeds");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            std::vector<uint8_t> on_seam(mesh->vertex_count, 0);
+            for (size_t e = 0; e < ns; ++e) { on_seam[seams[2 * e]] = 1; on_seam[seams[2 * e + 1]] = 1; }
+            size_t missing = 0;
+            for (size_t v = 0; v < mesh->vertex_count; ++v)
+                if (cones[v] != 0 && !on_seam[v] && !on_bnd[v]) ++missing;
+            std::printf("%s: open cone cut ns=%zu missing=%zu\n", name, ns, missing);
+            check(missing == 0, "open cone cut: every cone on seam or boundary");
+            geomlib_trimesh cut = {}; uint32_t *orig = NULL;
+            rc = geomlib_cut_mesh(mesh, seams, ns, &cut, &orig);
+            check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: cut succeeds");
+            if (rc == GEOMLIB_MESH_SUCCESS) {
+                std::vector<uint64_t> es; es.reserve(cut.triangle_count * 3);
+                for (size_t t = 0; t < cut.triangle_count; ++t)
+                    for (int k = 0; k < 3; ++k) {
+                        uint32_t a = cut.indices[3 * t + k], b = cut.indices[3 * t + (k + 1) % 3];
+                        if (a > b) std::swap(a, b);
+                        es.push_back(((uint64_t)a << 32) | b);
+                    }
+                std::sort(es.begin(), es.end()); es.erase(std::unique(es.begin(), es.end()), es.end());
+                long long chi = (long long)cut.vertex_count - (long long)es.size() + (long long)cut.triangle_count;
+                std::printf("%s: cut chi=%lld\n", name, chi);
+                if (expect_disk_cut) check(chi == 1, "open cone cut: cut is a disk");
+                geomlib_trimesh_free(&cut); free(orig);
+            }
+            free(seams);
+        }
+        free(cones);
+        geomlib_orientation_field_free(&of);
+    };
+
+    geomlib_trimesh plane; geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
+    geomlib_trimesh cylinder; geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
+    geomlib_trimesh disk = make_disk_fixture(6, 16);
+    check_one("plane", &plane, true);
+    check_one("cylinder", &cylinder, false); /* open non-disk fixture: cone-on-boundary coverage only */
+    check_one("disk", &disk, true);
+    geomlib_trimesh_free(&plane);
+    geomlib_trimesh_free(&cylinder);
+    geomlib_trimesh_free(&disk);
+}
+
 int main(void)
 {
     test_grid();
@@ -988,6 +1062,7 @@ int main(void)
     test_hard_seam_p4();
     test_hard_seam_p5();
     test_hard_seam_open_p5();
+    test_open_cone_cut_graph();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */
