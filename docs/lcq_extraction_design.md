@@ -157,6 +157,37 @@ The best offline torus quotient so far is V=27, E=55, F=28 (chi = 0) but with
 one boundary cell (two edges used once), i.e. one cell short of a manifold
 torus (a closed quad torus needs E = 2F).
 
+## Negative results and open blockers (2026-12-18 follow-up experiments)
+
+- **Negative-cone branch sector (genus-2).** A valence-5 cone needs a seam
+  through its vertex with at least two cut copies (seam degree >= 2) so the
+  total UV angle can exceed 360 degrees. Adding shortest seam paths to all 8
+  field cones on the clean tree-cotree cut graph (`FQ_P5_NO_BRANCHCUTS`
+  experiment) reaches P4 zero flips, but the barrier still lands in the mixed
+  sector: `7/8` cones became valence-1 (`+3` defect) with compensating `-4`
+  branch points, or `4/8` valence-5 with 4 compensating branch points.
+- **Exhaustive Z4 handle holonomy search.** For the genus-2 cut graph the
+  seam-pair graph has four non-tree edges, so all 256 handle `k` cocycles were
+  enumerated with the field cones as targets. Best valid integer map: **4 of
+  8** cones at valence 5 (clean cut graph, code 96); the default branch-cut
+  graph reached at most **3 of 8**. The other cones stayed at valence 1 and
+  were balanced by `-4` branch points. Some cocycles produced fractional
+  vertex defects (inexact seam congruence through rotation pins) and were
+  rejected. Single-component translation shifts, initial-candidate and
+  post-barrier boundary-neighbor kicks, and angle-penalty continuations
+  reverted to the same sector or left folds.
+- **Sector invariance.** Within a fold-free connected component the per-origin
+  total UV angle is topologically fixed (angle penalty has zero gradient
+  there), so changing a cone from valence 1 to valence 5 requires a different
+  cut/spine topology or a continuous-angle homotopy that crosses a twist
+  sector, not a local optimizer kick.
+- **P5 relaxation saturation.** Raising the adaptive tangential/planarization
+  relaxation from 24 to 50-250 iterations does not approach the Phase 6
+  Jacobian targets: cube field plateaus at `0.287/0.658`, cube MIQ at
+  `0.108/0.692`, genus-2 field stays `0.172/0.623`, and genus-2 MIQ stays
+  `0.238/0.735` (min/mean). A shape-targeted quad optimizer and the correct
+  cone layout are both still required.
+
 ## Formulation
 
 The surface is the cut mesh (a disk) with its boundary sides identified by
