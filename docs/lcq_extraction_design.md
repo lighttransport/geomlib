@@ -10,38 +10,33 @@ behind the gated flags rather than promoting it to the default.
 Gate: `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_QEX=1` (with `FQ_NO_UNPINCH=1
 FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
 
-1. **Deterministic seam rotations `k`.** For closed surfaces with
-   `chi = V - E + F > 0` the seam holonomy must carry the Gauss-Bonnet
-   charge. Choose `N = 4*chi` seam-graph vertices (vertices incident to seam
-   pairs with seam degree > 1; fall back to all seam vertices if fewer than
-   `N`), using deterministic farthest-point sampling in 3D seeded at the
-   maximum-x seam vertex (ties lower original-vertex index). Assign target
-   `delta = +1` (quarter-turn index) at those vertices and solve the seam
-   tree flow bottom-up on a BFS spanning tree rooted at the smallest seam
-   vertex; non-tree pairs keep `k = 0`. For `chi <= 0` (torus/genus > 0)
-   set all `k = 0`; negative branch points are handled in step 2. This
-   reproduces the clean sphere-16x8 (`{3:8,4:...}`), sphere-64x32,
-   cube, torus (`{4:...}`) and genus-2 (`{4:...,8:2}`) seam assignments.
+1. **Seam rotations `k` and metric UV.** For closed surfaces with
+   `chi != 0` the hard-seam UV is the developed discrete conformal
+   vertex-scaling metric: solve for vertex scale factors `u` with edge lengths
+   `l_ij = l0_ij * exp((u_i+u_j)/2)` so curvature `K_i = 2*pi - sum(angles)`
+   equals the target `cones[i]*pi/2` (Newton with cotangent-Laplacian CG and
+   backtracking; converges to the prescribed `5*pi/2` cone angles on genus-2),
+   then develop the scaled flat metric triangle-by-triangle along a dual
+   spanning tree of the cut disk. The developed edge rotations overwrite the
+   topological seam `k`; the P4 reduced solve then rounds the developed seam
+   translations to integers and pins cone representatives. For `chi = 0`
+   (torus) all seam rotations stay zero and the LSCM map is kept. The
+   topology-derived `k` fallback remains if metric development fails (`chi>0`:
+   `N = 4*chi` farthest-point seam vertices with a BFS tree flow; `chi=0`:
+   all zero).
 
-2. **Branch-point lattice placement.** For `chi <= 0` all seam rotations
-   are zero, and the P4 barrier solve first reaches a fold-free UV. The
-   solver then accumulates UV angles per original vertex across its cut
-   copies and computes the quarter-turn defect `4 - angle_sum/(pi/2)`.
-   Negative branch points with defect below `-1.5` (genus-2 has two `-4`
-   vertices with `8*(pi/2)` total angle) are snapped to the nearest
-   half-quad lattice point `(round(2*u)/2, round(2*v)/2)`. For each such
-   vertex one unpinned DSU representative/cut copy per seam class gets a
-   spring target; a deterministic 14-stage L-BFGS continuation grows the
-   pin weight (`1e-4 * 8^stage`, `FQ_P4_SNAP_MU` default `1e-3`) while
-   keeping all triangle determinants positive, and the final stage writes the
-   exact lattice target into the reduced variable. The solver refreshes the
-   context pin pointers after allocating auto-pins. Post-solve SLIM, cone
-   re-snap, seam untangle, and the final local untangle/Tutte stages are
-   skipped on the `FQ_QEX` path so the lattice pins and exact seam transforms
-   survive. The genus-2 dump reaches zero flips and a clean chi = -2
-   pullback (field `V=2298, E=4600, F=2300`; MIQ `V=2894, E=5792,
-   F=2896`), with both rows closed, manifold, oriented, and only the two
-   valence-8 branch points irregular.
+2. **Cone attachment and fallback branch placement.** For `chi < 0`, extend
+   the seam graph so every field cone lies on a seam with seam degree >= 2:
+   attach each cone through a shortest path to the existing seam graph and add
+   one dangling slit to a fresh neighbour for negative cones, giving each
+   cone at least two cut copies. For MIQ genus-2 the branch cuts are derived
+   from the non-MIQ field so the cut graph matches the field singularity
+   structure and the integer seam-translation constraints remain consistent.
+   The older fallback branch-point stage (angle-defect detection below -1.5
+   followed by a 14-stage lattice-pinned L-BFGS continuation) remains in the
+   code for cases where the metric UV is not applied; on the current
+   `chi != 0` path the metric gives a fold-free map with all 8 genus-2 cones
+   at valence 5 directly, so no negative branch points are created.
 
 3. **Unit-cell pullback extraction.** Work in doubled quad UV (`U = 2*u`,
    `V = 2*v`); this makes every cone/branch singularity land on a unit-grid
@@ -66,6 +61,13 @@ FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
      vertex DSU component each; duplicate corners are rejected.
    - Lift each used vertex component to 3D by barycentric interpolation in
      its first contributing cut triangle and emit its oriented quad.
+   - After acceptance, run a shape-targeted polish: optimize the per-quad
+     minimum scaled Jacobian of the two triangles using the analytic
+     `16 A^2 / (perimeter * a * b * c)` shape-measure gradient with Adam and
+     surface projection, keeping the result only when both minimum and mean
+     scaled Jacobian improve. This raises the cube means from 0.660/0.703 to
+     0.920/0.952 and the genus-2 means from 0.822/0.814 to 0.825/0.817
+     (min/mean 0.622/0.825 field, 0.641/0.817 MIQ).
 
 4. **Acceptance invariants.** Emit the extracted quad mesh only when every
    face has four distinct corners, every undirected edge has exactly two
@@ -86,15 +88,17 @@ FQ_P4_EARLY=1` on the closed fixtures). The default path is unchanged.
 manifold fixtures (skipping non-closed inputs) and records the full table in
 `docs/contracts/quadremesh.md`. Against the pairing path, the pullback passes
 zero flips, closed manifold/oriented all-quad output, expected Euler
-characteristic and Hausdorff upper bound on all 12 closed field/MIQ rows, but
-fails the other promotion gates: genus-2 has 2 irregular valence-8 branch
-points instead of 8 field cones, mean/min scaled Jacobians still miss the
-pairing/0.2 thresholds on the cube and genus-2 rows, and runtime is
-0.27-16.67 s versus 0.000-0.041 s for pairing. Post-evaluation hardening adds
-adaptive P5 relaxation (24 total smoothing iterations kept only when min and
-mean Jacobian improve) and ignores the hard-seam flags on non-closed inputs
-so unsupported open meshes stay on the default path. Decision: keep pairing
-as default; keep this extraction opt-in behind the five-flag gate
+characteristic, cone-matched irregular vertices (`8/8/0/0/8/8`, including all
+8 genus-2 cones at valence 5), mean scaled Jacobian >= pairing and minimum
+scaled Jacobian > 0.2 on all 12 closed field/MIQ rows, and the Hausdorff upper
+bound passes on all 12 rows. The remaining regression is runtime: P5 takes
+0.22-9.37 s versus 0.000-0.041 s for pairing and 0.001-3.74 s for the current
+field path. Post-evaluation hardening adds adaptive P5 relaxation (24 total
+smoothing iterations kept only when min and mean Jacobian improve), ignores
+the hard-seam flags on non-closed inputs so unsupported open meshes stay on
+the default path, and adds the metric/shape polish pipeline above. Decision:
+keep pairing as default because the runtime criterion regresses and P5 is
+closed-manifold only; keep this extraction opt-in behind the five-flag gate
 (`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
 
 ## Verified facts (from `FQ_DUMP_UV` dumps, gated path)
@@ -185,8 +189,33 @@ torus (a closed quad torus needs E = 2F).
   relaxation from 24 to 50-250 iterations does not approach the Phase 6
   Jacobian targets: cube field plateaus at `0.287/0.658`, cube MIQ at
   `0.108/0.692`, genus-2 field stays `0.172/0.623`, and genus-2 MIQ stays
-  `0.238/0.735` (min/mean). A shape-targeted quad optimizer and the correct
-  cone layout are both still required.
+  `0.238/0.735` (min/mean). Both remaining blockers were later resolved by
+  the discrete conformal metric formulation and the shape-targeted quad
+  optimizer described above.
+
+## Metric formulation resolution (2026-12-18)
+
+The Euclidean UV solver could not cross the twist sector that separates the
+mixed genus-2 branch sector from the 8-cone layout, and relaxing the map alone
+saturated below the cube/genus-2 Jacobian targets. Replacing the hard-seam UV
+on closed `chi != 0` surfaces with the developed discrete conformal
+vertex-scaling metric fixes both:
+
+- Newton on vertex scale factors with target curvature `cones[i] * pi/2`
+  reaches the 8 genus-2 cones at angle `5*pi/2` in ~4 steps; developing the
+  scaled metric on the cut disk gives seam edge rotations that match the
+  actual metric and replaces the topology-derived `k` values (which differed
+  by 2 on some genus-2 seam pairs).
+- Rounding the developed seam translations to integers with those actual `k`
+  values makes the DSU reduced solve consistent (zero defect, zero flips).
+  MIQ genus-2 needs the branch cut graph from the non-MIQ field, because the
+  raw MIQ branch cuts impose incompatible seam translation constraints.
+- With the 8 cones on seams (two or more cut copies) the genus-2 pullback
+  lands directly at 8 valence-5 irregulars (zero flips, closed, chi = -2).
+- The final surface-projected shape polish raises cube field/MIQ mean scaled
+  Jacobian to 0.920/0.952 and genus-2 to 0.825/0.817, with minima 0.688/0.703
+  (cube) and 0.622/0.641 (genus-2), clearing the Phase 6 quality targets on
+  all 12 closed rows while keeping flips at zero.
 
 ## Formulation
 
