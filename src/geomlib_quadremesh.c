@@ -6361,6 +6361,7 @@ static geomlib_vec3 fq_pb_lift(const geomlib_trimesh *cut, const double *U,
 static int fq_pb_extract(const geomlib_trimesh *cut,
                          const double *u, const double *v,
                          const fq_seam_pair *pairs, size_t np,
+                         long long expected_chi,
                          geomlib_vec3 **out_verts, size_t *out_nverts,
                          uint32_t **out_quads, size_t *out_nquads)
 {
@@ -6393,7 +6394,8 @@ static int fq_pb_extract(const geomlib_trimesh *cut,
     int accepted = 0;
 
     (void)V;
-    if (!cut || !u || !v || !pairs || np == 0 || T == 0) return GEOMLIB_MESH_ERROR_INVALID;
+    if (!cut || !u || !v || T == 0 || (np > 0 && !pairs))
+        return GEOMLIB_MESH_ERROR_INVALID;
     U = (double *)malloc((V ? 2 * V : 1) * sizeof(double));
     cells = (fq_pb_cell *)malloc(capf * sizeof(fq_pb_cell));
     segs = (fq_pb_seg *)malloc(capseg * sizeof(fq_pb_seg));
@@ -6797,7 +6799,8 @@ static int fq_pb_extract(const geomlib_trimesh *cut,
                     "fq: PB V=%zu E=%zu F=%zu chi=%lld badface=%zu(dup=%zu miss=%zu) bnd=%zu nm=%zu ori_bad=%zu incon=%zu seam_miss=%zu\n",
                     nverts, ne, nquads, chi, badface, bad_dup, missing, bnd, nm,
                     ori_bad, incon, seam_miss);
-        pass = badface == 0 && bnd == 0 && nm == 0 && ori_bad == 0 && nquads > 0;
+        pass = badface == 0 && bnd == 0 && nm == 0 && ori_bad == 0 &&
+               nquads > 0 && chi == expected_chi;
         free(edges);
         if (pass) {
             *out_verts = overts; *out_nverts = nverts;
@@ -6838,10 +6841,13 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     int qex_done = 0;
     int pb_done = 0;
     int closed_input = 0;
+    int manifold_input = 0;
     long long chi0 = 0;
     int metric_uv_applied = 0;
+    int hard_seam_applied = 0;
     int gate_qex = 0, gate_cone_cut = 0, gate_hard_seam = 0;
     int gate_p4_early = 0, gate_no_unpinch = 0, gate_p5 = 0;
+    int gate_flags_all = 0, gate_open_p5 = 0;
     fq_seam_pair *pairs_pb = NULL;
     size_t np_pb = 0;
     uint64_t *ckeys5 = NULL;
@@ -6902,6 +6908,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                    (long long)work.triangle_count;
             boundary_edges0 = es0.boundary_edges;
             closed_input = (boundary_edges0 == 0 && es0.nonmanifold_edges == 0);
+            manifold_input = (es0.nonmanifold_edges == 0);
             skip_cut = (chi0 == 1 && es0.boundary_edges > 0);
             qm_edgeset_free(&es0);
         }
@@ -6915,6 +6922,13 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         gate_no_unpinch = closed_input && getenv("FQ_NO_UNPINCH") != NULL;
         gate_p5 = gate_qex && gate_cone_cut && gate_hard_seam &&
                   gate_p4_early && gate_no_unpinch;
+        gate_flags_all = manifold_input &&
+                         getenv("FQ_QEX") != NULL &&
+                         getenv("FQ_CONECUT") != NULL &&
+                         getenv("FQ_HARD_SEAM") != NULL &&
+                         getenv("FQ_P4_EARLY") != NULL &&
+                         getenv("FQ_NO_UNPINCH") != NULL;
+        gate_open_p5 = gate_flags_all && !closed_input;
         if (!skip_cut) {
             int32_t *cones = NULL;
             size_t ncone = 0;
@@ -7087,7 +7101,6 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         size_t nb = 0, nint = 0, pin0 = 0, pin1 = 0, k;
         double area_uv = 0.0, area_3d = 0.0, cc = 0.0, ss = 0.0;
         float sc = 1.0f, th = 0.0f;
-        int hard_seam_applied = 0;
         if (!lscm.uvs) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
         isb = (uint8_t *)calloc(V ? V : 1, 1);
         if (!isb) { geomlib_uv_coords_free(&lscm); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
@@ -7112,7 +7125,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         /* On the gated P5 closed chi != 0 path, the discrete conformal
          * vertex-scaling metric gives the UV directly; skip the expensive
          * LSCM solve unless metric development fails. */
-        if (gate_p5 && chi0 != 0) {
+        if (gate_p5 && closed_input && chi0 != 0) {
             int32_t *mc = NULL;
             size_t mnc = 0;
             double *mu = NULL, *dux = NULL, *duy = NULL;
@@ -12343,7 +12356,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             target += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(q1, q0), geomlib_vec3_sub(q2, q0)));
         }
         target /= (double)quad * quad;
-        if (abs_area > 1e-12 && target > 0.0 && !gate_hard_seam) {
+        if (abs_area > 1e-12 && target > 0.0 &&
+            !(gate_hard_seam && hard_seam_applied)) {
             float sc2 = (float)sqrt(target / abs_area);
             for (i = 0; i < V; ++i) { u[i] *= sc2; v[i] *= sc2; }
             if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: rescale %.4f (area %.2f -> target %.2f)\n", sc2, abs_area, target);
@@ -12514,7 +12528,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         geomlib_vec3 *pbv = NULL;
         uint32_t *pbq = NULL;
         size_t pbv_n = 0, pbq_n = 0;
-        if (fq_pb_extract(&cut, u, v, pairs_pb, np_pb,
+        if (fq_pb_extract(&cut, u, v, pairs_pb, np_pb, chi0,
                           &pbv, &pbv_n, &pbq, &pbq_n) == GEOMLIB_MESH_SUCCESS) {
             free(overts);
             overts = pbv;
@@ -12813,7 +12827,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             /* Shape-targeted P5 polish: raise the mean scaled Jacobian
              * (per-quad min triangle shape measure) with surface projection.
              * Keep only when both min and mean scaled Jacobian improve. */
-            if (pb_done && gate_p5 && acc && nquads > 0 && nverts > 0) {
+            if ((pb_done || gate_open_p5) && gate_flags_all && acc &&
+                nquads > 0 && nverts > 0) {
                 geomlib_quadmesh_stats before = {0}, after = {0};
                 geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
                 int siters = nquads <= 256 ? 120 : (nquads <= 1024 ? 40 : 12);
@@ -12833,6 +12848,10 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                     before.min_scaled_jacobian, before.mean_scaled_jacobian,
                                     after.min_scaled_jacobian, after.mean_scaled_jacobian);
                     } else {
+                        if (getenv("FQ_DEBUG"))
+                            fprintf(stderr, "fq: P5 shape rejected jac %.3f/%.3f -> %.3f/%.3f\n",
+                                    before.min_scaled_jacobian, before.mean_scaled_jacobian,
+                                    after.min_scaled_jacobian, after.mean_scaled_jacobian);
                         memcpy(output->vertices, saved, nverts * sizeof(geomlib_vec3));
                     }
                 }

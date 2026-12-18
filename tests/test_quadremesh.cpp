@@ -83,6 +83,38 @@ static geomlib_trimesh make_torus(float R, float r, int nu, int nv)
     return m;
 }
 
+static geomlib_trimesh make_disk_fixture(int rings, int sectors)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, (size_t)(1 + rings * sectors),
+                         (size_t)(sectors + 2 * (rings - 1) * sectors));
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 0.0f, 0.06f), NULL, NULL);
+    for (int r = 1; r <= rings; ++r) {
+        float rad = (float)r / (float)rings;
+        float z = 0.06f * (1.0f - rad * rad);
+        for (int s = 0; s < sectors; ++s) {
+            float a = 6.2831853f * (float)s / (float)sectors;
+            geomlib_trimesh_add_vertex(&t,
+                geomlib_vec3_create(rad * std::cos(a), rad * std::sin(a), z), NULL, NULL);
+        }
+    }
+    for (int s = 0; s < sectors; ++s) {
+        uint32_t b = (uint32_t)(1 + s), c = (uint32_t)(1 + (s + 1) % sectors);
+        geomlib_trimesh_add_triangle(&t, 0, b, c);
+    }
+    for (int r = 1; r < rings; ++r) {
+        for (int s = 0; s < sectors; ++s) {
+            uint32_t a = (uint32_t)(1 + (r - 1) * sectors + s);
+            uint32_t b = (uint32_t)(1 + (r - 1) * sectors + (s + 1) % sectors);
+            uint32_t c = (uint32_t)(1 + r * sectors + (s + 1) % sectors);
+            uint32_t d = (uint32_t)(1 + r * sectors + s);
+            geomlib_trimesh_add_triangle(&t, a, b, c);
+            geomlib_trimesh_add_triangle(&t, a, c, d);
+        }
+    }
+    return t;
+}
+
 static geomlib_trimesh make_genus2_fixture(void)
 {
     const uint32_t res = 34;
@@ -906,26 +938,40 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
     geomlib_quadmesh_stats s0 = {}, s1 = {};
     int v0 = rc0 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&base, &s0) : -1;
     int v1 = rc1 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&gated, &s1) : -1;
-    std::snprintf(name, sizeof(name), "%s: P5 flags on open input return the default patch", label);
-    check(v0 == GEOMLIB_MESH_SUCCESS && v1 == GEOMLIB_MESH_SUCCESS &&
-          base.quad_count == gated.quad_count &&
-          base.triangle_count == gated.triangle_count &&
+    std::snprintf(name, sizeof(name), "%s: default open field output is valid", label);
+    check(v0 == GEOMLIB_MESH_SUCCESS, name);
+    std::snprintf(name, sizeof(name), "%s: P5 open output is valid all-quad", label);
+    check(v1 == GEOMLIB_MESH_SUCCESS && gated.triangle_count == 0 &&
+          gated.quad_count > 0 && s1.nonmanifold_edges == 0 && s1.boundary_edges > 0, name);
+    std::snprintf(name, sizeof(name), "%s: P5 open output keeps the patch topology", label);
+    check(base.quad_count == gated.quad_count &&
           base.vertex_count == gated.vertex_count &&
           s0.euler_characteristic == s1.euler_characteristic &&
           s0.boundary_edges == s1.boundary_edges, name);
+    std::snprintf(name, sizeof(name), "%s: P5 open shape polish does not regress quality", label);
+    check(s1.min_scaled_jacobian >= s0.min_scaled_jacobian - 1e-4f &&
+          s1.mean_scaled_jacobian >= s0.mean_scaled_jacobian - 1e-4f, name);
+    std::printf("%s: open P5 Q=%zu V=%zu chi=%d bnd=%zu jac %.3f/%.3f -> %.3f/%.3f\n",
+                label, gated.quad_count, gated.vertex_count,
+                s1.euler_characteristic, s1.boundary_edges,
+                (double)s0.min_scaled_jacobian, (double)s0.mean_scaled_jacobian,
+                (double)s1.min_scaled_jacobian, (double)s1.mean_scaled_jacobian);
     geomlib_quadmesh_free(&base);
     geomlib_quadmesh_free(&gated);
 }
 
-static void test_hard_seam_open_fallback(void)
+static void test_hard_seam_open_p5(void)
 {
-    geomlib_trimesh plane, cylinder;
+    geomlib_trimesh plane, cylinder, disk;
     geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
     geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
+    disk = make_disk_fixture(6, 16);
     run_open_gate_case("plane", &plane);
     run_open_gate_case("cylinder", &cylinder);
+    run_open_gate_case("disk", &disk);
     geomlib_trimesh_free(&plane);
     geomlib_trimesh_free(&cylinder);
+    geomlib_trimesh_free(&disk);
 }
 
 int main(void)
@@ -941,7 +987,7 @@ int main(void)
     test_cone_cut_graph();
     test_hard_seam_p4();
     test_hard_seam_p5();
-    test_hard_seam_open_fallback();
+    test_hard_seam_open_p5();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */

@@ -283,14 +283,6 @@ static void report(const char *fixture, const char *path, geomlib_quadmesh *q,
     }
 }
 
-static bool input_is_closed_manifold(const geomlib_trimesh &m)
-{
-    geomlib_manifold_analysis a = geomlib_analyze_manifold(&m);
-    bool ok = a.is_manifold && a.is_closed;
-    geomlib_manifold_analysis_free(&a);
-    return ok;
-}
-
 static void run_p5(const Fixture &fx, bool use_miq, const FieldStats *fs,
                    bool timing);
 
@@ -364,15 +356,8 @@ static void run(const Fixture &fx, bool include_p5, bool timing) {
     geomlib_orientation_field_free(&mf);
 
     if (include_p5) {
-        if (!input_is_closed_manifold(fx.mesh)) {
-            std::printf("%-14s %-9s (skipped: input is not a closed manifold)\n",
-                        fx.name.c_str(), "p5");
-            std::printf("%-14s %-9s (skipped: input is not a closed manifold)\n",
-                        fx.name.c_str(), "p5-miq");
-        } else {
-            run_p5(fx, false, &plain, timing);
-            run_p5(fx, true, &miq, timing);
-        }
+        run_p5(fx, false, &plain, timing);
+        run_p5(fx, true, &miq, timing);
     }
 }
 
