@@ -792,6 +792,20 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
     }
 }
 
+/* Rigid rotation + uniform scale + translation; P5 is expected to keep the
+ * same closed manifold topology and cone count under Euclidean transforms. */
+static void transform_fixture(geomlib_trimesh *m, float scale, float angle)
+{
+    float c = std::cos(angle), sn = std::sin(angle);
+    for (size_t i = 0; i < m->vertex_count; ++i) {
+        float x = m->vertices[i].x, y = m->vertices[i].y, z = m->vertices[i].z;
+        float rx = c * x - sn * z + 3.5f;
+        float rz = sn * x + c * z - 2.25f;
+        m->vertices[i] = geomlib_vec3_create(scale * rx, scale * y + 1.75f,
+                                             scale * rz);
+    }
+}
+
 static void test_hard_seam_p5(void)
 {
     setenv("FQ_NO_UNPINCH", "1", 1);
@@ -827,6 +841,23 @@ static void test_hard_seam_p5(void)
             std::snprintf(label, sizeof(label), "%s%s", names[i], miq ? " MIQ" : "");
             run_p5_fixture(label, meshes[i], miq, chis[i], irrs[i]);
         }
+    }
+
+    /* Euclidean transform coverage on the small sphere/torus. */
+    {
+        geomlib_trimesh sphere_xf, torus_xf;
+        geomlib_create_sphere(&sphere_xf, 1.0f, 16, 8);
+        torus_xf = make_torus(1.0f, 0.35f, 16, 8);
+        transform_fixture(&sphere_xf, 2.5f, 0.7f);
+        transform_fixture(&torus_xf, 0.4f, 1.1f);
+        for (int miq = 0; miq < 2; ++miq) {
+            run_p5_fixture(miq ? "sphere-16x8 xf MIQ" : "sphere-16x8 xf",
+                           &sphere_xf, miq, 2, 8);
+            run_p5_fixture(miq ? "torus-16x8 xf MIQ" : "torus-16x8 xf",
+                           &torus_xf, miq, 0, 0);
+        }
+        geomlib_trimesh_free(&sphere_xf);
+        geomlib_trimesh_free(&torus_xf);
     }
 
     unsetenv("FQ_MIQ");

@@ -975,7 +975,9 @@ is not a closed manifold (cylinder pair/field 32+64Q / 16Q; disk 80+16Q /
 64Q; plane 64Q / 51Q). The hard-seam/P5 flags are ignored on non-closed
 inputs, so plane and cylinder return the same default patch with the flags
 set (covered by `test_quadremesh`). The closed-fixture tests also assert P4
-post flips=0 and pullback acceptance for all 12 field/MIQ rows.
+post flips=0 and pullback acceptance for all 12 field/MIQ rows, and cover
+rotated/uniformly-scaled/translated sphere-16x8 and torus-16x8 rows
+(field+MIQ) with the same closedness, chi and cone-count expectations.
 
 Promotion criteria against the pairing path (`plan.md` Phase 6):
 

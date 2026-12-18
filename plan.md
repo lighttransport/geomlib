@@ -160,11 +160,13 @@ then the seamless variables.
   raised the sphere-16x8 minima from 0.073/0.293 to 0.379/0.443 and
   sphere-64x32 from 0.223/0.184 to 0.409/0.373; P3-P5 flags are ignored on
   non-closed inputs so plane/cylinder stay on the default path (tested)
-  instead of stalling in P4. The open/non-closed fixtures (cylinder, disk,
-  plane) skip P5 in the benchmark; the gated path remains closed-manifold
-  only, and the full five-flag invocation is required (`FQ_QEX=1
-  FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`). Default
-  output is unchanged.
+  instead of stalling in P4. Additional P5 regression rows cover rotated,
+  uniformly scaled and translated sphere-16x8/torus-16x8 (field+MIQ), keeping
+  closedness, expected chi and cone counts. The open/non-closed fixtures
+  (cylinder, disk, plane) skip P5 in the benchmark; the gated path remains
+  closed-manifold only, and the full five-flag invocation is required
+  (`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
+  Default output is unchanged.
 - Regressions found and fixed on the way: the disk path opened a slit and lost
   its boundary (skip the interior cut graph on a disk, seed cone cuts from the
   input boundary); the plane lost its disk topology at a 3x big-edge filter
