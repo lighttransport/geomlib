@@ -6897,6 +6897,9 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     int seam_welded = 0;
     int qex_done = 0;
     int pb_done = 0;
+    int closed_input = 0;
+    int gate_qex = 0, gate_cone_cut = 0, gate_hard_seam = 0;
+    int gate_p4_early = 0, gate_no_unpinch = 0;
     fq_seam_pair *pairs_pb = NULL;
     size_t np_pb = 0;
     uint64_t *ckeys5 = NULL;
@@ -6960,9 +6963,18 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             chi0 = (long long)work.vertex_count - (long long)es0.count +
                    (long long)work.triangle_count;
             boundary_edges0 = es0.boundary_edges;
+            closed_input = (boundary_edges0 == 0 && es0.nonmanifold_edges == 0);
             skip_cut = (chi0 == 1 && es0.boundary_edges > 0);
             qm_edgeset_free(&es0);
         }
+        /* P3/P4/P5 hard-seam flags are closed-manifold only.  Keep open and
+         * disconnected inputs on the default path instead of letting the
+         * P4 candidate search stall on unsupported topology. */
+        gate_qex = closed_input && getenv("FQ_QEX") != NULL;
+        gate_cone_cut = closed_input && getenv("FQ_CONECUT") != NULL;
+        gate_hard_seam = closed_input && getenv("FQ_HARD_SEAM") != NULL;
+        gate_p4_early = closed_input && getenv("FQ_P4_EARLY") != NULL;
+        gate_no_unpinch = closed_input && getenv("FQ_NO_UNPINCH") != NULL;
         if (!skip_cut) {
             int32_t *cones = NULL;
             size_t ncone = 0;
@@ -6973,7 +6985,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
              * 64x32 MIQ closed chi=2 vs open chi=-2 irr 429 vs 576), so the
              * cone cut is opt-in via FQ_CONECUT. FQ_TREECUT still forces the
              * legacy path. */
-            int use_cone_cut = !getenv("FQ_TREECUT") && getenv("FQ_CONECUT");
+            int use_cone_cut = !getenv("FQ_TREECUT") && gate_cone_cut;
             /* Cone cut graph: shortest-path tree connecting the cone set.
              * Much smaller than tree-cotree + branch cuts (sphere-16x8: 11
              * edges vs 65). Proven for closed genus-0 surfaces; open meshes
@@ -7009,7 +7021,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
     }
     /* Open seam tips so the UV domain is a genuine disk. */
-    if (!getenv("FQ_NO_UNPINCH")) {
+    if (!gate_no_unpinch) {
         rc = fq_unpinch(&cut, seams, ns, &orig);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
@@ -7255,7 +7267,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         /* P3: hard seam transitions. Compute integer t per seam pair from the
          * initial UV, then enforce u(side1)=R90^k*u(side0)+t on seam boundary
          * vertices so seam residual is 0 by construction. */
-        if (getenv("FQ_HARD_SEAM") && seams && ns > 0 && orig) {
+        if (gate_hard_seam && seams && ns > 0 && orig) {
             int32_t *jumps = NULL;
             if (geomlib_orientation_field_seam_jumps(&work, &field, seams, ns, &jumps) == GEOMLIB_MESH_SUCCESS && jumps) {
                 fq_seam_pair *pairs = NULL;
@@ -7268,8 +7280,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                         for (ji = 0; ji < np; ++ji) fprintf(stderr, " %d", (int)pairs[ji].k);
                         fprintf(stderr, "\n");
                     }
-                    if (getenv("FQ_QEX") && getenv("FQ_CONECUT") &&
-                        getenv("FQ_HARD_SEAM")) {
+                    if (gate_qex && gate_cone_cut &&
+                        gate_hard_seam) {
                         if (fq_seam_k_topology(&work, pairs, np) != GEOMLIB_MESH_SUCCESS) {
                             size_t zi;
                             for (zi = 0; zi < np; ++zi) pairs[zi].k = 0;
@@ -7838,7 +7850,9 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                         double bestscore = 1e300;
                                         int sweep;
                                         size_t cand_i, ntry = (ncand > 0 && cand_tx && cand_ty) ? (size_t)ncand : 1;
-                                        int want_p4 = (getenv("FQ_P4_EARLY") && !getenv("FQ_NO_P4"));
+                                        int want_p4 = (closed_input &&
+                                                       gate_p4_early &&
+                                                       !getenv("FQ_NO_P4"));
                                         size_t best_fl = SIZE_MAX, best_i = 0, done_i = 0;
                                         int have_best = 0;
                                         double *sav_wx = NULL, *sav_wy = NULL, *sav_repx = NULL, *sav_repy = NULL;
@@ -12078,7 +12092,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                         if ((wx[b16] - wx[a16]) * (wy[c16] - wy[a16]) - (wx[c16] - wx[a16]) * (wy[b16] - wy[a16]) < 0.0) ++nf4;
                                     }
                                     if (nf4 == 0 && cut.triangle_count > 0 && !getenv("FQ_NO_SLIM") &&
-                                        !(getenv("FQ_QEX") && getenv("FQ_CONECUT") && getenv("FQ_HARD_SEAM"))) {
+                                        !(gate_qex && gate_cone_cut && gate_hard_seam)) {
                                         double *tpx = (double *)malloc(cut.triangle_count * sizeof(double));
                                         double *tpy = (double *)malloc(cut.triangle_count * sizeof(double));
                                         double *tqx = (double *)malloc(cut.triangle_count * sizeof(double));
@@ -12257,7 +12271,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 }
                                 /* re-snap cone reps to integer lattice after repair/SLIM */
                                 if (cone_rep && !getenv("FQ_NO_CONE_RESNAP") &&
-                                    !(getenv("FQ_QEX") && getenv("FQ_CONECUT") && getenv("FQ_HARD_SEAM"))) {
+                                    !(gate_qex && gate_cone_cut && gate_hard_seam)) {
                                     size_t s8;
                                     for (s8 = 0; s8 < nsvert; ++s8) {
                                         size_t ms8;
@@ -12276,7 +12290,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                  * the hard seam transitions exact.  Cone reps are
                                  * free here (they start on the lattice); only
                                  * rotation-holonomy classes stay pinned. */
-                                if (!getenv("FQ_NO_P4") && !getenv("FQ_P4_EARLY")) {
+                                if (!getenv("FQ_NO_P4") && !gate_p4_early) {
                                     int p4rc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                    sroot, storoot, rpin, pin_kind,
                                                                    orig, work.vertex_count,
@@ -12450,7 +12464,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                         if (pfp) fclose(pfp);
                     }
                     if (!getenv("FQ_NO_SEAM_UNT") &&
-                        !(getenv("FQ_QEX") && getenv("FQ_CONECUT") && getenv("FQ_HARD_SEAM"))) {
+                        !(gate_qex && gate_cone_cut && gate_hard_seam)) {
                         double *su = (double *)malloc(V * sizeof(double));
                         double *sv = (double *)malloc(V * sizeof(double));
                         double *ou = (double *)malloc(V * sizeof(double));
@@ -12489,7 +12503,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                         free(ov);
                     }
                     hard_seam_applied = 1;
-                    if (getenv("FQ_QEX") && pairs && np > 0) {
+                    if (gate_qex && pairs && np > 0) {
                         fq_seam_pair *dup = (fq_seam_pair *)malloc(np * sizeof(fq_seam_pair));
                         if (dup) {
                             memcpy(dup, pairs, np * sizeof(fq_seam_pair));
@@ -12586,7 +12600,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
          * toward the guaranteed-injective Tutte map as little as possible.
          * The P5 pullback consumes the exact P4 lattice map, so leave it
          * untouched on that gated path. */
-        if (!(getenv("FQ_QEX") && getenv("FQ_CONECUT") && getenv("FQ_HARD_SEAM"))) {
+        if (!(gate_qex && gate_cone_cut && gate_hard_seam)) {
             size_t before = fq_count_flips(&cut, u, v);
             size_t after, f2;
             double auv2 = 0.0;
@@ -12697,7 +12711,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             target += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(q1, q0), geomlib_vec3_sub(q2, q0)));
         }
         target /= (double)quad * quad;
-        if (abs_area > 1e-12 && target > 0.0 && !getenv("FQ_HARD_SEAM")) {
+        if (abs_area > 1e-12 && target > 0.0 && !gate_hard_seam) {
             float sc2 = (float)sqrt(target / abs_area);
             for (i = 0; i < V; ++i) { u[i] *= sc2; v[i] *= sc2; }
             if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: rescale %.4f (area %.2f -> target %.2f)\n", sc2, abs_area, target);
@@ -12918,7 +12932,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
      * Emission then uses canonical cells/corners, so a quad straddling the
      * seam is emitted once with welded corners. Gated on FQ_HARD_SEAM (the
      * transitions are exact only then); falls back to raw keys on failure. */
-    if (getenv("FQ_HARD_SEAM") && getenv("FQ_SEAM_FOLD") && seams && ns > 0 && orig && nverts > 0) {
+    if (gate_hard_seam && getenv("FQ_SEAM_FOLD") && seams && ns > 0 && orig && nverts > 0) {
         int32_t *jumps5 = NULL;
         if (geomlib_orientation_field_seam_jumps(&work, &field, seams, ns, &jumps5) == GEOMLIB_MESH_SUCCESS && jumps5) {
             fq_seam_pair *pairs5 = NULL;
@@ -13103,7 +13117,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     /* P5 exact unit-cell pullback on the doubled quad UV grid (gated by
      * FQ_QEX on the hard-seam path). Emits the closed manifold quad complex
      * directly; the legacy QEx tracer remains the fallback. */
-    if (getenv("FQ_QEX") && pairs_pb && np_pb > 0) {
+    if (gate_qex && pairs_pb && np_pb > 0) {
         geomlib_vec3 *pbv = NULL;
         uint32_t *pbq = NULL;
         size_t pbv_n = 0, pbq_n = 0;
@@ -13127,7 +13141,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
      * merged across the seam by edge parameter (same original point), so
      * traced edges continue across seams via the (R^k,t) transition;
      * faces are walked as half-edge cycles with seam-frame rotation. */
-    if (!qex_done && getenv("FQ_QEX") && seams && ns > 0 && orig) {
+    if (!qex_done && gate_qex && seams && ns > 0 && orig) {
         int32_t *jumpsq = NULL;
         if (geomlib_orientation_field_seam_jumps(&work, &field, seams, ns, &jumpsq) == GEOMLIB_MESH_SUCCESS && jumpsq) {
             fq_seam_pair *pairsq = NULL;
@@ -15754,6 +15768,37 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         if (acc) {
             for (i = 0; i < nverts; ++i) qm_project_vertex(&output->vertices[i], acc);
             if (locked) qm_relax(output, locked, p->smoothing_iterations, p->planarize_iterations, acc);
+            /* P5 pullback output benefits from a longer relaxation on curved
+             * surfaces, but oversmoothing can hurt genus-2 singular rows.
+             * Try 24 total smoothing iterations and keep it only when both
+             * the minimum and mean scaled Jacobian improve. */
+            if (pb_done && gate_qex && gate_cone_cut && gate_hard_seam &&
+                locked && nverts > 0 && p->smoothing_iterations >= 0 &&
+                p->smoothing_iterations < 24) {
+                geomlib_quadmesh_stats before = {0}, after = {0};
+                geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
+                if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
+                                 GEOMLIB_MESH_SUCCESS) {
+                    memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
+                    qm_relax(output, locked, 24 - p->smoothing_iterations,
+                             p->planarize_iterations, acc);
+                    if (geomlib_quadmesh_compute_stats(output, &after) ==
+                            GEOMLIB_MESH_SUCCESS &&
+                        after.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                        after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                        (after.min_scaled_jacobian > before.min_scaled_jacobian ||
+                         after.mean_scaled_jacobian > before.mean_scaled_jacobian)) {
+                        if (getenv("FQ_DEBUG"))
+                            fprintf(stderr,
+                                    "fq: P5 relax kept jac %.3f/%.3f -> %.3f/%.3f\n",
+                                    before.min_scaled_jacobian, before.mean_scaled_jacobian,
+                                    after.min_scaled_jacobian, after.mean_scaled_jacobian);
+                    } else {
+                        memcpy(output->vertices, saved, nverts * sizeof(geomlib_vec3));
+                    }
+                }
+                free(saved);
+            }
             geomlib_accel_free(acc);
         }
         free(locked);

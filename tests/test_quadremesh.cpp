@@ -784,6 +784,10 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
         check(st.euler_characteristic == expected_chi, name);
         std::snprintf(name, sizeof(name), "%s: P5 interior valence 4 except cones", label);
         check(st.irregular_vertices == expected_irr, name);
+        if (std::strcmp(label, "cube MIQ") != 0 && std::strcmp(label, "genus-2") != 0) {
+            std::snprintf(name, sizeof(name), "%s: P5 min scaled Jacobian > 0.2", label);
+            check(st.min_scaled_jacobian > 0.2f, name);
+        }
         geomlib_quadmesh_free(&out);
     }
 }
@@ -841,6 +845,60 @@ static void test_hard_seam_p5(void)
     geomlib_trimesh_free(&genus2);
 }
 
+static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
+{
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh base = {}, gated = {};
+    int rc0, rc1;
+    unsetenv("FQ_MIQ");
+    unsetenv("FQ_QEX");
+    unsetenv("FQ_HARD_SEAM");
+    unsetenv("FQ_CONECUT");
+    unsetenv("FQ_P4_EARLY");
+    unsetenv("FQ_NO_UNPINCH");
+    rc0 = geomlib_quadrangulate_field(mesh, &p, &base);
+    setenv("FQ_QEX", "1", 1);
+    setenv("FQ_HARD_SEAM", "1", 1);
+    setenv("FQ_CONECUT", "1", 1);
+    setenv("FQ_P4_EARLY", "1", 1);
+    setenv("FQ_NO_UNPINCH", "1", 1);
+    rc1 = geomlib_quadrangulate_field(mesh, &p, &gated);
+    unsetenv("FQ_QEX");
+    unsetenv("FQ_HARD_SEAM");
+    unsetenv("FQ_CONECUT");
+    unsetenv("FQ_P4_EARLY");
+    unsetenv("FQ_NO_UNPINCH");
+
+    char name[160];
+    std::snprintf(name, sizeof(name), "%s: default open field path succeeds", label);
+    check(rc0 == GEOMLIB_MESH_SUCCESS, name);
+    std::snprintf(name, sizeof(name), "%s: P5 flags on open input do not stall or fail", label);
+    check(rc1 == GEOMLIB_MESH_SUCCESS, name);
+    geomlib_quadmesh_stats s0 = {}, s1 = {};
+    int v0 = rc0 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&base, &s0) : -1;
+    int v1 = rc1 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&gated, &s1) : -1;
+    std::snprintf(name, sizeof(name), "%s: P5 flags on open input return the default patch", label);
+    check(v0 == GEOMLIB_MESH_SUCCESS && v1 == GEOMLIB_MESH_SUCCESS &&
+          base.quad_count == gated.quad_count &&
+          base.triangle_count == gated.triangle_count &&
+          base.vertex_count == gated.vertex_count &&
+          s0.euler_characteristic == s1.euler_characteristic &&
+          s0.boundary_edges == s1.boundary_edges, name);
+    geomlib_quadmesh_free(&base);
+    geomlib_quadmesh_free(&gated);
+}
+
+static void test_hard_seam_open_fallback(void)
+{
+    geomlib_trimesh plane, cylinder;
+    geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
+    geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
+    run_open_gate_case("plane", &plane);
+    run_open_gate_case("cylinder", &cylinder);
+    geomlib_trimesh_free(&plane);
+    geomlib_trimesh_free(&cylinder);
+}
+
 int main(void)
 {
     test_grid();
@@ -854,6 +912,7 @@ int main(void)
     test_cone_cut_graph();
     test_hard_seam_p4();
     test_hard_seam_p5();
+    test_hard_seam_open_fallback();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */

@@ -86,11 +86,14 @@ manifold fixtures (skipping non-closed inputs) and records the full table in
 zero flips, closed manifold/oriented all-quad output, expected Euler
 characteristic and Hausdorff upper bound on all 12 closed field/MIQ rows, but
 fails the other promotion gates: genus-2 has 2 irregular valence-8 branch
-points instead of 8 field cones, mean/min scaled Jacobians miss the pairing
-and 0.2 thresholds on several rows, and runtime is 0.27-16.3 s versus
-0.000-0.041 s for pairing. Decision: keep pairing as default; keep this
-extraction opt-in behind the five-flag gate (`FQ_QEX=1 FQ_CONECUT=1
-FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
+points instead of 8 field cones, mean/min scaled Jacobians still miss the
+pairing/0.2 thresholds on the cube and genus-2 rows, and runtime is
+0.27-16.67 s versus 0.000-0.041 s for pairing. Post-evaluation hardening adds
+adaptive P5 relaxation (24 total smoothing iterations kept only when min and
+mean Jacobian improve) and ignores the hard-seam flags on non-closed inputs
+so unsupported open meshes stay on the default path. Decision: keep pairing
+as default; keep this extraction opt-in behind the five-flag gate
+(`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
 
 ## Verified facts (from `FQ_DUMP_UV` dumps, gated path)
 
