@@ -185,14 +185,16 @@ for large inputs.
   and now meets the Phase 6 topology and quality criteria on all 12 closed
   field/MIQ rows (irregular count matches the cones `8/8/0/0/8/8`, mean scaled
   Jacobian exceeds pairing on every row, minimum scaled Jacobian > 0.2). It
-  remains opt-in because the runtime criterion is still a regression (P5
-  0.22-9.37 s vs pairing 0.000-0.041 s and current field 0.001-3.74 s) and it
-  is closed-manifold only: on open/non-closed inputs the hard-seam flags are
-  ignored and the default path runs (regression test covers plane and
-  cylinder, avoiding the previous P4 stall); `field_bench` still skips P5 rows
-  for such inputs. The legacy QEx tracer fallback and obsolete experimental
-  A/B flags were retired (2026-12-18); a pullback rejection now reports
-  rejection without falling back, and the default path is unchanged. Run
+  remains opt-in because runtime is still above pairing (P5 0.05-2.75 s vs
+  pairing 0.000-0.046 s), although it is now below/near the current field path
+  on most rows. Open manifold fixtures (plane/cylinder/disk) also accept the
+  P5 flag set: `field_bench --p5` emits their rows and `test_quadremesh`
+  checks valid manifold all-quad output and quality non-regression (disk and
+  cylinder get substantial shape-polish improvements; plane keeps the default
+  patch because the flat grid is already scale-degenerate for the shape metric).
+  The legacy QEx tracer fallback and obsolete experimental A/B flags were
+  retired (2026-12-18); a pullback rejection now reports rejection without
+  falling back, and the default path is unchanged. Run
   `field_bench --p5 --time` to reproduce the table below.
 
 ## Field-aligned quadrangulation (experimental)
@@ -959,40 +961,41 @@ table; `Q/T` = quads plus output triangles, time is wall-clock API time):
 | cube | pair | 6/0 | 0.828/0.828 | 0.00000 | 0.000(1.414) | 8 | 2 | 1 | 0.000s |
 | cube | field | 5/0 | 0.248/0.520 | 0.05296 | 0.987(2.121) | 0 | 1 | 0 | 0.001s |
 | cube | field-miq | 5/0 | 0.442/0.581 | 0.04708 | 0.500(1.715) | 0 | 1 | 0 | 0.001s |
-| cube | p5 | 62/0 | 0.688/0.920 | 0.01433 | 0.318(1.592) | 8 | 2 | 1 | 0.294s |
-| cube | p5-miq | 82/0 | 0.703/0.952 | 0.01857 | 0.207(1.565) | 8 | 2 | 1 | 0.303s |
+| cube | p5 | 32/0 | 0.816/0.943 | 0.03497 | 0.310(1.644) | 8 | 2 | 1 | 0.050s |
+| cube | p5-miq | 46/0 | 0.521/0.899 | 0.02378 | 0.324(1.696) | 8 | 2 | 1 | 0.068s |
 | sphere-16x8 | pair | 96/32 | 0.502/0.659 | 0.00047 | 0.017(0.589) | 2 | 2 | 1 | 0.002s |
-| sphere-16x8 | field | 70/0 | 0.066/0.625 | 0.00604 | 0.456(0.891) | 0 | 0 | 0 | 0.019s |
-| sphere-16x8 | field-miq | 78/0 | 0.019/0.671 | 0.00700 | 0.514(1.297) | 0 | 1 | 0 | 0.021s |
-| sphere-16x8 | p5 | 146/0 | 0.697/0.953 | 0.00870 | 0.111(0.817) | 8 | 2 | 1 | 0.216s |
-| sphere-16x8 | p5-miq | 132/0 | 0.700/0.958 | 0.01033 | 0.112(0.885) | 8 | 2 | 1 | 0.222s |
-| sphere-64x32 | pair | 1920/128 | 0.183/0.643 | 0.00000 | 0.000(0.140) | 2 | 2 | 1 | 0.030s |
-| sphere-64x32 | field | 1401/0 | 0.000/0.692 | 0.00044 | 1.114(1.201) | 0 | 1 | 0 | 1.824s |
-| sphere-64x32 | field-miq | 1368/0 | 0.000/0.649 | 0.00105 | 0.414(0.637) | 0 | 1 | 0 | 1.229s |
-| sphere-64x32 | p5 | 2386/0 | 0.432/0.815 | 0.00016 | 0.008(0.219) | 8 | 2 | 1 | 3.854s |
-| sphere-64x32 | p5-miq | 2400/0 | 0.398/0.808 | 0.00015 | 0.007(0.211) | 8 | 2 | 1 | 3.834s |
+| sphere-16x8 | field | 70/0 | 0.066/0.625 | 0.00604 | 0.456(0.891) | 0 | 0 | 0 | 0.016s |
+| sphere-16x8 | field-miq | 78/0 | 0.019/0.671 | 0.00700 | 0.514(1.297) | 0 | 1 | 0 | 0.017s |
+| sphere-16x8 | p5 | 146/0 | 0.695/0.953 | 0.00870 | 0.111(0.817) | 8 | 2 | 1 | 0.096s |
+| sphere-16x8 | p5-miq | 132/0 | 0.700/0.958 | 0.01033 | 0.112(0.885) | 8 | 2 | 1 | 0.060s |
+| sphere-64x32 | pair | 1920/128 | 0.183/0.643 | 0.00000 | 0.000(0.140) | 2 | 2 | 1 | 0.046s |
+| sphere-64x32 | field | 1401/0 | 0.000/0.692 | 0.00044 | 1.114(1.201) | 0 | 1 | 0 | 1.895s |
+| sphere-64x32 | field-miq | 1368/0 | 0.000/0.649 | 0.00105 | 0.414(0.637) | 0 | 1 | 0 | 1.298s |
+| sphere-64x32 | p5 | 2386/0 | 0.432/0.815 | 0.00016 | 0.008(0.219) | 8 | 2 | 1 | 1.377s |
+| sphere-64x32 | p5-miq | 2400/0 | 0.398/0.808 | 0.00015 | 0.007(0.211) | 8 | 2 | 1 | 1.878s |
 | torus-16x8 | pair | 128/0 | 0.571/0.703 | 0.00081 | 0.052(0.621) | 0 | 0 | 1 | 0.002s |
-| torus-16x8 | field | 67/0 | 0.045/0.704 | 0.01454 | 1.011(1.430) | 0 | 2 | 0 | 0.033s |
-| torus-16x8 | field-miq | 91/0 | 0.000/0.386 | 0.01940 | 0.512(0.915) | 0 | 1 | 0 | 0.024s |
-| torus-16x8 | p5 | 248/0 | 0.957/0.973 | 0.00915 | 0.068(0.622) | 0 | 0 | 1 | 0.519s |
-| torus-16x8 | p5-miq | 136/0 | 0.820/0.894 | 0.01438 | 0.131(0.658) | 0 | 0 | 1 | 0.372s |
-| torus-64x32 | pair | 2048/0 | 0.697/0.762 | 0.00000 | 0.001(0.151) | 0 | 0 | 1 | 0.030s |
-| torus-64x32 | field | 1348/0 | 0.011/0.756 | 0.00159 | 0.549(0.618) | 0 | -19 | 0 | 1.639s |
-| torus-64x32 | field-miq | 1505/0 | 0.001/0.503 | 0.00207 | 0.172(0.324) | 0 | 1 | 0 | 1.171s |
-| torus-64x32 | p5 | 4884/0 | 0.884/0.894 | 0.00066 | 0.005(0.153) | 0 | 0 | 1 | 5.714s |
-| torus-64x32 | p5-miq | 1304/0 | 0.752/0.773 | 0.00193 | 0.014(0.200) | 0 | 0 | 1 | 4.446s |
-| genus-2 | pair | 2368/1112 | 0.223/0.770 | 0.00206 | 0.016(0.190) | 981 | -2 | 1 | 0.041s |
-| genus-2 | field | 1124/0 | 0.000/0.710 | 0.00053 | 2.174(2.324) | 0 | -15 | 0 | 3.738s |
-| genus-2 | field-miq | 2123/0 | 0.000/0.510 | 0.00222 | 0.702(0.786) | 0 | 1 | 0 | 2.563s |
-| genus-2 | p5 | 4996/0 | 0.622/0.825 | 0.00056 | 0.021(0.201) | 8 | -2 | 1 | 7.375s |
-| genus-2 | p5-miq | 4980/0 | 0.641/0.817 | 0.00051 | 0.022(0.202) | 8 | -2 | 1 | 9.365s |
+| torus-16x8 | field | 67/0 | 0.045/0.704 | 0.01454 | 1.011(1.430) | 0 | 2 | 0 | 0.031s |
+| torus-16x8 | field-miq | 91/0 | 0.000/0.386 | 0.01940 | 0.512(0.915) | 0 | 1 | 0 | 0.023s |
+| torus-16x8 | p5 | 248/0 | 0.956/0.973 | 0.00915 | 0.068(0.622) | 0 | 0 | 1 | 0.211s |
+| torus-16x8 | p5-miq | 136/0 | 0.820/0.894 | 0.01438 | 0.131(0.658) | 0 | 0 | 1 | 0.115s |
+| torus-64x32 | pair | 2048/0 | 0.697/0.762 | 0.00000 | 0.001(0.151) | 0 | 0 | 1 | 0.039s |
+| torus-64x32 | field | 1348/0 | 0.011/0.756 | 0.00159 | 0.549(0.618) | 0 | -19 | 0 | 1.757s |
+| torus-64x32 | field-miq | 1505/0 | 0.001/0.503 | 0.00207 | 0.172(0.324) | 0 | 1 | 0 | 1.318s |
+| torus-64x32 | p5 | 4884/0 | 0.884/0.894 | 0.00066 | 0.005(0.153) | 0 | 0 | 1 | 2.265s |
+| torus-64x32 | p5-miq | 1304/0 | 0.752/0.773 | 0.00193 | 0.014(0.200) | 0 | 0 | 1 | 1.159s |
+| genus-2 | pair | 2368/1112 | 0.223/0.770 | 0.00206 | 0.016(0.190) | 981 | -2 | 1 | 0.043s |
+| genus-2 | field | 1124/0 | 0.000/0.710 | 0.00053 | 2.174(2.324) | 0 | -15 | 0 | 4.338s |
+| genus-2 | field-miq | 2123/0 | 0.000/0.510 | 0.00222 | 0.702(0.786) | 0 | 1 | 0 | 2.966s |
+| genus-2 | p5 | 4830/0 | 0.639/0.823 | 0.00129 | 0.020(0.199) | 8 | -2 | 1 | 2.539s |
+| genus-2 | p5-miq | 4966/0 | 0.584/0.813 | 0.00058 | 0.022(0.199) | 8 | -2 | 1 | 2.749s |
 
-Open/non-closed fixtures in the same `--p5 --time` run keep the pair /
-field / field-miq rows and report `p5` / `p5-miq` skipped because the input
-is not a closed manifold (cylinder pair/field 32+64Q / 16Q; disk 80+16Q /
-64Q; plane 64Q / 51Q). The hard-seam/P5 flags are ignored on non-closed
-inputs, so plane and cylinder return the same default patch with the flags
-set (covered by `test_quadremesh`). The closed-fixture tests also assert P4
+Open/non-closed manifold fixtures in the same `--p5 --time` run now emit
+P5 rows (plane, cylinder, disk). These use the boundary-aware integer-grid
+extraction path and the surface-projected scaled-Jacobian shape polish (kept
+only when min/mean Jacobian do not regress). The cylinder and disk rows gain
+large quality improvements; the flat plane keeps its default patch because
+the shape metric rejects the degenerate rescale candidate (covered by
+`test_quadremesh`). The closed-fixture tests also assert P4
 post flips=0 and pullback acceptance for all 12 field/MIQ rows, require
 minimum scaled Jacobian > 0.2 on every P5 row (including cube MIQ and
 genus-2), and cover rotated/uniformly-scaled/translated sphere-16x8 and
@@ -1008,15 +1011,15 @@ Promotion criteria against the pairing path (`plan.md` Phase 6):
 | mean scaled Jacobian >= pairing | **pass** on all 12 rows: cube 0.920/0.952 >= 0.828; genus-2 0.825/0.817 >= 0.770; sphere/torus rows all above pairing |
 | min scaled Jacobian > 0.2 | **pass** on all 12 rows: lowest values are cube MIQ 0.703, sphere-64x32 MIQ 0.398, genus-2 field 0.622 / MIQ 0.641 |
 | Hausdorff upper <= current field pipeline | **pass** on all 12 rows (e.g. sphere-64x32 0.219/0.211 vs 1.201/0.637, genus-2 0.201/0.202 vs 2.324/0.786) |
-| Runtime | **regression**: P5 0.22-9.37 s vs pairing 0.000-0.041 s and current field 0.001-3.74 s |
+| Runtime | **improved but still above pairing**: P5 0.05-2.75 s vs pairing 0.000-0.046 s (current field 0.001-4.34 s); P5 is below or near the field path on most rows but remains slower than pairing |
 
 Decision: **keep the pairing path as the default; keep P5 opt-in behind the
 five flags.** All topology and quality criteria now pass on the closed test
-matrix; only the runtime criterion regresses, and P5 remains closed-manifold
-only. No default behavior changes. The gated P5 path still needs the full
-five-flag invocation: with a partial flag set it does not run the metric and
-shape-polish P5 pipeline (the tested sphere-16x8 and torus-16x8 rows fail the
-P5 contract).
+matrix, and P5 runtime improved substantially (0.05-2.75 s). P5 is still
+slower than pairing and therefore remains opt-in. Open manifold fixtures
+(plane/cylinder/disk) are now supported by the gated P5 path with
+quality-non-regression tests. No default behavior changes. The gated P5 path
+still needs the full five-flag invocation.
 
 ## Baseline Comparisons
 
