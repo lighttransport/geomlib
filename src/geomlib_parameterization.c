@@ -1122,6 +1122,146 @@ done:
     return rc;
 }
 
+/* Cone-spanning cut graph for genus > 0 and open surfaces.  Build a primal
+ * spanning tree, protect the BFS paths from each connected component root to
+ * every cone, extend to the dual spanning tree, and keep the leftover homology
+ * generators plus the protected cone paths.  Pruning only removes unprotected
+ * tree leaves, so the cut graph remains a connected disk cut with cone
+ * branches. */
+static int cut_graph_cones_spanning(const geomlib_trimesh *mesh, cut_edge *e,
+                                    size_t ne, size_t nf,
+                                    const uint32_t *cv, size_t nc,
+                                    uint32_t **seam_edges, size_t *seam_count)
+{
+    size_t nv = mesh->vertex_count, i, v;
+    uint32_t *deg = NULL, *off = NULL, *adj = NULL, *fill = NULL, *queue = NULL;
+    uint32_t *parent_v = NULL, *parent_e = NULL, *cdeg = NULL, *coff = NULL;
+    uint32_t *cadj = NULL, *cfill = NULL, *cq = NULL;
+    uint8_t *seen = NULL, *kept = NULL, *alive = NULL;
+    int rc = GEOMLIB_MESH_SUCCESS;
+
+    *seam_edges = NULL;
+    *seam_count = 0;
+    deg = (uint32_t *)calloc(nv + 1, sizeof(uint32_t));
+    off = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    adj = (uint32_t *)malloc((2 * ne + 1) * sizeof(uint32_t));
+    fill = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    queue = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    seen = (uint8_t *)calloc(nv ? nv : 1, 1);
+    parent_v = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    parent_e = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    if (!deg || !off || !adj || !fill || !queue || !seen || !parent_v || !parent_e) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (v = 0; v < nv; ++v) { parent_v[v] = (uint32_t)v; parent_e[v] = UINT32_MAX; }
+    for (i = 0; i < ne; ++i) { ++deg[e[i].a]; ++deg[e[i].b]; }
+    off[0] = 0;
+    for (v = 0; v < nv; ++v) off[v + 1] = off[v] + deg[v];
+    memcpy(fill, off, (nv + 1) * sizeof(uint32_t));
+    for (i = 0; i < ne; ++i) {
+        adj[fill[e[i].a]++] = (uint32_t)i;
+        adj[fill[e[i].b]++] = (uint32_t)i;
+    }
+    /* Primal spanning forest (interior edges only; boundary is already open). */
+    for (v = 0; v < nv; ++v) {
+        size_t head = 0, tail = 0;
+        if (seen[v]) continue;
+        seen[v] = 1;
+        parent_v[v] = (uint32_t)v;
+        parent_e[v] = UINT32_MAX;
+        queue[tail++] = (uint32_t)v;
+        while (head < tail) {
+            uint32_t x = queue[head++], k;
+            for (k = off[x]; k < off[x + 1]; ++k) {
+                uint32_t ei = adj[k], y;
+                if (e[ei].nf != 2 || e[ei].intree) continue;
+                y = e[ei].a == x ? e[ei].b : e[ei].a;
+                if (!seen[y]) {
+                    seen[y] = 1;
+                    parent_v[y] = x;
+                    parent_e[y] = ei;
+                    e[ei].intree = 1;
+                    queue[tail++] = y;
+                }
+            }
+        }
+    }
+    /* Protect the tree paths to every cone (intree == 2). */
+    for (i = 0; i < nc; ++i) {
+        uint32_t x = cv[i];
+        if (x >= nv || !seen[x]) continue;
+        while (parent_e[x] != UINT32_MAX) {
+            e[parent_e[x]].intree = 2;
+            x = parent_v[x];
+        }
+    }
+    rc = mark_dual_tree(e, ne, nf, nv);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    kept = (uint8_t *)calloc(ne ? ne : 1, 1);
+    alive = (uint8_t *)calloc(ne ? ne : 1, 1);
+    cdeg = (uint32_t *)calloc(nv ? nv : 1, sizeof(uint32_t));
+    coff = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    cadj = (uint32_t *)malloc((2 * ne + 1) * sizeof(uint32_t));
+    cfill = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
+    cq = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    if (!kept || !alive || !cdeg || !coff || !cadj || !cfill || !cq) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < ne; ++i) {
+        if (e[i].intree || !e[i].dualtree) {
+            kept[i] = 1;
+            alive[i] = 1;
+            ++cdeg[e[i].a];
+            ++cdeg[e[i].b];
+        }
+    }
+    coff[0] = 0;
+    for (v = 0; v < nv; ++v) coff[v + 1] = coff[v] + cdeg[v];
+    memcpy(cfill, coff, (nv + 1) * sizeof(uint32_t));
+    for (i = 0; i < ne; ++i)
+        if (kept[i]) {
+            cadj[cfill[e[i].a]++] = (uint32_t)i;
+            cadj[cfill[e[i].b]++] = (uint32_t)i;
+        }
+    {
+        size_t head = 0, tail = 0;
+        for (v = 0; v < nv; ++v) if (cdeg[v] == 1) cq[tail++] = (uint32_t)v;
+        while (head < tail) {
+            uint32_t x = cq[head++], k, ei = UINT32_MAX;
+            if (cdeg[x] != 1) continue;
+            for (k = coff[x]; k < coff[x + 1]; ++k)
+                if (alive[cadj[k]]) { ei = cadj[k]; break; }
+            if (ei == UINT32_MAX) continue;
+            if (e[ei].intree == 2) continue; /* protected cone path */
+            alive[ei] = 0;
+            --cdeg[e[ei].a];
+            --cdeg[e[ei].b];
+            if (cdeg[e[ei].a] == 1) cq[tail++] = e[ei].a;
+            if (cdeg[e[ei].b] == 1) cq[tail++] = e[ei].b;
+        }
+    }
+    {
+        size_t ns = 0, w = 0;
+        for (i = 0; i < ne; ++i) if (alive[i]) ++ns;
+        *seam_edges = (uint32_t *)malloc((ns ? 2 * ns : 2) * sizeof(uint32_t));
+        if (!*seam_edges) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        for (i = 0; i < ne; ++i)
+            if (alive[i]) {
+                (*seam_edges)[2 * w] = e[i].a;
+                (*seam_edges)[2 * w + 1] = e[i].b;
+                ++w;
+            }
+        *seam_count = w;
+    }
+done:
+    free(deg); free(off); free(adj); free(fill); free(queue); free(seen);
+    free(parent_v); free(parent_e);
+    free(kept); free(alive); free(cdeg); free(coff); free(cadj); free(cfill); free(cq);
+    return rc;
+}
+
 /* Shortest-path tree through the cone set: a Steiner-like cut graph for the
  * cone prescription. Dijkstra runs from every cone (unit edge weights), an
  * MST connects the cones, and the union of the tree paths is the cut. It spans
@@ -1145,9 +1285,28 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
     if (!cv) return GEOMLIB_MESH_ERROR_MEMORY;
     for (i = 0; i < mesh->vertex_count; ++i)
         if (cones[i] != 0) cv[nc++] = (uint32_t)i;
-    if (nc < 2) { free(cv); return GEOMLIB_MESH_SUCCESS; }
     rc = build_cut_edges(mesh, &e, &ne, &fe);
     if (rc != GEOMLIB_MESH_SUCCESS) { free(cv); return rc; }
+    {
+        long long chi = (long long)mesh->vertex_count - (long long)ne +
+                        (long long)mesh->triangle_count;
+        int has_boundary = 0;
+        for (i = 0; i < ne; ++i) if (e[i].nf == 1) { has_boundary = 1; break; }
+        if (nc < 2 || has_boundary) {
+            free(e); free(fe); free(cv);
+            if (chi != 2 || has_boundary)
+                return geomlib_compute_cut_graph(mesh, seam_edges, seam_count);
+            return GEOMLIB_MESH_SUCCESS;
+        }
+        if (chi != 2) {
+            /* Closed genus > 0: include homology generators and protect the
+             * cone-spanning tree branches. */
+            rc = cut_graph_cones_spanning(mesh, e, ne, mesh->triangle_count,
+                                          cv, nc, seam_edges, seam_count);
+            free(e); free(fe); free(cv);
+            return rc;
+        }
+    }
     {
         size_t nv = mesh->vertex_count;
         float *dist = (float *)malloc((size_t)nc * nv * sizeof(float));

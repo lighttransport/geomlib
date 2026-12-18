@@ -6945,7 +6945,15 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
              * edges vs 65). Proven for closed genus-0 surfaces; open meshes
              * and genus > 0 need composed generators (TODO P2b), so fall back
              * to the legacy path there for now. */
-            if (cone_ok && ncone >= 2 && use_cone_cut && chi0 == 2 && boundary_edges0 == 0) {
+            if (gate_p5 && chi0 < 0 && cone_ok && ncone >= 2 && boundary_edges0 == 0) {
+                /* Closed genus>0 P5: cone-spanning cut graph (homology generators
+                 * plus protected cone paths) gives a disk cut that covers the
+                 * field cones directly. */
+                rc = geomlib_cut_graph_through_cones(&work, cones, &seams, &ns);
+                if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (getenv("FQ_DEBUG"))
+                    fprintf(stderr, "fq: genus>0 cone cut graph cones=%zu seam edges=%zu\n", ncone, ns);
+            } else if (cone_ok && ncone >= 2 && use_cone_cut && chi0 == 2 && boundary_edges0 == 0) {
                 rc = geomlib_cut_graph_through_cones(&work, cones, &seams, &ns);
                 if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
                 if (getenv("FQ_DEBUG"))
@@ -6955,18 +6963,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                  * singularity branch cuts. */
                 rc = geomlib_compute_cut_graph(&work, &seams, &ns);
                 if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
-                if (gate_p5 && chi0 < 0 && getenv("FQ_MIQ")) {
-                    geomlib_orientation_field cutfield;
-                    memset(&cutfield, 0, sizeof(cutfield));
-                    if (geomlib_compute_orientation_field(&work, &cutfield) == GEOMLIB_MESH_SUCCESS) {
-                        rc = fq_branch_cuts(&work, &cutfield, &seams, &ns);
-                        geomlib_orientation_field_free(&cutfield);
-                    } else {
-                        rc = fq_branch_cuts(&work, &field, &seams, &ns);
-                    }
-                } else {
-                    rc = fq_branch_cuts(&work, &field, &seams, &ns);
-                }
+                rc = fq_branch_cuts(&work, &field, &seams, &ns);
                 if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
                 if (gate_p5 && chi0 < 0 && cone_ok) {
                     rc = fq_connect_cones_to_seams(&work, cones, &seams, &ns);
