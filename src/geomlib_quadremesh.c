@@ -12828,7 +12828,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 nquads > 0 && nverts > 0) {
                 geomlib_quadmesh_stats before = {0}, after = {0};
                 geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
-                int siters = nquads <= 256 ? 120 : (nquads <= 1024 ? 40 : 12);
+                int siters = nquads <= 256 ? 60 : (nquads <= 1024 ? 20 : 8);
                 if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
                                  GEOMLIB_MESH_SUCCESS) {
                     memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
