@@ -784,10 +784,8 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
         check(st.euler_characteristic == expected_chi, name);
         std::snprintf(name, sizeof(name), "%s: P5 interior valence 4 except cones", label);
         check(st.irregular_vertices == expected_irr, name);
-        if (std::strcmp(label, "cube MIQ") != 0 && std::strcmp(label, "genus-2") != 0) {
-            std::snprintf(name, sizeof(name), "%s: P5 min scaled Jacobian > 0.2", label);
-            check(st.min_scaled_jacobian > 0.2f, name);
-        }
+        std::snprintf(name, sizeof(name), "%s: P5 min scaled Jacobian > 0.2", label);
+        check(st.min_scaled_jacobian > 0.2f, name);
         geomlib_quadmesh_free(&out);
     }
 }
@@ -834,7 +832,7 @@ static void test_hard_seam_p5(void)
     const char *names[6] = {
         "sphere-16x8", "sphere-64x32", "torus-16x8", "torus-64x32", "cube", "genus-2"};
     const int chis[6] = {2, 2, 0, 0, 2, -2};
-    const size_t irrs[6] = {8, 8, 0, 0, 8, 2};
+    const size_t irrs[6] = {8, 8, 0, 0, 8, 8};
     for (int miq = 0; miq < 2; ++miq) {
         for (int i = 0; i < 6; ++i) {
             char label[96];

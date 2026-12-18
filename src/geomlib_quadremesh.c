@@ -901,6 +901,234 @@ static void qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
     free(off); free(ring); free(fill);
 }
 
+/* Scaled-Jacobian shape measure of the two triangles of a quad:
+ * shape = 16 A^2 / (perimeter * a * b * c) = 2 * inradius / circumradius
+ * (equilateral = 1, planar square half = 2/(1+sqrt(2)) ~ 0.8284). */
+static double fq_shape_grad_tri(const double *pa, const double *pb,
+                                const double *pc, double g[3][3], int want_g)
+{
+    double e0[3], e1[3], cr[3], nrm[3], crn;
+    double la, lb, lc, p, area, S;
+    double A2, invA, invp, invla2, invlb2, invlc2;
+    int j;
+    for (j = 0; j < 3; ++j) { e0[j] = pb[j] - pa[j]; e1[j] = pc[j] - pa[j]; }
+    cr[0] = e0[1] * e1[2] - e0[2] * e1[1];
+    cr[1] = e0[2] * e1[0] - e0[0] * e1[2];
+    cr[2] = e0[0] * e1[1] - e0[1] * e1[0];
+    crn = sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+    area = 0.5 * crn;
+    if (want_g) for (j = 0; j < 3; ++j) g[0][j] = g[1][j] = g[2][j] = 0.0;
+    if (!(area > 1e-14)) return 0.0;
+    la = sqrt((pb[0] - pc[0]) * (pb[0] - pc[0]) + (pb[1] - pc[1]) * (pb[1] - pc[1]) + (pb[2] - pc[2]) * (pb[2] - pc[2]));
+    lb = sqrt((pc[0] - pa[0]) * (pc[0] - pa[0]) + (pc[1] - pa[1]) * (pc[1] - pa[1]) + (pc[2] - pa[2]) * (pc[2] - pa[2]));
+    lc = sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) + (pa[2] - pb[2]) * (pa[2] - pb[2]));
+    if (!(la > 1e-12) || !(lb > 1e-12) || !(lc > 1e-12)) return 0.0;
+    p = la + lb + lc;
+    S = 16.0 * area * area / (p * la * lb * lc);
+    if (!want_g) return S;
+    for (j = 0; j < 3; ++j) nrm[j] = cr[j] / crn;
+    invA = 1.0 / area;
+    invp = 1.0 / p;
+    invla2 = 1.0 / (la * la); invlb2 = 1.0 / (lb * lb); invlc2 = 1.0 / (lc * lc);
+    A2 = 0.5; /* 0.5 * n x (...) below */
+    {
+        double dAa[3], dAb[3], dAc[3];
+        double cb[3], ac[3], ba[3];
+        for (j = 0; j < 3; ++j) {
+            cb[j] = pc[j] - pb[j]; ac[j] = pa[j] - pc[j]; ba[j] = pb[j] - pa[j];
+        }
+        /* dA/da = 0.5 * n x (c-b), etc. (cross(n, v)) */
+        dAa[0] = A2 * (nrm[1] * cb[2] - nrm[2] * cb[1]);
+        dAa[1] = A2 * (nrm[2] * cb[0] - nrm[0] * cb[2]);
+        dAa[2] = A2 * (nrm[0] * cb[1] - nrm[1] * cb[0]);
+        dAb[0] = A2 * (nrm[1] * ac[2] - nrm[2] * ac[1]);
+        dAb[1] = A2 * (nrm[2] * ac[0] - nrm[0] * ac[2]);
+        dAb[2] = A2 * (nrm[0] * ac[1] - nrm[1] * ac[0]);
+        dAc[0] = A2 * (nrm[1] * ba[2] - nrm[2] * ba[1]);
+        dAc[1] = A2 * (nrm[2] * ba[0] - nrm[0] * ba[2]);
+        dAc[2] = A2 * (nrm[0] * ba[1] - nrm[1] * ba[0]);
+        for (j = 0; j < 3; ++j) {
+            double ga = 2.0 * dAa[j] * invA
+                      - invp * ((pa[j] - pb[j]) / lc + (pa[j] - pc[j]) / lb)
+                      - (pa[j] - pc[j]) * invlb2 - (pa[j] - pb[j]) * invlc2;
+            double gb = 2.0 * dAb[j] * invA
+                      - invp * ((pb[j] - pa[j]) / lc + (pb[j] - pc[j]) / la)
+                      - (pb[j] - pc[j]) * invla2 - (pb[j] - pa[j]) * invlc2;
+            double gc = 2.0 * dAc[j] * invA
+                      - invp * ((pc[j] - pa[j]) / lb + (pc[j] - pb[j]) / la)
+                      - (pc[j] - pb[j]) * invla2 - (pc[j] - pa[j]) * invlb2;
+            g[0][j] = S * ga; g[1][j] = S * gb; g[2][j] = S * gc;
+        }
+    }
+    return S;
+}
+
+static void fq_p5_shape_stats(const geomlib_quadmesh *qm, const double *vx,
+                              const double *vy, const double *vz,
+                              double *mean_out, double *min_out)
+{
+    double sum = 0.0, mn = 1e300;
+    size_t q, Q = qm->quad_count;
+    for (q = 0; q < Q; ++q) {
+        uint32_t a = qm->quads[4 * q], b = qm->quads[4 * q + 1],
+                 c = qm->quads[4 * q + 2], d = qm->quads[4 * q + 3];
+        double pa[3], pb[3], pc[3], pd[3];
+        double s1, s2, s;
+        pa[0] = vx[a]; pa[1] = vy[a]; pa[2] = vz[a];
+        pb[0] = vx[b]; pb[1] = vy[b]; pb[2] = vz[b];
+        pc[0] = vx[c]; pc[1] = vy[c]; pc[2] = vz[c];
+        pd[0] = vx[d]; pd[1] = vy[d]; pd[2] = vz[d];
+        s1 = fq_shape_grad_tri(pa, pb, pc, NULL, 0);
+        s2 = fq_shape_grad_tri(pa, pc, pd, NULL, 0);
+        s = s1 < s2 ? s1 : s2;
+        sum += s;
+        if (s < mn) mn = s;
+    }
+    if (mean_out) *mean_out = Q ? sum / (double)Q : 0.0;
+    if (min_out) *min_out = Q ? mn : 0.0;
+}
+
+static void fq_p5_shape_gradient(const geomlib_quadmesh *qm,
+                                 const double *vx, const double *vy, const double *vz,
+                                 double *gx, double *gy, double *gz,
+                                 double *mean_out)
+{
+    size_t q, Q = qm->quad_count, v;
+    double sum = 0.0;
+    for (v = 0; v < qm->vertex_count; ++v) { gx[v] = gy[v] = gz[v] = 0.0; }
+    for (q = 0; q < Q; ++q) {
+        uint32_t ia[4];
+        double p[4][3], g1[3][3], g2[3][3];
+        double s1, s2;
+        int m;
+        for (m = 0; m < 4; ++m) ia[m] = qm->quads[4 * q + (size_t)m];
+        for (m = 0; m < 4; ++m) {
+            p[m][0] = vx[ia[m]]; p[m][1] = vy[ia[m]]; p[m][2] = vz[ia[m]];
+        }
+        s1 = fq_shape_grad_tri(p[0], p[1], p[2], g1, 1);
+        s2 = fq_shape_grad_tri(p[0], p[2], p[3], g2, 1);
+        if (s1 <= s2) {
+            sum += s1;
+            for (m = 0; m < 3; ++m) {
+                uint32_t idx = ia[m];
+                gx[idx] += g1[m][0]; gy[idx] += g1[m][1]; gz[idx] += g1[m][2];
+            }
+        } else {
+            sum += s2;
+            {
+                uint32_t ids2[3] = { ia[0], ia[2], ia[3] };
+                for (m = 0; m < 3; ++m) {
+                    uint32_t idx = ids2[m];
+                    gx[idx] += g2[m][0]; gy[idx] += g2[m][1]; gz[idx] += g2[m][2];
+                }
+            }
+        }
+    }
+    if (Q) {
+        double invQ = 1.0 / (double)Q;
+        for (v = 0; v < qm->vertex_count; ++v) { gx[v] *= invQ; gy[v] *= invQ; gz[v] *= invQ; }
+        if (mean_out) *mean_out = sum * invQ;
+    } else if (mean_out) *mean_out = 0.0;
+}
+
+/* Optimize P5 output quad shape (mean of the two triangle scaled Jacobians)
+ * while projecting each vertex back to the input surface.  Uses Adam on the
+ * analytic shape-measure gradient with a fold/shape guard and backtracking. */
+static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc, int iters)
+{
+    size_t V = qm->vertex_count, Q = qm->quad_count, i;
+    double *vx = NULL, *vy = NULL, *vz = NULL;
+    double *nx = NULL, *ny = NULL, *nz = NULL;
+    double *bufx = NULL, *bufy = NULL, *bufz = NULL;
+    double *mx = NULL, *my = NULL, *mz = NULL;
+    double *vx2 = NULL, *vy2 = NULL, *vz2 = NULL;
+    double *gx = NULL, *gy = NULL, *gz = NULL;
+    double lr = 0.0015;
+    int it, ok = 0;
+    if (!qm || !acc || V == 0 || Q == 0 || iters <= 0) return 0;
+    vx = (double *)malloc(V * sizeof(double));
+    vy = (double *)malloc(V * sizeof(double));
+    vz = (double *)malloc(V * sizeof(double));
+    nx = (double *)malloc(V * sizeof(double));
+    ny = (double *)malloc(V * sizeof(double));
+    nz = (double *)malloc(V * sizeof(double));
+    bufx = (double *)malloc(V * sizeof(double));
+    bufy = (double *)malloc(V * sizeof(double));
+    bufz = (double *)malloc(V * sizeof(double));
+    mx = (double *)calloc(V, sizeof(double));
+    my = (double *)calloc(V, sizeof(double));
+    mz = (double *)calloc(V, sizeof(double));
+    vx2 = (double *)calloc(V, sizeof(double));
+    vy2 = (double *)calloc(V, sizeof(double));
+    vz2 = (double *)calloc(V, sizeof(double));
+    gx = (double *)malloc(V * sizeof(double));
+    gy = (double *)malloc(V * sizeof(double));
+    gz = (double *)malloc(V * sizeof(double));
+    if (!vx || !vy || !vz || !nx || !ny || !nz || !bufx || !bufy || !bufz ||
+        !mx || !my || !mz || !vx2 || !vy2 || !vz2 || !gx || !gy || !gz)
+        goto done;
+    for (i = 0; i < V; ++i) {
+        vx[i] = (double)qm->vertices[i].x;
+        vy[i] = (double)qm->vertices[i].y;
+        vz[i] = (double)qm->vertices[i].z;
+    }
+    {
+        double mean, mn;
+        fq_p5_shape_stats(qm, vx, vy, vz, &mean, &mn);
+        for (it = 0; it < iters; ++it) {
+            double gmean = 0.0, nmean = 0.0, nmn = 0.0;
+            int ls, accepted = 0;
+            fq_p5_shape_gradient(qm, vx, vy, vz, gx, gy, gz, &gmean);
+            for (i = 0; i < V; ++i) {
+                double b1 = 0.9, b2 = 0.999, eps = 1e-8;
+                mx[i] = b1 * mx[i] + (1.0 - b1) * gx[i];
+                my[i] = b1 * my[i] + (1.0 - b1) * gy[i];
+                mz[i] = b1 * mz[i] + (1.0 - b1) * gz[i];
+                vx2[i] = b2 * vx2[i] + (1.0 - b2) * gx[i] * gx[i];
+                vy2[i] = b2 * vy2[i] + (1.0 - b2) * gy[i] * gy[i];
+                vz2[i] = b2 * vz2[i] + (1.0 - b2) * gz[i] * gz[i];
+                bufx[i] = vx[i] + lr * mx[i] / (sqrt(vx2[i]) + eps);
+                bufy[i] = vy[i] + lr * my[i] / (sqrt(vy2[i]) + eps);
+                bufz[i] = vz[i] + lr * mz[i] / (sqrt(vz2[i]) + eps);
+            }
+            for (ls = 0; ls < 12; ++ls) {
+                for (i = 0; i < V; ++i) {
+                    geomlib_vec3 tv = geomlib_vec3_create((float)bufx[i], (float)bufy[i], (float)bufz[i]);
+                    qm_project_vertex(&tv, acc);
+                    nx[i] = (double)tv.x; ny[i] = (double)tv.y; nz[i] = (double)tv.z;
+                }
+                fq_p5_shape_stats(qm, nx, ny, nz, &nmean, &nmn);
+                if (isfinite(nmean) && nmean > gmean + 1e-9 && nmn > 1e-5) { accepted = 1; break; }
+                /* shrink the innovation toward the current state */
+                for (i = 0; i < V; ++i) {
+                    bufx[i] = 0.5 * (vx[i] + bufx[i]);
+                    bufy[i] = 0.5 * (vy[i] + bufy[i]);
+                    bufz[i] = 0.5 * (vz[i] + bufz[i]);
+                }
+            }
+            if (!accepted) { lr *= 0.5; if (lr < 1e-7) break; continue; }
+            for (i = 0; i < V; ++i) { vx[i] = nx[i]; vy[i] = ny[i]; vz[i] = nz[i]; }
+            mean = nmean;
+            if (nmean - gmean < 1e-7) break;
+        }
+        (void)mean; (void)mn;
+    }
+    for (i = 0; i < V; ++i) {
+        qm->vertices[i].x = (float)vx[i];
+        qm->vertices[i].y = (float)vy[i];
+        qm->vertices[i].z = (float)vz[i];
+    }
+    ok = 1;
+done:
+    free(vx); free(vy); free(vz);
+    free(nx); free(ny); free(nz);
+    free(bufx); free(bufy); free(bufz);
+    free(mx); free(my); free(mz);
+    free(vx2); free(vy2); free(vz2);
+    free(gx); free(gy); free(gz);
+    return ok;
+}
+
 /* ============================================================================
  * Public API: quadmesh helpers
  * ============================================================================ */
@@ -2359,6 +2587,446 @@ done:
     free(queue);
     if (adj.neighbor_counts) geomlib_vertex_adjacency_free(&adj);
     return rc;
+}
+
+/* Extend the cut graph so every picked field-cone vertex lies on a seam
+ * with seam degree >= 2.  A negative cone (valence > 4, total UV angle
+ * > 360 degrees) needs at least two cut copies; attaching the cone through a
+ * shortest path to the current seam graph and adding one dangling slit to a
+ * fresh neighbour gives two boundary copies while keeping the cut graph a
+ * tree extension (still a disk). */
+static int fq_connect_cones_to_seams(const geomlib_trimesh *m,
+                                     const int32_t *cones,
+                                     uint32_t **seams_io, size_t *ns_io)
+{
+    geomlib_vertex_adjacency adj = {0};
+    uint32_t *parent = NULL, *queue = NULL;
+    uint8_t *is_seam_v = NULL, *seen = NULL;
+    size_t nv = m->vertex_count, i, ns = *ns_io, nextra = 0, cap = ns;
+    uint32_t *seams = *seams_io;
+    int need = 0;
+    int rc = GEOMLIB_MESH_SUCCESS;
+
+    if (!cones || ns == 0) return GEOMLIB_MESH_SUCCESS;
+    is_seam_v = (uint8_t *)calloc(nv ? nv : 1, 1);
+    seen = (uint8_t *)calloc(nv ? nv : 1, 1);
+    parent = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    queue = (uint32_t *)malloc((nv ? nv : 1) * sizeof(uint32_t));
+    if (!is_seam_v || !seen || !parent || !queue) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < ns; ++i) {
+        is_seam_v[seams[2 * i]] = 1;
+        is_seam_v[seams[2 * i + 1]] = 1;
+    }
+    for (i = 0; i < nv; ++i)
+        if (cones[i] != 0 && !is_seam_v[i]) need = 1;
+    if (!need) goto done;
+    adj = geomlib_build_vertex_adjacency(m);
+    if (!adj.neighbor_counts) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    {
+        size_t head = 0, tail = 0;
+        for (i = 0; i < nv; ++i)
+            if (is_seam_v[i]) { seen[i] = 1; parent[i] = (uint32_t)i; queue[tail++] = (uint32_t)i; }
+        while (head < tail) {
+            uint32_t x = queue[head++];
+            for (i = 0; i < adj.neighbor_counts[x]; ++i) {
+                uint32_t y = adj.neighbors[x][i];
+                if (seen[y]) continue;
+                seen[y] = 1;
+                parent[y] = x;
+                queue[tail++] = (uint32_t)y;
+            }
+        }
+    }
+    for (i = 0; i < nv; ++i) {
+        uint32_t x;
+        if (cones[i] == 0 || is_seam_v[i]) continue;
+        x = (uint32_t)i;
+        if (!seen[x]) continue;
+        while (!is_seam_v[x]) {
+            if (ns + nextra + 1 > cap) {
+                uint32_t *grown;
+                size_t ncap = cap ? 2 * cap : 64;
+                if (ncap < ns + nextra + 1) ncap = ns + nextra + 1;
+                grown = (uint32_t *)realloc(seams, 2 * ncap * sizeof(uint32_t));
+                if (!grown) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+                seams = grown;
+                cap = ncap;
+            }
+            seams[2 * (ns + nextra)] = x;
+            seams[2 * (ns + nextra) + 1] = parent[x];
+            ++nextra;
+            is_seam_v[x] = 1;
+            x = parent[x];
+        }
+    }
+    /* Give every negative cone a dangling slit to a fresh neighbour until it
+     * has at least seam degree 2. */
+    {
+        uint32_t *seamdeg = (uint32_t *)calloc(nv ? nv : 1, sizeof(uint32_t));
+        if (!seamdeg) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        for (i = 0; i < ns + nextra; ++i) {
+            seamdeg[seams[2 * i]]++;
+            seamdeg[seams[2 * i + 1]]++;
+        }
+        for (i = 0; i < nv; ++i) {
+            uint32_t y;
+            if (cones[i] >= 0 || seamdeg[i] >= 2) continue;
+            for (y = 0; y < adj.neighbor_counts[i]; ++y) {
+                uint32_t nb = adj.neighbors[i][y];
+                size_t e;
+                int present = 0;
+                if (seamdeg[nb] != 0) continue;
+                for (e = 0; e < ns + nextra; ++e) {
+                    uint32_t ea = seams[2 * e], eb = seams[2 * e + 1];
+                    if ((ea == (uint32_t)i && eb == nb) || (ea == nb && eb == (uint32_t)i)) {
+                        present = 1;
+                        break;
+                    }
+                }
+                if (present) continue;
+                if (ns + nextra + 1 > cap) {
+                    uint32_t *grown;
+                    size_t ncap = cap ? 2 * cap : 64;
+                    if (ncap < ns + nextra + 1) ncap = ns + nextra + 1;
+                    grown = (uint32_t *)realloc(seams, 2 * ncap * sizeof(uint32_t));
+                    if (!grown) { free(seamdeg); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+                    seams = grown;
+                    cap = ncap;
+                }
+                seams[2 * (ns + nextra)] = (uint32_t)i;
+                seams[2 * (ns + nextra) + 1] = nb;
+                ++nextra;
+                seamdeg[i]++;
+                seamdeg[nb]++;
+                break;
+            }
+        }
+        free(seamdeg);
+    }
+    if (nextra) *ns_io = ns + nextra;
+    if (getenv("FQ_DEBUG"))
+        fprintf(stderr, "fq: cone seam paths added=%zu total seam edges=%zu\n",
+                nextra, *ns_io);
+done:
+    *seams_io = seams;
+    free(is_seam_v); free(seen); free(parent); free(queue);
+    if (adj.neighbor_counts) geomlib_vertex_adjacency_free(&adj);
+    return rc;
+}
+
+/* Discrete conformal vertex scaling for prescribed cone angles.
+ * Edge lengths scale as l_ij = l0_ij * exp((u_i+u_j)/2).  The curvature
+ * K_i = 2*pi - sum(angles at i) is driven to target K_i = cones[i]*pi/2
+ * (regular vertices 0) by Newton with a cotangent-Laplacian CG solve.  The
+ * target sum matches 2*pi*chi by construction of the cone set. */
+static double fq_vs_angle(double a, double b, double c)
+{
+    double v = (b * b + c * c - a * a) / (2.0 * b * c);
+    if (v < -1.0 + 1e-14) v = -1.0 + 1e-14;
+    if (v > 1.0 - 1e-14) v = 1.0 - 1e-14;
+    return acos(v);
+}
+
+static void fq_vs_curvature(const geomlib_trimesh *m, const double *l0a,
+                            const double *l0b, const double *l0c, const double *u,
+                            double *Ai, double *Aj, double *Ak, double *K)
+{
+    size_t T = m->triangle_count;
+    for (size_t t = 0; t < T; ++t) {
+        uint32_t i = m->indices[3 * t], j = m->indices[3 * t + 1], k = m->indices[3 * t + 2];
+        double a = l0a[t] * exp(0.5 * (u[j] + u[k]));
+        double b = l0b[t] * exp(0.5 * (u[i] + u[k]));
+        double c = l0c[t] * exp(0.5 * (u[i] + u[j]));
+        double ai = fq_vs_angle(a, b, c);
+        double aj = fq_vs_angle(b, c, a);
+        double ak = fq_vs_angle(c, a, b);
+        if (Ai) Ai[t] = ai;
+        if (Aj) Aj[t] = aj;
+        if (Ak) Ak[t] = ak;
+        K[i] -= ai;
+        K[j] -= aj;
+        K[k] -= ak;
+    }
+}
+
+static void fq_vs_laplacian_mv(const geomlib_trimesh *m, const double *wi,
+                               const double *wj, const double *wk,
+                               const double *x, double *y)
+{
+    size_t T = m->triangle_count;
+    memset(y, 0, m->vertex_count * sizeof(double));
+    for (size_t t = 0; t < T; ++t) {
+        uint32_t i = m->indices[3 * t], j = m->indices[3 * t + 1], k = m->indices[3 * t + 2];
+        double d;
+        d = wi[t] * (x[j] - x[k]);
+        y[j] += d; y[k] -= d;
+        d = wj[t] * (x[i] - x[k]);
+        y[i] += d; y[k] -= d;
+        d = wk[t] * (x[i] - x[j]);
+        y[i] += d; y[j] -= d;
+    }
+}
+
+static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
+                                        const int32_t *cones, double **u_out)
+{
+    size_t V = work->vertex_count, T = work->triangle_count, v, t;
+    double *l0a = NULL, *l0b = NULL, *l0c = NULL, *u = NULL;
+    double *K = NULL, *Kt = NULL;
+    double *wi = NULL, *wj = NULL, *wk = NULL, *x = NULL;
+    double *r = NULL, *p = NULL, *Ap = NULL, *delta = NULL;
+    int ok = 0, nit;
+    if (!work || !cones || !u_out || V == 0 || T == 0) return GEOMLIB_MESH_ERROR_INVALID;
+    *u_out = NULL;
+    l0a = (double *)malloc(T * sizeof(double));
+    l0b = (double *)malloc(T * sizeof(double));
+    l0c = (double *)malloc(T * sizeof(double));
+    u = (double *)calloc(V, sizeof(double));
+    K = (double *)malloc(V * sizeof(double));
+    Kt = (double *)calloc(V, sizeof(double));
+    wi = (double *)malloc(T * sizeof(double));
+    wj = (double *)malloc(T * sizeof(double));
+    wk = (double *)malloc(T * sizeof(double));
+    x = (double *)malloc(V * sizeof(double));
+    r = (double *)malloc(V * sizeof(double));
+    p = (double *)malloc(V * sizeof(double));
+    Ap = (double *)malloc(V * sizeof(double));
+    delta = (double *)malloc(V * sizeof(double));
+    if (!l0a || !l0b || !l0c || !u || !K || !Kt || !wi || !wj || !wk ||
+        !x || !r || !p || !Ap || !delta) goto done;
+    for (t = 0; t < T; ++t) {
+        uint32_t i = work->indices[3 * t], j = work->indices[3 * t + 1], k = work->indices[3 * t + 2];
+        geomlib_vec3 e;
+        e = geomlib_vec3_sub(work->vertices[j], work->vertices[k]);
+        l0a[t] = (double)geomlib_vec3_length(e);
+        e = geomlib_vec3_sub(work->vertices[i], work->vertices[k]);
+        l0b[t] = (double)geomlib_vec3_length(e);
+        e = geomlib_vec3_sub(work->vertices[i], work->vertices[j]);
+        l0c[t] = (double)geomlib_vec3_length(e);
+        if (!(l0a[t] > 1e-20) || !(l0b[t] > 1e-20) || !(l0c[t] > 1e-20)) goto done;
+    }
+    for (v = 0; v < V; ++v) Kt[v] = (double)cones[v] * (0.5 * 3.14159265358979323846);
+    for (nit = 0; nit < 20; ++nit) {
+        double maxerr = 0.0, l2 = 0.0;
+        for (v = 0; v < V; ++v) K[v] = 2.0 * 3.14159265358979323846;
+        fq_vs_curvature(work, l0a, l0b, l0c, u, wi, wj, wk, K);
+        for (v = 0; v < V; ++v) {
+            double e = K[v] - Kt[v];
+            if (fabs(e) > maxerr) maxerr = fabs(e);
+            l2 += e * e;
+        }
+        l2 = sqrt(l2 / (double)V);
+        if (getenv("FQ_DEBUG"))
+            fprintf(stderr, "fq: metric newton %d maxerr=%.3g l2=%.3g\n", nit, maxerr, l2);
+        if (maxerr < 1e-8) { ok = 1; break; }
+        /* Recompute weights from angles; fq_vs_curvature stored angles in wi/wj/wk. */
+        for (t = 0; t < T; ++t) {
+            double si = sin(wi[t]), sj = sin(wj[t]), sk = sin(wk[t]);
+            wi[t] = (si > 1e-14) ? 0.5 * cos(wi[t]) / si : 0.0;
+            wj[t] = (sj > 1e-14) ? 0.5 * cos(wj[t]) / sj : 0.0;
+            wk[t] = (sk > 1e-14) ? 0.5 * cos(wk[t]) / sk : 0.0;
+        }
+        /* CG solve L delta = Kt - K, with mean-zero projection (L has
+         * constant nullspace). */
+        {
+            double rhs_mean = 0.0, r2 = 0.0, b2 = 0.0;
+            size_t it;
+            for (v = 0; v < V; ++v) {
+                r[v] = Kt[v] - K[v];
+                rhs_mean += r[v];
+            }
+            rhs_mean /= (double)V;
+            for (v = 0; v < V; ++v) {
+                r[v] -= rhs_mean;
+                b2 += r[v] * r[v];
+            }
+            for (v = 0; v < V; ++v) { x[v] = 0.0; p[v] = r[v]; }
+            r2 = b2;
+            for (it = 0; it < 3000; ++it) {
+                double pAp = 0.0, alpha, r2new = 0.0, mean;
+                if (sqrt(r2) <= 1e-12 * fmax(1.0, sqrt(b2))) break;
+                fq_vs_laplacian_mv(work, wi, wj, wk, p, Ap);
+                mean = 0.0;
+                for (v = 0; v < V; ++v) mean += Ap[v];
+                mean /= (double)V;
+                for (v = 0; v < V; ++v) { Ap[v] -= mean; pAp += p[v] * Ap[v]; }
+                if (pAp <= 1e-30) break;
+                alpha = r2 / pAp;
+                for (v = 0; v < V; ++v) {
+                    x[v] += alpha * p[v];
+                    r[v] -= alpha * Ap[v];
+                    r2new += r[v] * r[v];
+                }
+                for (v = 0; v < V; ++v) p[v] = r[v] + (r2new / r2) * p[v];
+                r2 = r2new;
+            }
+            for (v = 0; v < V; ++v) delta[v] = x[v];
+        }
+        /* Backtracking line search on the curvature residual. */
+        {
+            double step = 1.0, l2n = 0.0;
+            int li;
+            for (li = 0; li < 24; ++li) {
+                for (v = 0; v < V; ++v) u[v] += step * delta[v];
+                memset(K, 0, V * sizeof(double));
+                for (v = 0; v < V; ++v) K[v] = 2.0 * 3.14159265358979323846;
+                fq_vs_curvature(work, l0a, l0b, l0c, u, NULL, NULL, NULL, K);
+                l2n = 0.0;
+                for (v = 0; v < V; ++v) {
+                    double e = K[v] - Kt[v];
+                    l2n += e * e;
+                }
+                l2n = sqrt(l2n / (double)V);
+                if (isfinite(l2n) && l2n < l2 * 0.9) break;
+                for (v = 0; v < V; ++v) u[v] -= step * delta[v];
+                step *= 0.5;
+            }
+            (void)l2n;
+        }
+    }
+    if (ok) {
+        *u_out = u;
+        u = NULL;
+    }
+done:
+    free(l0a); free(l0b); free(l0c); free(u);
+    free(K); free(Kt); free(wi); free(wj); free(wk);
+    free(x); free(r); free(p); free(Ap); free(delta);
+    return ok ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
+}
+
+static double fq_metric_edge_len(const geomlib_trimesh *cut, const uint32_t *orig,
+                                 const double *u, uint32_t a, uint32_t b)
+{
+    geomlib_vec3 e = geomlib_vec3_sub(cut->vertices[b], cut->vertices[a]);
+    double l = (double)geomlib_vec3_length(e);
+    uint32_t oa = orig ? orig[a] : a, ob = orig ? orig[b] : b;
+    return l * exp(0.5 * (u[oa] + u[ob]));
+}
+
+/* Develop the scaled flat metric on the cut disk by triangle placement along
+ * the dual spanning tree.  Returns UV positions per cut vertex. */
+static int fq_develop_metric_uv(const geomlib_trimesh *work,
+                                const geomlib_trimesh *cut,
+                                const uint32_t *orig,
+                                const double *u,
+                                double **uvx_out, double **uvy_out)
+{
+    size_t T = cut->triangle_count, V = cut->vertex_count, t, i;
+    qm_edgeset es;
+    int *head = NULL, *to = NULL, *next = NULL;
+    uint32_t *ea = NULL, *eb = NULL;
+    double *ux = NULL, *uy = NULL;
+    uint8_t *pt = NULL, *pv = NULL;
+    uint32_t *queue = NULL;
+    size_t nhe = 0, qh = 0, qt = 0;
+    int ok = 0;
+    (void)work;
+    memset(&es, 0, sizeof(es));
+    if (!cut || !orig || !u || !uvx_out || !uvy_out || T == 0 || V == 0)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    if (qm_build_edges(cut, &es) != GEOMLIB_MESH_SUCCESS) return GEOMLIB_MESH_ERROR_MEMORY;
+    head = (int *)malloc(T * sizeof(int));
+    to = (int *)malloc((es.count ? es.count : 1) * 4 * sizeof(int));
+    next = (int *)malloc((es.count ? es.count : 1) * 4 * sizeof(int));
+    ea = (uint32_t *)malloc((es.count ? es.count : 1) * 4 * sizeof(uint32_t));
+    eb = (uint32_t *)malloc((es.count ? es.count : 1) * 4 * sizeof(uint32_t));
+    if (!head || !to || !next || !ea || !eb) goto done;
+    for (t = 0; t < T; ++t) head[t] = -1;
+    for (i = 0; i < es.count; ++i) {
+        const qm_edge *ed = &es.edges[i];
+        if (ed->f0 == QM_INVALID || ed->f1 == QM_INVALID) continue;
+        {
+            size_t a = (size_t)ed->f0, b = (size_t)ed->f1;
+            to[nhe] = (int)b; ea[nhe] = ed->v0; eb[nhe] = ed->v1;
+            next[nhe] = head[a]; head[a] = (int)nhe; ++nhe;
+            to[nhe] = (int)a; ea[nhe] = ed->v0; eb[nhe] = ed->v1;
+            next[nhe] = head[b]; head[b] = (int)nhe; ++nhe;
+        }
+    }
+    ux = (double *)calloc(V, sizeof(double));
+    uy = (double *)calloc(V, sizeof(double));
+    pt = (uint8_t *)calloc(T, 1);
+    pv = (uint8_t *)calloc(V, 1);
+    queue = (uint32_t *)malloc(T * sizeof(uint32_t));
+    if (!ux || !uy || !pt || !pv || !queue) goto done;
+    {
+        uint32_t a = cut->indices[0], b = cut->indices[1], c = cut->indices[2];
+        double lab = fq_metric_edge_len(cut, orig, u, a, b);
+        double lac = fq_metric_edge_len(cut, orig, u, a, c);
+        double lbc = fq_metric_edge_len(cut, orig, u, b, c);
+        double x, y2, y;
+        if (!(lab > 1e-20)) goto done;
+        x = (lac * lac + lab * lab - lbc * lbc) / (2.0 * lab);
+        y2 = lac * lac - x * x;
+        if (y2 < 0.0) y2 = 0.0;
+        y = sqrt(y2);
+        ux[a] = 0.0; uy[a] = 0.0;
+        ux[b] = lab; uy[b] = 0.0;
+        ux[c] = x; uy[c] = y;
+        pv[a] = pv[b] = pv[c] = 1;
+        pt[0] = 1;
+        queue[qt++] = 0;
+    }
+    while (qh < qt) {
+        uint32_t tt = queue[qh++];
+        int e;
+        for (e = head[tt]; e >= 0; e = next[e]) {
+            uint32_t t2 = (uint32_t)to[e];
+            uint32_t a = ea[e], b = eb[e], c = 0;
+            int m;
+            double dx, dy, L, lac, lbc, proj, h2, h, bx, by, px, py, x1, y1, x2, y2;
+            double bestx, besty;
+            if (pt[t2]) continue;
+            for (m = 0; m < 3; ++m) if (cut->indices[3 * t2 + m] != a && cut->indices[3 * t2 + m] != b) c = cut->indices[3 * t2 + m];
+            if (pv[c]) {
+                pt[t2] = 1; queue[qt++] = t2; continue;
+            }
+            dx = ux[b] - ux[a]; dy = uy[b] - uy[a];
+            L = hypot(dx, dy);
+            if (!(L > 1e-20)) goto done;
+            lac = fq_metric_edge_len(cut, orig, u, a, c);
+            lbc = fq_metric_edge_len(cut, orig, u, b, c);
+            proj = (lac * lac + L * L - lbc * lbc) / (2.0 * L);
+            h2 = lac * lac - proj * proj;
+            if (h2 < 0.0) h2 = 0.0;
+            h = sqrt(h2);
+            bx = ux[a] + proj * dx / L;
+            by = uy[a] + proj * dy / L;
+            px = -dy / L * h; py = dx / L * h;
+            x1 = bx + px; y1 = by + py;
+            x2 = bx - px; y2 = by - py;
+            {
+                double px[3], py[3], px2[3], py2[3];
+                int m3;
+                for (m3 = 0; m3 < 3; ++m3) {
+                    uint32_t vv = cut->indices[3 * t2 + (size_t)m3];
+                    if (vv == c) { px[m3] = x1; py[m3] = y1; px2[m3] = x2; py2[m3] = y2; }
+                    else { px[m3] = ux[vv]; py[m3] = uy[vv]; px2[m3] = ux[vv]; py2[m3] = uy[vv]; }
+                }
+                {
+                    double det1 = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
+                    double det2 = (px2[1] - px2[0]) * (py2[2] - py2[0]) - (py2[1] - py2[0]) * (px2[2] - px2[0]);
+                    if (det1 >= det2) { bestx = x1; besty = y1; }
+                    else { bestx = x2; besty = y2; }
+                }
+            }
+            ux[c] = bestx; uy[c] = besty; pv[c] = 1;
+            pt[t2] = 1; queue[qt++] = t2;
+        }
+    }
+    if (qt != T) goto done;
+    *uvx_out = ux; *uvy_out = uy;
+    ux = uy = NULL;
+    ok = 1;
+done:
+    free(head); free(to); free(next); free(ea); free(eb);
+    free(ux); free(uy); free(pt); free(pv); free(queue);
+    qm_edgeset_free(&es);
+    return ok ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
 }
 
 /* Split seam-tip vertices so the cut boundary is a simple walk. A tip (seam
@@ -5040,6 +5708,7 @@ typedef struct fq_pb_outedge {
  * quarter-index cones on seam vertices; chi <= 0 uses zero seam holonomy and
  * lets interior branch points carry the negative index. */
 static int fq_seam_k_topology(const geomlib_trimesh *work,
+                              const geomlib_orientation_field *field,
                               fq_seam_pair *pairs, size_t np)
 {
     qm_edgeset es;
@@ -5068,12 +5737,12 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
     {
         size_t bnd = es.boundary_edges;
         qm_edgeset_free(&es);
-        if (chi <= 0 || bnd != 0) {
+        if (chi == 0 || bnd != 0 || (chi < 0 && !field)) {
             for (i = 0; i < np; ++i) pairs[i].k = 0;
             return GEOMLIB_MESH_SUCCESS;
         }
     }
-    need = (size_t)(4 * chi);
+    need = (size_t)(chi > 0 ? 4 * chi : -4 * chi);
     if (need == 0) {
         for (i = 0; i < np; ++i) pairs[i].k = 0;
         return GEOMLIB_MESH_SUCCESS;
@@ -5094,7 +5763,7 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
         }
         cand = (uint8_t *)calloc(nv ? nv : 1, 1);
         if (!cand) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto cleanup; }
-        if (ninternal >= need) {
+        if (chi > 0 && ninternal >= need) {
             for (i = 0; i < nv; ++i) if (deg[i] > 1) { cand[i] = 1; ++m; }
         } else {
             for (i = 0; i < nv; ++i) if (deg[i] > 0) { cand[i] = 1; ++m; }
@@ -5108,21 +5777,61 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
     chosen_list = (uint32_t *)malloc(need * sizeof(uint32_t));
     if (!chosen || !chosen_list) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto cleanup; }
     {
-        int seed = -1;
-        double bestx = -DBL_MAX;
-        for (i = 0; i < nv; ++i) {
-            if (!cand[i]) continue;
-            if ((double)work->vertices[i].x > bestx) {
-                bestx = (double)work->vertices[i].x;
-                seed = (int)i;
+        int used_cones = 0;
+        if (chi < 0 && field) {
+            int32_t *cones = NULL;
+            size_t ncone = 0;
+            if (geomlib_orientation_field_cones(work, field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS && cones && ncone > 0) {
+                size_t ci;
+                for (ci = 0; ci < nv && nchosen < need; ++ci) {
+                    int units = cones[ci];
+                    int rep;
+                    if (!units) continue;
+                    if (units < 0) units = -units;
+                    for (rep = 0; rep < units && nchosen < need; ++rep) {
+                        int pick = -1;
+                        if (cand[ci] && !chosen[ci]) pick = (int)ci;
+                        else {
+                            double bestd = DBL_MAX;
+                            for (i = 0; i < nv; ++i) {
+                                double dx, dy, dz, d;
+                                if (!cand[i] || chosen[i]) continue;
+                                dx = (double)work->vertices[i].x - (double)work->vertices[ci].x;
+                                dy = (double)work->vertices[i].y - (double)work->vertices[ci].y;
+                                dz = (double)work->vertices[i].z - (double)work->vertices[ci].z;
+                                d = dx * dx + dy * dy + dz * dz;
+                                if (d < bestd) { bestd = d; pick = (int)i; }
+                            }
+                        }
+                        if (pick >= 0) {
+                            chosen[pick] = 1;
+                            chosen_list[nchosen++] = (uint32_t)pick;
+                        }
+                    }
+                }
+                used_cones = (nchosen == need);
+                free(cones);
+            } else free(cones);
+        }
+        if (!used_cones) {
+            int seed = -1;
+            double bestx = -DBL_MAX;
+            nchosen = 0;
+            memset(chosen, 0, nv ? nv : 1);
+            for (i = 0; i < nv; ++i) {
+                if (!cand[i]) continue;
+                if ((double)work->vertices[i].x > bestx) {
+                    bestx = (double)work->vertices[i].x;
+                    seed = (int)i;
+                }
             }
+            if (seed < 0) {
+                for (i = 0; i < np; ++i) pairs[i].k = 0;
+                goto cleanup;
+            }
+            chosen[seed] = 1;
+            chosen_list[nchosen++] = (uint32_t)seed;
         }
-        if (seed < 0) {
-            for (i = 0; i < np; ++i) pairs[i].k = 0;
-            goto cleanup;
-        }
-        chosen[seed] = 1;
-        chosen_list[nchosen++] = (uint32_t)seed;
     }
     while (nchosen < need) {
         int best = -1;
@@ -6108,8 +6817,10 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     int qex_done = 0;
     int pb_done = 0;
     int closed_input = 0;
+    long long chi0 = 0;
+    int metric_uv_applied = 0;
     int gate_qex = 0, gate_cone_cut = 0, gate_hard_seam = 0;
-    int gate_p4_early = 0, gate_no_unpinch = 0;
+    int gate_p4_early = 0, gate_no_unpinch = 0, gate_p5 = 0;
     fq_seam_pair *pairs_pb = NULL;
     size_t np_pb = 0;
     uint64_t *ckeys5 = NULL;
@@ -6164,7 +6875,6 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     {
         qm_edgeset es0;
         int skip_cut = 0;
-        long long chi0 = 0;
         size_t boundary_edges0 = 0;
         if (qm_build_edges(&work, &es0) == GEOMLIB_MESH_SUCCESS) {
             chi0 = (long long)work.vertex_count - (long long)es0.count +
@@ -6182,6 +6892,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         gate_hard_seam = closed_input && getenv("FQ_HARD_SEAM") != NULL;
         gate_p4_early = closed_input && getenv("FQ_P4_EARLY") != NULL;
         gate_no_unpinch = closed_input && getenv("FQ_NO_UNPINCH") != NULL;
+        gate_p5 = gate_qex && gate_cone_cut && gate_hard_seam &&
+                  gate_p4_early && gate_no_unpinch;
         if (!skip_cut) {
             int32_t *cones = NULL;
             size_t ncone = 0;
@@ -6208,8 +6920,23 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                  * singularity branch cuts. */
                 rc = geomlib_compute_cut_graph(&work, &seams, &ns);
                 if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
-                rc = fq_branch_cuts(&work, &field, &seams, &ns);
+                if (gate_p5 && chi0 < 0 && getenv("FQ_MIQ")) {
+                    geomlib_orientation_field cutfield;
+                    memset(&cutfield, 0, sizeof(cutfield));
+                    if (geomlib_compute_orientation_field(&work, &cutfield) == GEOMLIB_MESH_SUCCESS) {
+                        rc = fq_branch_cuts(&work, &cutfield, &seams, &ns);
+                        geomlib_orientation_field_free(&cutfield);
+                    } else {
+                        rc = fq_branch_cuts(&work, &field, &seams, &ns);
+                    }
+                } else {
+                    rc = fq_branch_cuts(&work, &field, &seams, &ns);
+                }
                 if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (gate_p5 && chi0 < 0 && cone_ok) {
+                    rc = fq_connect_cones_to_seams(&work, cones, &seams, &ns);
+                    if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                }
             }
             free(cones);
         } else if (getenv("FQ_DEBUG")) {
@@ -6390,6 +7117,27 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     fprintf(stderr, "fq: LSCM failed, using the Tutte boundary\n");
             }
         }
+        if (gate_p5 && chi0 != 0) {
+            int32_t *mc = NULL;
+            size_t mnc = 0;
+            double *mu = NULL, *dux = NULL, *duy = NULL;
+            if (geomlib_orientation_field_cones(&work, &field, &mc, &mnc) == GEOMLIB_MESH_SUCCESS && mc) {
+                if (fq_discrete_conformal_metric(&work, mc, &mu) == GEOMLIB_MESH_SUCCESS &&
+                    fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
+                    for (i = 0; i < V; ++i) {
+                        lscm.uvs[i].x = (float)dux[i];
+                        lscm.uvs[i].y = (float)duy[i];
+                    }
+                    metric_uv_applied = 1;
+                    if (getenv("FQ_DEBUG"))
+                        fprintf(stderr, "fq: metric UV developed V=%zu\n", V);
+                } else if (getenv("FQ_DEBUG")) {
+                    fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
+                }
+                free(mc);
+            } else free(mc);
+            free(mu); free(dux); free(duy);
+        }
         for (i = 0; i < V; ++i) if (isb[i]) ++nb; else ++nint;
 
         /* Target area and best rotation against the combed field. */
@@ -6465,9 +7213,23 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     fq_seam_k_from_beta(&cut, beta, pairs, np);
                     if (gate_qex && gate_cone_cut &&
                         gate_hard_seam) {
-                        if (fq_seam_k_topology(&work, pairs, np) != GEOMLIB_MESH_SUCCESS) {
+                        if (fq_seam_k_topology(&work, &field, pairs, np) != GEOMLIB_MESH_SUCCESS) {
                             size_t zi;
                             for (zi = 0; zi < np; ++zi) pairs[zi].k = 0;
+                        }
+                    }
+                    if (metric_uv_applied) {
+                        size_t pi2;
+                        for (pi2 = 0; pi2 < np; ++pi2) {
+                            fq_seam_pair *pp = &pairs[pi2];
+                            double e0x = lscm.uvs[pp->b0].x - lscm.uvs[pp->a0].x;
+                            double e0y = lscm.uvs[pp->b0].y - lscm.uvs[pp->a0].y;
+                            double e1x = lscm.uvs[pp->b1].x - lscm.uvs[pp->a1].x;
+                            double e1y = lscm.uvs[pp->b1].y - lscm.uvs[pp->a1].y;
+                            double ang = atan2(e0x * e1y - e0y * e1x, e0x * e1x + e0y * e1y);
+                            int kk = (int)llround(ang / (0.5 * 3.14159265358979323846));
+                            kk = ((kk % 4) + 4) % 4;
+                            pp->k = (int32_t)kk;
                         }
                     }
                     if (getenv("FQ_DEBUG")) {
@@ -6514,7 +7276,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                     if (sidx[vv[e]] < 0) { sidx[vv[e]] = (int)nsvert; sverts[nsvert++] = vv[e]; }
                             }
                             /* cone-to-lattice snap of cone copies (quad units) */
-                            {
+                            if (!metric_uv_applied) {
                                 int32_t *cones2 = NULL;
                                 size_t ncone2 = 0;
                                 if (geomlib_orientation_field_cones(&work, &field, &cones2, &ncone2) == GEOMLIB_MESH_SUCCESS && cones2) {
@@ -12016,6 +12778,34 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                         if (getenv("FQ_DEBUG"))
                             fprintf(stderr,
                                     "fq: P5 relax kept jac %.3f/%.3f -> %.3f/%.3f\n",
+                                    before.min_scaled_jacobian, before.mean_scaled_jacobian,
+                                    after.min_scaled_jacobian, after.mean_scaled_jacobian);
+                    } else {
+                        memcpy(output->vertices, saved, nverts * sizeof(geomlib_vec3));
+                    }
+                }
+                free(saved);
+            }
+            /* Shape-targeted P5 polish: raise the mean scaled Jacobian
+             * (per-quad min triangle shape measure) with surface projection.
+             * Keep only when both min and mean scaled Jacobian improve. */
+            if (pb_done && gate_p5 && acc && nquads > 0 && nverts > 0) {
+                geomlib_quadmesh_stats before = {0}, after = {0};
+                geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
+                int siters = nquads <= 256 ? 120 : (nquads <= 1024 ? 40 : 12);
+                if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
+                                 GEOMLIB_MESH_SUCCESS) {
+                    memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
+                    if (fq_p5_shape_optimize(output, acc, siters) &&
+                        geomlib_quadmesh_compute_stats(output, &after) ==
+                            GEOMLIB_MESH_SUCCESS &&
+                        after.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                        after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                        (after.min_scaled_jacobian > before.min_scaled_jacobian ||
+                         after.mean_scaled_jacobian > before.mean_scaled_jacobian)) {
+                        if (getenv("FQ_DEBUG"))
+                            fprintf(stderr,
+                                    "fq: P5 shape kept jac %.3f/%.3f -> %.3f/%.3f\n",
                                     before.min_scaled_jacobian, before.mean_scaled_jacobian,
                                     after.min_scaled_jacobian, after.mean_scaled_jacobian);
                     } else {
