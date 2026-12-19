@@ -65,7 +65,7 @@ then the seamless variables.
 | P2 | Seam data from the field | Wire `geomlib_cut_graph_through_cones` (plus homology generators for genus > 0) and derive `k` per seam pair from the field matching; holonomy test around cones and handles | sphere-16x8 pairs 55 -> ~22; holonomy passes on sphere/torus/cube | done (genus-0 closed cone cut; closed genus>0 cone-spanning disk cut used by gated P5; open/boundary meshes use tree-cotree cut graph) |
 | P3 | Hard-transition MIQ UV | `u(side1) = R^k u(side0) + t` with integer `t` per cut arc; alignment + scale energy; Bommes greedy rounding; snap cones to the lattice | residual 0 by construction; sphere-64x32 flips < 2% before injectivity | **met (gated)** behind `FQ_HARD_SEAM`: DSU-substitution constrained solve (integer t via Newton cycle-defect solve, reps pinned to integer lattice incl. cones, root-original assignment): sphere-64x32 field+MIQ conflicts=0/39 max_residual=0, flips before untangle 67/3968 (1.7%) / 59/3968 (1.5%). Gated-path quad quality still below default (Q=514/422 vs 1401/1414); default unchanged. |
 | P4 | Injectivity with hard transitions | Extend `fq_untangle` to seam equivalence classes, then SLIM on the reduced SPD variables with a fold-free line search; the kept bow-tie cells and min-Jacobian 0 are resolved here | 0 flips + residual 0 on sphere/torus/cube at both resolutions | **met (gated)** behind `FQ_P4_EARLY` (with `FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1`): DSU-reduced-variable log-barrier L-BFGS with candidate transition search/retry (nullspace sampling, up to 64 candidates, deterministic budgets). All 10 rows (sphere/torus 16x8+64x32 and welded cube, field+MIQ) reach P4 post flips=0 with maxres 0..3.6e-15 and final cut UV flips=0/224, 0/256, 0/3968, 0/12; downstream float-UV propagation residual <=4.1e-6. Default path unchanged; `test_quadremesh` covers all 10 hard-seam rows. |
-| P5 | Seam-aware extraction | QEx-style tracing / canonical seam cell keys so a quad straddling a seam is emitted once | closed manifold; `chi = 2/0/-2`; interior valence 4 except cones | **met (gated)** behind `FQ_QEX=1` with `FQ_CONECUT=1 FQ_HARD_SEAM=1` (closed fixtures also `FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`): discrete conformal vertex-scaling metric + cut-disk development for closed `chi != 0` (developed seam rotations overwrite topology `k`); closed genus>0 uses cone-spanning disk cut graph (no MIQ/non-MIQ cut workaround); LSCM + all-zero `k` for `chi=0`; exact unit-cell pullback for closed manifolds, boundary-aware grid extraction + surface-projected scaled-Jacobian shape polish for open manifolds. All 12 closed rows pass Phase 6 topology/quality criteria; open plane/cylinder/disk fixtures have P5 rows with valid manifold all-quad output and quality non-regression. Legacy QEx tracer fallback and obsolete experimental A/B flags retired (2026-12-18); default path unchanged. |
+| P5 | Seam-aware extraction | QEx-style tracing / canonical seam cell keys so a quad straddling a seam is emitted once | closed manifold; `chi = 2/0/-2`; interior valence 4 except cones | **met (gated)** behind `geomlib_quadremesh_params.field_p5=1` (and `use_miq=1` for MIQ): discrete conformal vertex-scaling metric + cut-disk development for closed `chi != 0` (developed seam rotations overwrite topology `k`); closed genus>0 uses cone-spanning disk cut graph (no MIQ/non-MIQ cut workaround); LSCM + all-zero `k` for `chi=0`; exact unit-cell pullback for closed manifolds, boundary-aware grid extraction + surface-projected scaled-Jacobian shape polish for open manifolds. All 12 closed rows pass Phase 6 topology/quality criteria; open plane/cylinder/disk fixtures have P5 rows with valid manifold all-quad output and quality non-regression. Legacy QEx tracer fallback and obsolete experimental A/B flags retired (2026-12-18); default path unchanged. |
 | P6 | Decision | Full-table comparison against the pairing path | default only if every criterion holds, else flag + documented gap | **done (keep opt-in)** `field_bench --p5 --time`: closed manifold + chi + 0 flips, irregular=cones (`8/8/0/0/8/8`), mean Jacobian >= pairing and min Jacobian > 0.2 pass on all 12 closed rows; runtime improved to 0.05-2.75 s (was 0.22-9.37 s) and is below/near the field path on most rows but still above pairing (0.000-0.043 s). Open manifold fixtures (plane/cylinder/disk) now have P5 rows with valid manifold all-quad output and shape-polish quality non-regression. Pairing path remains default. |
 
 ### Results (2026-12-15)
@@ -149,7 +149,7 @@ then the seamless variables.
   improve). The legacy QEx tracer fallback and obsolete experimental A/B flags
   were retired on 2026-12-18 (gated PB rejection now reports rejection;
   default path unchanged). Measured
-  (`FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1 FQ_P4_EARLY=1 FQ_QEX=1`,
+  (`field_p5=1`, with `use_miq=1` for MIQ,
   field/MIQ): sphere-16x8 Q=146/132 chi=2 irr=8/8; sphere-64x32 Q=2386/2400
   chi=2 irr=8/8; torus-16x8 Q=216/272 chi=0 irr=0/0; torus-64x32 Q=680/1380
   chi=0 irr=0/0; cube Q=62/82 chi=2 irr=8/8; genus-2 Q=4996/4980 chi=-2
@@ -174,7 +174,7 @@ then the seamless variables.
   closedness, expected chi and cone counts. The open/non-closed fixtures
   (cylinder, disk, plane) skip P5 in the benchmark; the gated path remains
   closed-manifold only, and the full five-flag invocation is required
-  (`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`).
+  (`field_p5=1`, with `use_miq=1` for MIQ).
   Default output is unchanged.
 - Regressions found and fixed on the way: the disk path opened a slit and lost
   its boundary (skip the interior cut graph on a disk, seed cone cuts from the
@@ -269,7 +269,7 @@ criterion and a stop rule.
 ## Current fast facts (2026-12-15)
 
 - MIQ field: sphere 73 -> 8 singular vertices (sum 8 = 4*chi, the minimum),
-  torus 104 -> 0. Opt-in (`FQ_MIQ=1`); residual energy sphere-64x32 102.2 vs
+  torus 104 -> 0. Opt-in (`use_miq=1`); residual energy sphere-64x32 102.2 vs
   36.5 for the power iteration (rough edges 516/11904 vs 160/11904).
 - Field pipeline output (default): sphere-16x8 70Q jac 0.066/0.625 bnd=78
   chi=0; sphere-64x32 1401Q jac 0.000/0.692 bnd=184, one boundary loop,

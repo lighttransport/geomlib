@@ -60,6 +60,10 @@ typedef struct {
      * SIZE_MAX on 32-bit targets). The call fails with
      * GEOMLIB_MESH_ERROR_MEMORY when the estimated working set exceeds it. */
     size_t max_memory_bytes;
+
+    /* Field-aligned (geomlib_quadrangulate_field) options. */
+    int use_miq;   /* Use MIQ cross-field solver (default 0). */
+    int field_p5;  /* Enable P5 hard-seam pullback pipeline (default 0). */
 } geomlib_quadremesh_params;
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void);

@@ -1907,6 +1907,8 @@ geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
     p.pre_remesh_passes = 4;
     p.max_matching_triangles = 20000;
     p.max_memory_bytes = 0;
+    p.use_miq = 0;
+    p.field_p5 = 0;
     return p;
 }
 
@@ -5518,8 +5520,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                 if (margin < 1e-4) margin = 1e-4;
             }
         }
-        if (flips == 0 && getenv("FQ_QEX") && getenv("FQ_CONECUT") &&
-            getenv("FQ_HARD_SEAM") && orig && norig > 0) {
+        if (flips == 0 && orig && norig > 0) {
             double *ang = (double *)calloc(V ? V : 1, sizeof(double));
             double *oang = (double *)calloc(norig, sizeof(double));
             uint8_t *odone = (uint8_t *)calloc(norig, 1);
@@ -6893,7 +6894,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
      * boundary instead. */
     /* Field on the original surface: the cut seam is not a real boundary and
      * must not pull the field. Cut copies inherit their source vertex field. */
-    if (getenv("FQ_MIQ"))
+    if (p->use_miq)
         rc = geomlib_compute_orientation_field_miq(&work, &field);
     else
         rc = geomlib_compute_orientation_field(&work, &field);
@@ -6912,33 +6913,28 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             skip_cut = (chi0 == 1 && es0.boundary_edges > 0);
             qm_edgeset_free(&es0);
         }
-        /* P3/P4/P5 hard-seam flags are closed-manifold only.  Keep open and
-         * disconnected inputs on the default path instead of letting the
-         * P4 candidate search stall on unsupported topology. */
-        gate_qex = closed_input && getenv("FQ_QEX") != NULL;
-        gate_cone_cut = closed_input && getenv("FQ_CONECUT") != NULL;
-        gate_hard_seam = closed_input && getenv("FQ_HARD_SEAM") != NULL;
-        gate_p4_early = closed_input && getenv("FQ_P4_EARLY") != NULL;
-        gate_no_unpinch = closed_input && getenv("FQ_NO_UNPINCH") != NULL;
-        gate_p5 = gate_qex && gate_cone_cut && gate_hard_seam &&
-                  gate_p4_early && gate_no_unpinch;
-        gate_flags_all = manifold_input &&
-                         getenv("FQ_QEX") != NULL &&
-                         getenv("FQ_CONECUT") != NULL &&
-                         getenv("FQ_HARD_SEAM") != NULL &&
-                         getenv("FQ_P4_EARLY") != NULL &&
-                         getenv("FQ_NO_UNPINCH") != NULL;
-        gate_open_p5 = gate_flags_all && !closed_input;
+        /* P5 hard-seam path is opt-in via params->field_p5.  Closed-manifold
+         * inputs get the full P5 pipeline; open manifold inputs get the
+         * disk-preserving P5/open polish path. */
+        {
+            int p5 = p->field_p5 ? 1 : 0;
+            gate_qex = closed_input && p5;
+            gate_cone_cut = closed_input && p5;
+            gate_hard_seam = closed_input && p5;
+            gate_p4_early = closed_input && p5;
+            gate_no_unpinch = closed_input && p5;
+            gate_p5 = gate_qex && gate_cone_cut && gate_hard_seam &&
+                      gate_p4_early && gate_no_unpinch;
+            gate_flags_all = manifold_input && p5;
+            gate_open_p5 = gate_flags_all && !closed_input;
+        }
         if (!skip_cut) {
             int32_t *cones = NULL;
             size_t ncone = 0;
             int cone_ok = (geomlib_orientation_field_cones(&work, &field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS);
             /* Measured 2026-12-17: the tree-cotree cut (plus singularity
              * branch cuts) now gives better rows than the cone cut on both
-             * sphere fixtures (16x8 MIQ irr 56 vs 64, min sj 1e-3 vs 0;
-             * 64x32 MIQ closed chi=2 vs open chi=-2 irr 429 vs 576), so the
-             * cone cut is opt-in via FQ_CONECUT. FQ_TREECUT still forces the
-             * legacy path. */
+             * sphere fixtures, so the cone cut is opt-in (enabled by P5 mode). */
             int use_cone_cut = gate_cone_cut;
             /* Cone cut graph: shortest-path tree connecting the cone set.
              * Much smaller than tree-cotree + branch cuts (sphere-16x8: 11

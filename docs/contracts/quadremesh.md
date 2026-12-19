@@ -180,7 +180,7 @@ for large inputs.
   geometrically twisted (bow-tie) cells kept for patch connectivity, so the
   minimum scaled Jacobian can be 0 even though `geomlib_quadmesh_validate`
   passes. The gated P5 unit-cell pullback path
-  (`FQ_QEX=1 FQ_CONECUT=1 FQ_HARD_SEAM=1 FQ_NO_UNPINCH=1 FQ_P4_EARLY=1`, all
+  (`field_p5=1` (and `use_miq=1` for MIQ), all
   five required on the tested closed fixtures) produces closed manifold output
   and now meets the Phase 6 topology and quality criteria on all 12 closed
   field/MIQ rows (irregular count matches the cones `8/8/0/0/8/8`, mean scaled
@@ -322,7 +322,7 @@ Next steps to finish it:
 ## Field benchmark refresh (2026-12-15)
 
 `tools/quad_compare/field_bench` now prints the pairing path, the field
-pipeline with the default field and with the MIQ field (`FQ_MIQ=1`), the field
+pipeline with the default field and with the MIQ field (`use_miq=1`), the field
 diagnostics (cones, quarter index sum, rough edges above 20 degrees, residual
 energy, cone-cut edges) and the patch topology (boundary loops, closed, Euler).
 Fixtures: welded cube, sphere 16x8/64x32, torus 16x8/64x32, cylinder, a curved
@@ -353,7 +353,7 @@ non-manifold edges, Euler characteristic):
 | genus-2 | pair | 2368 (+1112) | 0.223/0.770 | 0.00206 | 0.016(0.190) | 981 | 0 | 0 | 0 | -2 |
 | genus-2 | field | 1124 | 0.000/0.710 | 0.00053 | 2.174(2.324) | 0 | 596 | 14 | 0 | -15 |
 
-MIQ field rows (`FQ_MIQ=1`, same metrics):
+MIQ field rows (`use_miq=1`, same metrics):
 
 | Fixture | Quads | Jacobian min/mean | Planarity | Hausdorff | Bnd | Loops | Chi |
 |---|---|---|---|---|---|---|---|

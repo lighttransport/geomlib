@@ -309,10 +309,12 @@ static void run(const Fixture &fx, bool include_p5, bool timing) {
     if (geomlib_compute_orientation_field(&fx.mesh, &of) == GEOMLIB_MESH_SUCCESS) {
         plain = measure_field(fx.mesh, of);
         q = {};
-        unsetenv("FQ_MIQ");
+        geomlib_quadremesh_params pf = p;
+        pf.use_miq = 0;
+        pf.field_p5 = 0;
         {
             auto t0 = std::chrono::steady_clock::now();
-            int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
+            int frc = geomlib_quadrangulate_field(&fx.mesh, &pf, &q);
             auto t1 = std::chrono::steady_clock::now();
             double sec = std::chrono::duration<double>(t1 - t0).count();
             if (timing)
@@ -334,10 +336,12 @@ static void run(const Fixture &fx, bool include_p5, bool timing) {
     if (geomlib_compute_orientation_field_miq(&fx.mesh, &mf) == GEOMLIB_MESH_SUCCESS) {
         miq = measure_field(fx.mesh, mf);
         q = {};
-        setenv("FQ_MIQ", "1", 1);
+        geomlib_quadremesh_params pm = p;
+        pm.use_miq = 1;
+        pm.field_p5 = 0;
         {
             auto t0 = std::chrono::steady_clock::now();
-            int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
+            int frc = geomlib_quadrangulate_field(&fx.mesh, &pm, &q);
             auto t1 = std::chrono::steady_clock::now();
             double sec = std::chrono::duration<double>(t1 - t0).count();
             if (timing)
@@ -351,7 +355,6 @@ static void run(const Fixture &fx, bool include_p5, bool timing) {
                 std::printf("%-14s field-miq (failed rc=%d)\n", fx.name.c_str(), frc);
             }
         }
-        unsetenv("FQ_MIQ");
     }
     geomlib_orientation_field_free(&mf);
 
@@ -366,15 +369,8 @@ static void run_p5(const Fixture &fx, bool use_miq, const FieldStats *fs,
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     geomlib_quadmesh q = {};
     const char *path = use_miq ? "p5-miq" : "p5";
-    /* Full closed-fixture P5 gate from plan.md/docs: the three core flags plus
-     * P4 early and no-unpinch; without them sphere/torus fall back to legacy. */
-    setenv("FQ_QEX", "1", 1);
-    setenv("FQ_HARD_SEAM", "1", 1);
-    setenv("FQ_CONECUT", "1", 1);
-    setenv("FQ_P4_EARLY", "1", 1);
-    setenv("FQ_NO_UNPINCH", "1", 1);
-    if (use_miq) setenv("FQ_MIQ", "1", 1);
-    else unsetenv("FQ_MIQ");
+    p.use_miq = use_miq ? 1 : 0;
+    p.field_p5 = 1;
     auto t0 = std::chrono::steady_clock::now();
     int frc = geomlib_quadrangulate_field(&fx.mesh, &p, &q);
     auto t1 = std::chrono::steady_clock::now();
@@ -389,12 +385,6 @@ static void run_p5(const Fixture &fx, bool use_miq, const FieldStats *fs,
     } else {
         std::printf("%-14s %-9s (failed rc=%d)\n", fx.name.c_str(), path, frc);
     }
-    unsetenv("FQ_MIQ");
-    unsetenv("FQ_QEX");
-    unsetenv("FQ_HARD_SEAM");
-    unsetenv("FQ_CONECUT");
-    unsetenv("FQ_P4_EARLY");
-    unsetenv("FQ_NO_UNPINCH");
 }
 
 int main(int argc, char **argv) {

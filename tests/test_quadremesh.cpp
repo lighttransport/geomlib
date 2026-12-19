@@ -641,10 +641,9 @@ static void test_field_quadrangulation(void)
 static void run_hard_seam_fixture(const char *label, const geomlib_trimesh *mesh,
                                   int use_miq)
 {
-    if (use_miq) setenv("FQ_MIQ", "1", 1);
-    else unsetenv("FQ_MIQ");
-
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.use_miq = use_miq ? 1 : 0;
+    p.field_p5 = 1;
     geomlib_quadmesh out = {};
     FILE *cap = std::tmpfile();
     int saved_fd = -1;
@@ -713,10 +712,6 @@ static void run_hard_seam_fixture(const char *label, const geomlib_trimesh *mesh
 
 static void test_hard_seam_p4(void)
 {
-    setenv("FQ_NO_UNPINCH", "1", 1);
-    setenv("FQ_HARD_SEAM", "1", 1);
-    setenv("FQ_CONECUT", "1", 1);
-    setenv("FQ_P4_EARLY", "1", 1);
     setenv("FQ_DEBUG", "1", 1);
 
     geomlib_trimesh sphere16, sphere64, torus16, torus64;
@@ -741,12 +736,7 @@ static void test_hard_seam_p4(void)
             run_hard_seam_fixture(label, meshes[i], miq);
         }
     }
-    unsetenv("FQ_MIQ");
     unsetenv("FQ_DEBUG");
-    unsetenv("FQ_P4_EARLY");
-    unsetenv("FQ_CONECUT");
-    unsetenv("FQ_HARD_SEAM");
-    unsetenv("FQ_NO_UNPINCH");
 
     geomlib_trimesh_free(&sphere16);
     geomlib_trimesh_free(&sphere64);
@@ -761,10 +751,9 @@ static void test_hard_seam_p4(void)
 static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
                            int use_miq, int expected_chi, size_t expected_irr)
 {
-    if (use_miq) setenv("FQ_MIQ", "1", 1);
-    else unsetenv("FQ_MIQ");
-
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.use_miq = use_miq ? 1 : 0;
+    p.field_p5 = 1;
     geomlib_quadmesh out = {};
     FILE *cap = std::tmpfile();
     int saved_fd = -1;
@@ -838,11 +827,6 @@ static void transform_fixture(geomlib_trimesh *m, float scale, float angle)
 
 static void test_hard_seam_p5(void)
 {
-    setenv("FQ_NO_UNPINCH", "1", 1);
-    setenv("FQ_HARD_SEAM", "1", 1);
-    setenv("FQ_CONECUT", "1", 1);
-    setenv("FQ_P4_EARLY", "1", 1);
-    setenv("FQ_QEX", "1", 1);
     setenv("FQ_DEBUG", "1", 1);
 
     geomlib_trimesh sphere16, sphere64, torus16, torus64;
@@ -890,13 +874,7 @@ static void test_hard_seam_p5(void)
         geomlib_trimesh_free(&torus_xf);
     }
 
-    unsetenv("FQ_MIQ");
     unsetenv("FQ_DEBUG");
-    unsetenv("FQ_QEX");
-    unsetenv("FQ_P4_EARLY");
-    unsetenv("FQ_CONECUT");
-    unsetenv("FQ_HARD_SEAM");
-    unsetenv("FQ_NO_UNPINCH");
 
     geomlib_trimesh_free(&sphere16);
     geomlib_trimesh_free(&sphere64);
@@ -909,26 +887,11 @@ static void test_hard_seam_p5(void)
 static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
 {
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadremesh_params p5 = p;
+    p5.field_p5 = 1;
     geomlib_quadmesh base = {}, gated = {};
-    int rc0, rc1;
-    unsetenv("FQ_MIQ");
-    unsetenv("FQ_QEX");
-    unsetenv("FQ_HARD_SEAM");
-    unsetenv("FQ_CONECUT");
-    unsetenv("FQ_P4_EARLY");
-    unsetenv("FQ_NO_UNPINCH");
-    rc0 = geomlib_quadrangulate_field(mesh, &p, &base);
-    setenv("FQ_QEX", "1", 1);
-    setenv("FQ_HARD_SEAM", "1", 1);
-    setenv("FQ_CONECUT", "1", 1);
-    setenv("FQ_P4_EARLY", "1", 1);
-    setenv("FQ_NO_UNPINCH", "1", 1);
-    rc1 = geomlib_quadrangulate_field(mesh, &p, &gated);
-    unsetenv("FQ_QEX");
-    unsetenv("FQ_HARD_SEAM");
-    unsetenv("FQ_CONECUT");
-    unsetenv("FQ_P4_EARLY");
-    unsetenv("FQ_NO_UNPINCH");
+    int rc0 = geomlib_quadrangulate_field(mesh, &p, &base);
+    int rc1 = geomlib_quadrangulate_field(mesh, &p5, &gated);
 
     char name[160];
     std::snprintf(name, sizeof(name), "%s: default open field path succeeds", label);
