@@ -5471,8 +5471,9 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
         if (nvar > 0) {
             double mu = 1.0, margin = 0.05;
             int st, maxst = 40;
-            fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-3, verbose,
-                        &E, &mind, &flips);
+            if (flips > 0)
+                fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-3, verbose,
+                            &E, &mind, &flips);
             {
                 size_t t9, nc = 0;
                 double *pos = (double *)malloc((T ? T : 1) * sizeof(double));
