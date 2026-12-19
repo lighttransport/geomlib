@@ -496,7 +496,8 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
         if (push_rc != GEOMLIB_MESH_SUCCESS) { rc = push_rc; goto orient_cleanup; }
         rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, 2 * V, 2 * V, &A);
         if (rc != GEOMLIB_SPARSE_SUCCESS) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
-        sp.tolerance = 1e-6;
+        sp.tolerance = 1e-3;
+        sp.max_iterations = 200;
         /* Power iteration psi <- normalize((Lc + mu)^-1 mu psi). It converges
          * to the smoothest unit field allowed by the connection, i.e. the
          * smallest eigenvector of the connection Laplacian. */
