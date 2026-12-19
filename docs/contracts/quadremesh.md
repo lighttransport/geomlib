@@ -106,7 +106,9 @@ safe, no external dependencies.
 `params->max_memory_bytes` is a hard cap on the remeshing working set
 (0 = 10 GiB; 32-bit targets are capped at `SIZE_MAX`). It is checked against a
 conservative per-triangle bound before any allocation and the call returns
-`GEOMLIB_MESH_ERROR_MEMORY` when the input cannot fit.
+`GEOMLIB_MESH_ERROR_MEMORY` when the input cannot fit. The field-aligned
+pipeline (`geomlib_quadrangulate_field`, including the P5 path) enforces the
+same cap before doing any work and zeroes the output on rejection.
 
 ## Performance and memory
 
@@ -193,8 +195,11 @@ for large inputs.
   cylinder get substantial shape-polish improvements; plane keeps the default
   patch because the flat grid is already scale-degenerate for the shape metric).
   The legacy QEx tracer fallback and obsolete experimental A/B flags were
-  retired (2026-12-18); a pullback rejection now reports rejection without
-  falling back, and the default path is unchanged. Run
+  retired (2026-12-18); a pullback rejection falls through to the legacy
+  extraction. `geomlib_quadrangulate_field` validates its final output before
+  returning success: if a P5 output fails validation it retries once with
+  `field_p5=0`, and otherwise returns an error with an empty output rather
+  than returning an invalid mesh. The default path is unchanged. Run
   `field_bench --p5 --time` to reproduce the table below.
 
 ## Field-aligned quadrangulation (experimental)
@@ -1031,6 +1036,55 @@ class); against that baseline P5 is non-regressive (`0.05-2.75s` vs prior P5
 different algorithm) remains faster, so P5 stays opt-in. Open manifold
 fixtures (plane/cylinder/disk) are supported by the gated P5 path with
 quality-non-regression tests. No default behavior changes.
+
+### P5 quality/robustness regression coverage (2026-12-19)
+
+`test_quadremesh` now covers the remaining P5 robustness matrix with
+deterministic procedural fixtures:
+
+- **Closed curved/large/rough:** rough 64x32 sphere (radial multi-frequency
+  perturbation) for field and MIQ; existing sphere-64x32, torus-64x32, cube
+  and rough 32x16 rows remain covered. All assert valid closed manifold
+  all-quad output, expected chi, irregular count = cone count, min scaled
+  Jacobian > 0.2 and (for the new rows) mean >= pairing.
+- **Hard genus > 0:** perturbed genus-2 (anisotropic `x *= 1.08`) for field
+  and MIQ; higher-resolution genus-2 obtained by deterministic 1-to-4 midpoint
+  subdivision (23,392 triangles) for field. Both assert chi = -2, 8 irregular
+  vertices, closed manifold all-quad output, min Jacobian > 0.2 and mean >=
+  pairing.
+- **Open/boundary:** explicit curved annulus with two boundary loops (field
+  and MIQ), curved cone disk with four field cones (field and MIQ), transformed
+  curved disk, plus existing plane/cylinder/disk rows. Tests assert valid
+  manifold all-quad output, boundary-loop count, topology preservation and
+  quality non-regression. Open cone-cut tests add the annulus and cone disk,
+  verify boundary vertices occur on the cut graph for non-disk fixtures, and
+  cover synthetic interior cones on all open fixtures.
+- **Degenerate/topology:** single triangle, small square, disconnected squares,
+  sliver strip, tetrahedron, non-manifold edge, bow-tie vertex and mixed
+  open/closed components exercised with all four `(field_p5, use_miq)`
+  combinations. Each call must either return valid manifold all-quad output or
+  reject with a nonzero status and empty output; partial/invalid output is
+  rejected by the test.
+- **Invariance:** Euclidean rotate/scale/translate coverage extended from
+  sphere-16x8/torus-16x8 to sphere-64x32, genus-2 and an open curved disk,
+  preserving closedness/topology/cone-count/quality gates.
+- **Determinism/memory/API:** bit-identical repeated runs for closed sphere,
+  open annulus and genus-2 (field and MIQ), default path equals explicit
+  `field_p5=0/use_miq=0`, and the memory cap rejects oversized field/P5
+  requests with an empty output.
+- **Safe fallback:** a small smooth warp of genus-2 that breaks the current
+  P5 extraction is detected by output validation and retried without P5; the
+  test asserts the fallback is triggered and still returns a valid all-quad
+  patch. Stronger shape/topology perturbations may therefore fall back to the
+  open default field patch instead of closed P5 output; they are documented as
+  unsupported for closed P5 rather than accepted as invalid output.
+
+Two root-cause fixes came out of this coverage: `geomlib_quadrangulate_field`
+now enforces `max_memory_bytes` and validates/falls back on invalid output, and
+the open cone-aware cut graph (`geomlib_cut_graph_through_cones`) now seeds
+boundary anchors per connected component and attaches a single-ring fan cone
+to its boundary neighbor when no interior spur exists. The full regression
+target currently takes about 80 s (the 23k-triangle genus-2 P5 row dominates).
 
 ## Baseline Comparisons
 
