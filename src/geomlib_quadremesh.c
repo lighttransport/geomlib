@@ -5319,6 +5319,8 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
     double *vox = NULL, *voy = NULL, *fx = NULL, *fy = NULL;
     double *z = NULL, *uvx = NULL, *uvy = NULL;
     double *t00 = NULL, *t01 = NULL, *t10 = NULL, *t11 = NULL, *tarea = NULL;
+    uint8_t *pin_mask = NULL;
+    double *pin_tx = NULL, *pin_ty = NULL;
     fq_p4_ctx ctx;
     size_t nvar = 0;
     int verbose = getenv("FQ_DEBUG") != NULL;
@@ -5345,8 +5347,6 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
         !uvx || !uvy || !t00 || !t01 || !t10 || !t11 || !tarea)
         goto cleanup;
 
-    uint8_t *pin_mask = NULL;
-    double *pin_tx = NULL, *pin_ty = NULL;
     size_t npin = 0;
     for (s = 0; s < nsvert; ++s) root_var[s] = -1;
     for (s = 0; s < nsvert; ++s) {
@@ -6864,6 +6864,15 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     if (!input || !output || !input->vertices || !input->indices || input->triangle_count == 0)
         return GEOMLIB_MESH_ERROR_INVALID;
     memset(output, 0, sizeof(*output));
+
+    /* Honor the same conservative working-set cap as the pairing path so
+     * oversized field-remesh requests fail before allocating large arrays. */
+    {
+        size_t cap = p->max_memory_bytes;
+        if (!cap) cap = sizeof(size_t) >= 8 ? ((size_t)10 << 30) : (size_t)-1;
+        if (input->triangle_count > cap / QM_BYTES_PER_TRIANGLE)
+            return GEOMLIB_MESH_ERROR_MEMORY;
+    }
 
     rc = qm_copy_trimesh(input, &work);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -12855,6 +12864,26 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
         free(locked);
         free(cs);
+    }
+
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats vst;
+        int vrc = geomlib_quadmesh_validate(output, &vst);
+        if (vrc != GEOMLIB_MESH_SUCCESS) {
+            if (getenv("FQ_DEBUG"))
+                fprintf(stderr, "fq: output validation failed rc=%d; %s\n", vrc,
+                        p->field_p5 ? "retrying without P5" : "rejecting");
+            geomlib_quadmesh_free(output);
+            if (p->field_p5) {
+                geomlib_quadremesh_params fb = *p;
+                fb.field_p5 = 0;
+                rc = geomlib_quadrangulate_field(input, &fb, output);
+                goto done;
+            }
+            rc = vrc == GEOMLIB_MESH_ERROR_DEGENERATE
+                     ? GEOMLIB_MESH_ERROR_DEGENERATE
+                     : GEOMLIB_MESH_ERROR_INVALID;
+        }
     }
 
 done:
