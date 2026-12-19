@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 #include <cmath>
@@ -81,6 +82,83 @@ static geomlib_trimesh make_torus(float R, float r, int nu, int nv)
             geomlib_trimesh_add_triangle(&m, b, d, c);
         }
     return m;
+}
+
+static geomlib_trimesh make_rough_sphere(int segments, int rings, float amp)
+{
+    geomlib_trimesh s;
+    geomlib_create_sphere(&s, 1.0f, segments, rings);
+    for (size_t i = 0; i < s.vertex_count; ++i) {
+        geomlib_vec3 p = s.vertices[i];
+        float d = 1.0f + amp * (0.6f * std::sin(5.1f * p.x + 1.3f) *
+                                std::cos(4.7f * p.y) +
+                                0.4f * std::sin(6.3f * p.z));
+        s.vertices[i] = geomlib_vec3_mul(p, d);
+    }
+    return s;
+}
+
+static geomlib_trimesh make_annulus_fixture(int rings, int sectors,
+                                            float rin, float rout, float amp)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, (size_t)rings * sectors,
+                         (size_t)2 * (rings - 1) * sectors);
+    for (int r = 0; r < rings; ++r) {
+        float rad = rin + (rout - rin) * (float)r / (float)(rings - 1);
+        for (int s = 0; s < sectors; ++s) {
+            float a = 6.2831853f * (float)s / (float)sectors;
+            float z = amp * std::sin(2.0f * a) * rad;
+            geomlib_trimesh_add_vertex(&t,
+                geomlib_vec3_create(rad * std::cos(a), rad * std::sin(a), z),
+                NULL, NULL);
+        }
+    }
+    for (int r = 0; r < rings - 1; ++r) {
+        for (int s = 0; s < sectors; ++s) {
+            uint32_t a = (uint32_t)(r * sectors + s);
+            uint32_t b = (uint32_t)(r * sectors + (s + 1) % sectors);
+            uint32_t c = (uint32_t)((r + 1) * sectors + (s + 1) % sectors);
+            uint32_t d = (uint32_t)((r + 1) * sectors + s);
+            geomlib_trimesh_add_triangle(&t, a, b, c);
+            geomlib_trimesh_add_triangle(&t, a, c, d);
+        }
+    }
+    return t;
+}
+
+static geomlib_trimesh make_cone_disk_fixture(int rings, int sectors, float height)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, (size_t)(1 + rings * sectors),
+                         (size_t)(sectors + 2 * (rings - 1) * sectors));
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 0.0f, height),
+                               NULL, NULL);
+    for (int r = 1; r <= rings; ++r) {
+        float rad = (float)r / (float)rings;
+        float z = height * (1.0f - rad);
+        for (int s = 0; s < sectors; ++s) {
+            float a = 6.2831853f * (float)s / (float)sectors;
+            geomlib_trimesh_add_vertex(&t,
+                geomlib_vec3_create(rad * std::cos(a), rad * std::sin(a), z),
+                NULL, NULL);
+        }
+    }
+    for (int s = 0; s < sectors; ++s) {
+        uint32_t b = (uint32_t)(1 + s), c = (uint32_t)(1 + (s + 1) % sectors);
+        geomlib_trimesh_add_triangle(&t, 0, b, c);
+    }
+    for (int r = 1; r < rings; ++r) {
+        for (int s = 0; s < sectors; ++s) {
+            uint32_t a = (uint32_t)(1 + (r - 1) * sectors + s);
+            uint32_t b = (uint32_t)(1 + (r - 1) * sectors + (s + 1) % sectors);
+            uint32_t c = (uint32_t)(1 + r * sectors + (s + 1) % sectors);
+            uint32_t d = (uint32_t)(1 + r * sectors + s);
+            geomlib_trimesh_add_triangle(&t, a, b, c);
+            geomlib_trimesh_add_triangle(&t, a, c, d);
+        }
+    }
+    return t;
 }
 
 static geomlib_trimesh make_disk_fixture(int rings, int sectors)
@@ -148,6 +226,188 @@ static geomlib_trimesh make_genus2_fixture(void)
     geomlib_trimesh_init(&out, 0, 0);
     if (geomlib_sdf_extract_surface(&sdf, &out) != GEOMLIB_MESH_SUCCESS)
         std::fprintf(stderr, "genus-2 fixture extraction failed\n");
+    return out;
+}
+
+/* Deterministic 1-to-4 midpoint subdivision for making a denser fixture
+ * without changing its shape or topology. */
+static geomlib_trimesh subdivide_midpoint(const geomlib_trimesh &m)
+{
+    struct Edge {
+        uint64_t key;
+        uint32_t a, b;
+    };
+    std::vector<Edge> edges;
+    edges.reserve(m.triangle_count * 3);
+    for (size_t t = 0; t < m.triangle_count; ++t) {
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = m.indices[3 * t + (size_t)k];
+            uint32_t b = m.indices[3 * t + (size_t)(k + 1) % 3];
+            if (a > b) std::swap(a, b);
+            edges.push_back({((uint64_t)a << 32) | b, a, b});
+        }
+    }
+    std::sort(edges.begin(), edges.end(),
+              [](const Edge &x, const Edge &y) { return x.key < y.key; });
+    edges.erase(std::unique(edges.begin(), edges.end(),
+                            [](const Edge &x, const Edge &y) {
+                                return x.key == y.key;
+                            }),
+                edges.end());
+    geomlib_trimesh out;
+    geomlib_trimesh_init(&out, m.vertex_count + edges.size(),
+                         m.triangle_count * 4);
+    for (size_t i = 0; i < m.vertex_count; ++i)
+        geomlib_trimesh_add_vertex(&out, m.vertices[i], NULL, NULL);
+    for (const Edge &e : edges) {
+        geomlib_vec3 mid = geomlib_vec3_mul(
+            geomlib_vec3_add(m.vertices[e.a], m.vertices[e.b]), 0.5f);
+        geomlib_trimesh_add_vertex(&out, mid, NULL, NULL);
+    }
+    auto mid_id = [&](uint32_t a, uint32_t b) -> uint32_t {
+        if (a > b) std::swap(a, b);
+        uint64_t key = ((uint64_t)a << 32) | b;
+        auto it = std::lower_bound(
+            edges.begin(), edges.end(), key,
+            [](const Edge &e, uint64_t k) { return e.key < k; });
+        return (uint32_t)(m.vertex_count + (size_t)(it - edges.begin()));
+    };
+    for (size_t t = 0; t < m.triangle_count; ++t) {
+        uint32_t a = m.indices[3 * t];
+        uint32_t b = m.indices[3 * t + 1];
+        uint32_t c = m.indices[3 * t + 2];
+        uint32_t ab = mid_id(a, b), bc = mid_id(b, c), ca = mid_id(c, a);
+        geomlib_trimesh_add_triangle(&out, a, ab, ca);
+        geomlib_trimesh_add_triangle(&out, ab, b, bc);
+        geomlib_trimesh_add_triangle(&out, ca, bc, c);
+        geomlib_trimesh_add_triangle(&out, ab, bc, ca);
+    }
+    return out;
+}
+
+static void append_trimesh(geomlib_trimesh *dst, const geomlib_trimesh *src)
+{
+    uint32_t base = (uint32_t)dst->vertex_count;
+    for (size_t i = 0; i < src->vertex_count; ++i)
+        geomlib_trimesh_add_vertex(dst, src->vertices[i], NULL, NULL);
+    for (size_t t = 0; t < src->triangle_count; ++t)
+        geomlib_trimesh_add_triangle(dst, base + src->indices[3 * t],
+                                     base + src->indices[3 * t + 1],
+                                     base + src->indices[3 * t + 2]);
+}
+
+static geomlib_trimesh make_single_triangle(void)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 3, 1);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(1.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 1.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 2);
+    return t;
+}
+
+static geomlib_trimesh make_small_square(float x)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 4, 2);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(x, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(x + 1.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(x + 1.0f, 0.0f, 1.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(x, 0.0f, 1.0f), NULL, NULL);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&t, 0, 2, 3);
+    return t;
+}
+
+static geomlib_trimesh make_two_disjoint_squares(void)
+{
+    geomlib_trimesh a = make_small_square(0.0f);
+    geomlib_trimesh b = make_small_square(3.0f);
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 8, 4);
+    append_trimesh(&t, &a);
+    append_trimesh(&t, &b);
+    geomlib_trimesh_free(&a);
+    geomlib_trimesh_free(&b);
+    return t;
+}
+
+static geomlib_trimesh make_sliver_strip(int n)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, (size_t)(n + 1) * 2, (size_t)n * 2);
+    for (int i = 0; i <= n; ++i) {
+        geomlib_trimesh_add_vertex(&t, geomlib_vec3_create((float)i, 0.0f, 0.0f),
+                                   NULL, NULL);
+        geomlib_trimesh_add_vertex(&t,
+            geomlib_vec3_create((float)i,
+                                0.001f * (1.0f + 0.1f * std::sin((float)i)),
+                                0.0f), NULL, NULL);
+    }
+    for (int i = 0; i < n; ++i) {
+        uint32_t a = (uint32_t)(2 * i), b = a + 1, c = a + 2, d = a + 3;
+        geomlib_trimesh_add_triangle(&t, a, c, b);
+        geomlib_trimesh_add_triangle(&t, b, c, d);
+    }
+    return t;
+}
+
+static geomlib_trimesh make_tetrahedron_fixture(float cx)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 4, 4);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(cx + 1.0f, 1.0f, 1.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(cx + 1.0f, -1.0f, -1.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(cx - 1.0f, 1.0f, -1.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(cx - 1.0f, -1.0f, 1.0f), NULL, NULL);
+    geomlib_trimesh_add_triangle(&t, 0, 2, 1);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 3);
+    geomlib_trimesh_add_triangle(&t, 0, 3, 2);
+    geomlib_trimesh_add_triangle(&t, 1, 2, 3);
+    return t;
+}
+
+static geomlib_trimesh make_nonmanifold_edge_fixture(void)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 5, 3);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(1.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.5f, 1.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.5f, -1.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.5f, 0.0f, 1.0f), NULL, NULL);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&t, 0, 3, 1);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 4);
+    return t;
+}
+
+static geomlib_trimesh make_bowtie_fixture(void)
+{
+    geomlib_trimesh t;
+    geomlib_trimesh_init(&t, 5, 2);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(1.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, 1.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(-1.0f, 0.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_vertex(&t, geomlib_vec3_create(0.0f, -1.0f, 0.0f), NULL, NULL);
+    geomlib_trimesh_add_triangle(&t, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&t, 0, 3, 4);
+    return t;
+}
+
+static geomlib_trimesh make_mixed_open_closed_fixture(void)
+{
+    geomlib_trimesh disk = make_cone_disk_fixture(3, 8, 0.2f);
+    geomlib_trimesh tet = make_tetrahedron_fixture(4.0f);
+    geomlib_trimesh out;
+    geomlib_trimesh_init(&out, disk.vertex_count + tet.vertex_count,
+                         disk.triangle_count + tet.triangle_count);
+    append_trimesh(&out, &disk);
+    append_trimesh(&out, &tet);
+    geomlib_trimesh_free(&disk);
+    geomlib_trimesh_free(&tet);
     return out;
 }
 
@@ -749,7 +1009,8 @@ static void test_hard_seam_p4(void)
  * emitted quad complex is closed, manifold, consistently oriented, has the
  * expected Euler characteristic and only cone valence exceptions. */
 static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
-                           int use_miq, int expected_chi, size_t expected_irr)
+                           int use_miq, int expected_chi, size_t expected_irr,
+                           int check_pairing = 0)
 {
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     p.use_miq = use_miq ? 1 : 0;
@@ -807,6 +1068,23 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
         check(st.irregular_vertices == expected_irr, name);
         std::snprintf(name, sizeof(name), "%s: P5 min scaled Jacobian > 0.2", label);
         check(st.min_scaled_jacobian > 0.2f, name);
+        if (check_pairing) {
+            geomlib_quadremesh_params pp = geomlib_quadremesh_params_default();
+            geomlib_quadmesh pair = {};
+            int prc = geomlib_remesh_to_quads(mesh, &pp, &pair);
+            geomlib_quadmesh_stats pst = {};
+            int pvr = prc == GEOMLIB_MESH_SUCCESS
+                          ? geomlib_quadmesh_validate(&pair, &pst)
+                          : -1;
+            std::snprintf(name, sizeof(name), "%s: pairing reference succeeds", label);
+            check(prc == GEOMLIB_MESH_SUCCESS && pvr == GEOMLIB_MESH_SUCCESS, name);
+            if (pvr == GEOMLIB_MESH_SUCCESS) {
+                std::snprintf(name, sizeof(name),
+                              "%s: P5 mean scaled Jacobian >= pairing", label);
+                check(st.mean_scaled_jacobian >= pst.mean_scaled_jacobian - 1e-4f, name);
+            }
+            geomlib_quadmesh_free(&pair);
+        }
         geomlib_quadmesh_free(&out);
     }
 }
@@ -874,6 +1152,23 @@ static void test_hard_seam_p5(void)
         geomlib_trimesh_free(&torus_xf);
     }
 
+    /* Larger closed and genus-2 transform-invariance coverage. */
+    {
+        geomlib_trimesh sphere64_xf, genus2_xf;
+        geomlib_create_sphere(&sphere64_xf, 1.0f, 64, 32);
+        transform_fixture(&sphere64_xf, 0.65f, 0.4f);
+        genus2_xf = make_genus2_fixture();
+        transform_fixture(&genus2_xf, 0.8f, 0.9f);
+        for (int miq = 0; miq < 2; ++miq) {
+            run_p5_fixture(miq ? "sphere-64x32 xf MIQ" : "sphere-64x32 xf",
+                           &sphere64_xf, miq, 2, 8, 1);
+            run_p5_fixture(miq ? "genus-2 xf MIQ" : "genus-2 xf",
+                           &genus2_xf, miq, -2, 8, 1);
+        }
+        geomlib_trimesh_free(&sphere64_xf);
+        geomlib_trimesh_free(&genus2_xf);
+    }
+
     unsetenv("FQ_DEBUG");
 
     geomlib_trimesh_free(&sphere16);
@@ -884,11 +1179,13 @@ static void test_hard_seam_p5(void)
     geomlib_trimesh_free(&genus2);
 }
 
-static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
+static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh,
+                               size_t expected_loops = 0, int use_miq = 0)
 {
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     geomlib_quadremesh_params p5 = p;
     p5.field_p5 = 1;
+    p5.use_miq = use_miq ? 1 : 0;
     geomlib_quadmesh base = {}, gated = {};
     int rc0 = geomlib_quadrangulate_field(mesh, &p, &base);
     int rc1 = geomlib_quadrangulate_field(mesh, &p5, &gated);
@@ -911,12 +1208,19 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
           base.vertex_count == gated.vertex_count &&
           s0.euler_characteristic == s1.euler_characteristic &&
           s0.boundary_edges == s1.boundary_edges, name);
+    if (expected_loops > 0) {
+        size_t loops = quad_boundary_loops(gated);
+        std::snprintf(name, sizeof(name), "%s: P5 open output has %zu boundary loop(s)",
+                      label, expected_loops);
+        check(loops == expected_loops, name);
+    }
     std::snprintf(name, sizeof(name), "%s: P5 open shape polish does not regress quality", label);
     check(s1.min_scaled_jacobian >= s0.min_scaled_jacobian - 1e-4f &&
           s1.mean_scaled_jacobian >= s0.mean_scaled_jacobian - 1e-4f, name);
-    std::printf("%s: open P5 Q=%zu V=%zu chi=%d bnd=%zu jac %.3f/%.3f -> %.3f/%.3f\n",
+    std::printf("%s: open P5 Q=%zu V=%zu chi=%d bnd=%zu loops=%zu jac %.3f/%.3f -> %.3f/%.3f\n",
                 label, gated.quad_count, gated.vertex_count,
                 s1.euler_characteristic, s1.boundary_edges,
+                quad_boundary_loops(gated),
                 (double)s0.min_scaled_jacobian, (double)s0.mean_scaled_jacobian,
                 (double)s1.min_scaled_jacobian, (double)s1.mean_scaled_jacobian);
     geomlib_quadmesh_free(&base);
@@ -925,16 +1229,28 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh)
 
 static void test_hard_seam_open_p5(void)
 {
-    geomlib_trimesh plane, cylinder, disk;
+    geomlib_trimesh plane, cylinder, disk, annulus, cone_disk, disk_xf;
     geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
     geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
     disk = make_disk_fixture(6, 16);
-    run_open_gate_case("plane", &plane);
+    annulus = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
+    cone_disk = make_cone_disk_fixture(6, 16, 0.5f);
+    disk_xf = make_disk_fixture(6, 16);
+    transform_fixture(&disk_xf, 1.5f, 0.8f);
+    run_open_gate_case("plane", &plane, 1);
     run_open_gate_case("cylinder", &cylinder);
-    run_open_gate_case("disk", &disk);
+    run_open_gate_case("disk", &disk, 1);
+    run_open_gate_case("annulus", &annulus, 2);
+    run_open_gate_case("annulus MIQ", &annulus, 2, 1);
+    run_open_gate_case("cone-disk", &cone_disk, 1);
+    run_open_gate_case("cone-disk MIQ", &cone_disk, 1, 1);
+    run_open_gate_case("disk xf", &disk_xf, 1);
     geomlib_trimesh_free(&plane);
     geomlib_trimesh_free(&cylinder);
     geomlib_trimesh_free(&disk);
+    geomlib_trimesh_free(&annulus);
+    geomlib_trimesh_free(&cone_disk);
+    geomlib_trimesh_free(&disk_xf);
 }
 
 
@@ -972,11 +1288,17 @@ static void test_open_cone_cut_graph(void)
         if (rc == GEOMLIB_MESH_SUCCESS) {
             std::vector<uint8_t> on_seam(mesh->vertex_count, 0);
             for (size_t e = 0; e < ns; ++e) { on_seam[seams[2 * e]] = 1; on_seam[seams[2 * e + 1]] = 1; }
-            size_t missing = 0;
+            size_t missing = 0, seam_on_bnd = 0;
+            for (size_t e = 0; e < ns; ++e)
+                if (on_bnd[seams[2 * e]] || on_bnd[seams[2 * e + 1]]) ++seam_on_bnd;
             for (size_t v = 0; v < mesh->vertex_count; ++v)
                 if (cones[v] != 0 && !on_seam[v] && !on_bnd[v]) ++missing;
-            std::printf("%s: open cone cut ns=%zu missing=%zu\n", name, ns, missing);
+            std::printf("%s: open cone cut ns=%zu missing=%zu seam_bnd=%zu\n",
+                        name, ns, missing, seam_on_bnd);
             check(missing == 0, "open cone cut: every cone on seam or boundary");
+            if (ns > 0 && !expect_disk_cut)
+                check(seam_on_bnd > 0,
+                      "open cone cut: boundary vertices lie on the cut graph");
             geomlib_trimesh cut = {}; uint32_t *orig = NULL;
             rc = geomlib_cut_mesh(mesh, seams, ns, &cut, &orig);
             check(rc == GEOMLIB_MESH_SUCCESS, "open cone cut: cut succeeds");
@@ -1001,7 +1323,7 @@ static void test_open_cone_cut_graph(void)
         uint32_t pick = UINT32_MAX;
         for (size_t v = 0; v < mesh->vertex_count; ++v)
             if (!on_bnd[v]) { pick = (uint32_t)v; break; }
-        if (pick != UINT32_MAX && expect_disk_cut) {
+        if (pick != UINT32_MAX) {
             std::vector<int32_t> syn(mesh->vertex_count, 0);
             syn[pick] = 1;
             uint32_t *seams2 = NULL; size_t ns2 = 0;
@@ -1021,7 +1343,8 @@ static void test_open_cone_cut_graph(void)
                     std::sort(es2.begin(),es2.end()); es2.erase(std::unique(es2.begin(),es2.end()),es2.end());
                     long long chi2 = (long long)cut2.vertex_count - (long long)es2.size() + (long long)cut2.triangle_count;
                     std::printf("%s: synthetic cone ns=%zu chi=%lld\n", name, ns2, chi2);
-                    check(chi2 == 1, "open cone cut: synthetic cone preserves disk");
+                    if (expect_disk_cut)
+                        check(chi2 == 1, "open cone cut: synthetic cone preserves disk");
                     geomlib_trimesh_free(&cut2); free(orig2);
                 }
                 free(seams2);
@@ -1034,12 +1357,18 @@ static void test_open_cone_cut_graph(void)
     geomlib_trimesh plane; geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
     geomlib_trimesh cylinder; geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
     geomlib_trimesh disk = make_disk_fixture(6, 16);
+    geomlib_trimesh annulus = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
+    geomlib_trimesh cone_disk = make_cone_disk_fixture(6, 16, 0.5f);
     check_one("plane", &plane, true);
     check_one("cylinder", &cylinder, false); /* open non-disk fixture: cone-on-boundary coverage only */
     check_one("disk", &disk, true);
+    check_one("annulus", &annulus, false);
+    check_one("cone-disk", &cone_disk, true);
     geomlib_trimesh_free(&plane);
     geomlib_trimesh_free(&cylinder);
     geomlib_trimesh_free(&disk);
+    geomlib_trimesh_free(&annulus);
+    geomlib_trimesh_free(&cone_disk);
 }
 
 /* Stress/robustness: larger rougher closed mesh and an open mesh with an
@@ -1135,6 +1464,309 @@ static void test_p5_stress(void)
     geomlib_trimesh_free(&disk);
 }
 
+static bool quadmesh_equal(const geomlib_quadmesh &a, const geomlib_quadmesh &b)
+{
+    if (a.vertex_count != b.vertex_count || a.quad_count != b.quad_count ||
+        a.triangle_count != b.triangle_count)
+        return false;
+    if (a.vertex_count &&
+        std::memcmp(a.vertices, b.vertices,
+                    a.vertex_count * sizeof(geomlib_vec3)) != 0)
+        return false;
+    if (a.quad_count &&
+        std::memcmp(a.quads, b.quads,
+                    a.quad_count * 4 * sizeof(uint32_t)) != 0)
+        return false;
+    if (a.triangle_count &&
+        std::memcmp(a.triangles, b.triangles,
+                    a.triangle_count * 3 * sizeof(uint32_t)) != 0)
+        return false;
+    return true;
+}
+
+static int run_field_captured(const geomlib_trimesh *mesh,
+                              const geomlib_quadremesh_params *p,
+                              geomlib_quadmesh *out, std::string *log)
+{
+    FILE *cap = std::tmpfile();
+    int saved_fd = -1;
+    if (cap) {
+        std::fflush(stderr);
+        saved_fd = dup(fileno(stderr));
+        if (saved_fd >= 0) dup2(fileno(cap), fileno(stderr));
+    }
+    int rc = geomlib_quadrangulate_field(mesh, p, out);
+    std::fflush(stderr);
+    if (saved_fd >= 0) { dup2(saved_fd, fileno(stderr)); close(saved_fd); }
+    if (cap) {
+        std::rewind(cap);
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), cap)) > 0)
+            log->append(buf, n);
+        std::fclose(cap);
+    }
+    return rc;
+}
+
+static void run_field_safety_case(const char *label, const geomlib_trimesh *mesh,
+                                  int p5, int miq)
+{
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.field_p5 = p5;
+    p.use_miq = miq;
+    geomlib_quadmesh out = {};
+    int rc = geomlib_quadrangulate_field(mesh, &p, &out);
+    char name[192];
+    std::snprintf(name, sizeof(name), "%s: field path returns valid output or rejects safely", label);
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        check(vr == GEOMLIB_MESH_SUCCESS && out.quad_count > 0 &&
+              out.triangle_count == 0, name);
+    } else {
+        check(out.vertices == NULL && out.quads == NULL && out.triangles == NULL &&
+              out.vertex_count == 0 && out.quad_count == 0 &&
+              out.triangle_count == 0, name);
+    }
+    geomlib_quadmesh_free(&out);
+}
+
+/* Larger/rougher closed fixtures plus perturbed and higher-resolution
+ * genus-2 fixtures. All of these must still meet the closed-manifold P5
+ * topology and quality gates. */
+static void test_p5_closed_robustness(void)
+{
+    setenv("FQ_DEBUG", "1", 1);
+
+    geomlib_trimesh rough = make_rough_sphere(64, 32, 0.04f);
+    run_p5_fixture("rough-sphere-64x32", &rough, 0, 2, 8, 1);
+    run_p5_fixture("rough-sphere-64x32 MIQ", &rough, 1, 2, 8, 1);
+    geomlib_trimesh_free(&rough);
+
+    geomlib_trimesh genus2 = make_genus2_fixture();
+    geomlib_trimesh genus2_high = subdivide_midpoint(genus2);
+    run_p5_fixture("genus-2 highres", &genus2_high, 0, -2, 8, 1);
+    geomlib_trimesh_free(&genus2_high);
+
+    /* Deterministic smooth shape perturbation (anisotropic scale): still a
+     * valid closed genus-2 surface, with a different embedding/metric. */
+    for (size_t i = 0; i < genus2.vertex_count; ++i)
+        genus2.vertices[i].x *= 1.08f;
+    run_p5_fixture("genus-2 perturbed", &genus2, 0, -2, 8, 1);
+    run_p5_fixture("genus-2 perturbed MIQ", &genus2, 1, -2, 8, 1);
+    geomlib_trimesh_free(&genus2);
+
+    unsetenv("FQ_DEBUG");
+}
+
+/* The P5 path must never return success with an invalid output. When its
+ * fast output fails validation it falls back to the default field pipeline,
+ * which still produces a valid manifold all-quad patch. */
+static void test_p5_fallback_safety(void)
+{
+    setenv("FQ_DEBUG", "1", 1);
+    geomlib_trimesh genus2 = make_genus2_fixture();
+    for (size_t i = 0; i < genus2.vertex_count; ++i) {
+        geomlib_vec3 p = genus2.vertices[i];
+        p.x += 0.02f * std::sin(2.3f * p.y);
+        p.y += 0.02f * std::sin(2.1f * p.z);
+        p.z += 0.02f * std::sin(1.9f * p.x);
+        genus2.vertices[i] = p;
+    }
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.field_p5 = 1;
+    geomlib_quadmesh out = {};
+    std::string log;
+    int rc = run_field_captured(&genus2, &p, &out, &log);
+    check(rc == GEOMLIB_MESH_SUCCESS,
+          "P5 fallback: perturbed genus-2 still returns a usable patch");
+    check(log.find("output validation failed") != std::string::npos &&
+          log.find("retrying without P5") != std::string::npos,
+          "P5 fallback: invalid P5 output is detected and retried without P5");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        check(vr == GEOMLIB_MESH_SUCCESS && out.quad_count > 0 &&
+              out.triangle_count == 0,
+              "P5 fallback: fallback output is valid all-quad");
+    }
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&genus2);
+    unsetenv("FQ_DEBUG");
+}
+
+/* Degenerate, disconnected, mixed-boundary and non-manifold inputs must be
+ * either safely rejected with an empty output or converted into a valid
+ * manifold quad mesh; they must never return success with invalid output. */
+static void test_p5_degenerate_safety(void)
+{
+    geomlib_trimesh single = make_single_triangle();
+    geomlib_trimesh square = make_small_square(0.0f);
+    geomlib_trimesh disjoint = make_two_disjoint_squares();
+    geomlib_trimesh sliver = make_sliver_strip(6);
+    geomlib_trimesh tetra = make_tetrahedron_fixture(0.0f);
+    geomlib_trimesh nonman = make_nonmanifold_edge_fixture();
+    geomlib_trimesh bowtie = make_bowtie_fixture();
+    geomlib_trimesh mixed = make_mixed_open_closed_fixture();
+
+    struct SafetyCase { const char *name; const geomlib_trimesh *mesh; };
+    SafetyCase cases[] = {
+        {"single-triangle", &single},
+        {"small-square", &square},
+        {"disconnected-squares", &disjoint},
+        {"sliver-strip", &sliver},
+        {"tetrahedron", &tetra},
+        {"nonmanifold-edge", &nonman},
+        {"bowtie-vertex", &bowtie},
+        {"mixed-open-closed", &mixed},
+    };
+    for (const SafetyCase &sc : cases) {
+        for (int mode = 0; mode < 4; ++mode) {
+            int p5 = (mode & 1) ? 1 : 0;
+            int miq = (mode & 2) ? 1 : 0;
+            char label[160];
+            std::snprintf(label, sizeof(label), "%s p5=%d miq=%d",
+                          sc.name, p5, miq);
+            run_field_safety_case(label, sc.mesh, p5, miq);
+        }
+    }
+    geomlib_trimesh_free(&single);
+    geomlib_trimesh_free(&square);
+    geomlib_trimesh_free(&disjoint);
+    geomlib_trimesh_free(&sliver);
+    geomlib_trimesh_free(&tetra);
+    geomlib_trimesh_free(&nonman);
+    geomlib_trimesh_free(&bowtie);
+    geomlib_trimesh_free(&mixed);
+}
+
+/* Exercise all opt-in combinations, verify the default path remains unchanged
+ * and deterministic, check repeated-run determinism on closed/open/genus-2,
+ * and verify the memory cap applies to the field pipeline as well. */
+static void test_opt_in_api_determinism_memory(void)
+{
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
+    geomlib_quadmesh d1 = {}, d2 = {}, explicit_default = {};
+    check(geomlib_quadrangulate_field(&sphere, &def, &d1) == GEOMLIB_MESH_SUCCESS,
+          "API: default field call succeeds");
+    check(geomlib_quadrangulate_field(&sphere, &def, &d2) == GEOMLIB_MESH_SUCCESS,
+          "API: second default field call succeeds");
+    check(quadmesh_equal(d1, d2), "API: default field output is deterministic");
+    geomlib_quadremesh_params pz = def;
+    pz.field_p5 = 0;
+    pz.use_miq = 0;
+    check(geomlib_quadrangulate_field(&sphere, &pz, &explicit_default) ==
+              GEOMLIB_MESH_SUCCESS,
+          "API: explicit field_p5=0/use_miq=0 call succeeds");
+    check(quadmesh_equal(d1, explicit_default),
+          "API: default matches explicit field_p5=0/use_miq=0");
+    geomlib_quadmesh_stats dst = {};
+    check(geomlib_quadmesh_validate(&d1, &dst) == GEOMLIB_MESH_SUCCESS,
+          "API: default field output is valid");
+    check(dst.boundary_edges > 0,
+          "API: default field extraction keeps its open patch behavior");
+    geomlib_quadmesh_free(&d1);
+    geomlib_quadmesh_free(&d2);
+    geomlib_quadmesh_free(&explicit_default);
+
+    for (int miq = 0; miq < 2; ++miq) {
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        p.field_p5 = 1;
+        p.use_miq = miq;
+        geomlib_quadmesh a = {}, b = {};
+        check(geomlib_quadrangulate_field(&sphere, &p, &a) == GEOMLIB_MESH_SUCCESS,
+              miq ? "API: P5 MIQ closed call succeeds" : "API: P5 closed call succeeds");
+        check(geomlib_quadrangulate_field(&sphere, &p, &b) == GEOMLIB_MESH_SUCCESS,
+              miq ? "API: second P5 MIQ closed call succeeds" : "API: second P5 closed call succeeds");
+        check(quadmesh_equal(a, b),
+              miq ? "API: P5 MIQ closed output is deterministic"
+                  : "API: P5 closed output is deterministic");
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&a, &st);
+        check(vr == GEOMLIB_MESH_SUCCESS && a.triangle_count == 0 &&
+              st.euler_characteristic == 2 && st.irregular_vertices == 8 &&
+              st.min_scaled_jacobian > 0.2f,
+              miq ? "API: P5 MIQ closed quality gates hold"
+                  : "API: P5 closed quality gates hold");
+        geomlib_quadmesh_free(&a);
+        geomlib_quadmesh_free(&b);
+    }
+    geomlib_trimesh_free(&sphere);
+
+    {
+        geomlib_trimesh annulus = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        p.field_p5 = 1;
+        geomlib_quadmesh a = {}, b = {};
+        check(geomlib_quadrangulate_field(&annulus, &p, &a) == GEOMLIB_MESH_SUCCESS,
+              "API: P5 open annulus call succeeds");
+        check(geomlib_quadrangulate_field(&annulus, &p, &b) == GEOMLIB_MESH_SUCCESS,
+              "API: second P5 open annulus call succeeds");
+        check(quadmesh_equal(a, b), "API: P5 open annulus output is deterministic");
+        geomlib_quadmesh_stats st = {};
+        check(geomlib_quadmesh_validate(&a, &st) == GEOMLIB_MESH_SUCCESS &&
+              a.triangle_count == 0 && quad_boundary_loops(a) == 2,
+              "API: P5 open annulus output stays valid with two boundary loops");
+        geomlib_quadmesh_free(&a);
+        geomlib_quadmesh_free(&b);
+        geomlib_trimesh_free(&annulus);
+    }
+
+    {
+        geomlib_trimesh genus2 = make_genus2_fixture();
+        for (int miq = 0; miq < 2; ++miq) {
+            geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+            p.field_p5 = 1;
+            p.use_miq = miq;
+            geomlib_quadmesh a = {}, b = {};
+            check(geomlib_quadrangulate_field(&genus2, &p, &a) == GEOMLIB_MESH_SUCCESS,
+                  miq ? "API: P5 MIQ genus-2 call succeeds"
+                      : "API: P5 genus-2 call succeeds");
+            check(geomlib_quadrangulate_field(&genus2, &p, &b) == GEOMLIB_MESH_SUCCESS,
+                  miq ? "API: second P5 MIQ genus-2 call succeeds"
+                      : "API: second P5 genus-2 call succeeds");
+            check(quadmesh_equal(a, b),
+                  miq ? "API: P5 MIQ genus-2 output is deterministic"
+                      : "API: P5 genus-2 output is deterministic");
+            geomlib_quadmesh_stats st = {};
+            check(geomlib_quadmesh_validate(&a, &st) == GEOMLIB_MESH_SUCCESS &&
+                  st.euler_characteristic == -2 && st.irregular_vertices == 8 &&
+                  st.min_scaled_jacobian > 0.2f,
+                  miq ? "API: P5 MIQ genus-2 quality gates hold"
+                      : "API: P5 genus-2 quality gates hold");
+            geomlib_quadmesh_free(&a);
+            geomlib_quadmesh_free(&b);
+        }
+        geomlib_trimesh_free(&genus2);
+    }
+
+    {
+        geomlib_trimesh cube = make_grid(2);
+        geomlib_quadremesh_params tight = geomlib_quadremesh_params_default();
+        tight.max_memory_bytes = 1024;
+        geomlib_quadmesh out = {};
+        check(geomlib_quadrangulate_field(&cube, &tight, &out) ==
+                  GEOMLIB_MESH_ERROR_MEMORY,
+              "memory cap: tight cap is rejected before field work");
+        check(out.vertices == NULL && out.quads == NULL && out.triangles == NULL &&
+              out.vertex_count == 0 && out.quad_count == 0,
+              "memory cap: rejected field call leaves an empty output");
+        tight.field_p5 = 1;
+        check(geomlib_quadrangulate_field(&cube, &tight, &out) ==
+                  GEOMLIB_MESH_ERROR_MEMORY,
+              "memory cap: tight cap is rejected for the P5 field path too");
+        geomlib_quadremesh_params ok = geomlib_quadremesh_params_default();
+        check(geomlib_quadrangulate_field(&cube, &ok, &out) ==
+                  GEOMLIB_MESH_SUCCESS,
+              "memory cap: default cap accepts the same field input");
+        geomlib_quadmesh_free(&out);
+        geomlib_trimesh_free(&cube);
+    }
+}
+
 int main(void)
 {
     test_grid();
@@ -1151,6 +1783,10 @@ int main(void)
     test_hard_seam_open_p5();
     test_open_cone_cut_graph();
     test_p5_stress();
+    test_p5_closed_robustness();
+    test_p5_fallback_safety();
+    test_p5_degenerate_safety();
+    test_opt_in_api_determinism_memory();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */
