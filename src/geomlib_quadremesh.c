@@ -2836,6 +2836,7 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
         {
             double rhs_mean = 0.0, r2 = 0.0, b2 = 0.0;
             size_t it;
+            int cg_broken = 0;
             for (v = 0; v < V; ++v) {
                 r[v] = Kt[v] - K[v];
                 rhs_mean += r[v];
@@ -2855,7 +2856,7 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
                 for (v = 0; v < V; ++v) mean += Ap[v];
                 mean /= (double)V;
                 for (v = 0; v < V; ++v) { Ap[v] -= mean; pAp += p[v] * Ap[v]; }
-                if (pAp <= 1e-30) break;
+                if (pAp <= 1e-30) { cg_broken = 1; break; }
                 alpha = r2 / pAp;
                 for (v = 0; v < V; ++v) {
                     x[v] += alpha * p[v];
@@ -2865,7 +2866,17 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
                 for (v = 0; v < V; ++v) p[v] = r[v] + (r2new / r2) * p[v];
                 r2 = r2new;
             }
-            for (v = 0; v < V; ++v) delta[v] = x[v];
+            if (cg_broken) {
+                /* Cotangent weights are not guaranteed positive for a
+                 * non-Delaunay cut mesh; fall back to a mean-zero gradient
+                 * step so line search can still reduce the curvature error. */
+                double dm = 0.0;
+                for (v = 0; v < V; ++v) { delta[v] = Kt[v] - K[v]; dm += delta[v]; }
+                dm /= (double)V;
+                for (v = 0; v < V; ++v) delta[v] -= dm;
+            } else {
+                for (v = 0; v < V; ++v) delta[v] = x[v];
+            }
         }
         /* Backtracking line search on the curvature residual. */
         {
@@ -2882,7 +2893,7 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
                     l2n += e * e;
                 }
                 l2n = sqrt(l2n / (double)V);
-                if (isfinite(l2n) && l2n < l2 * 0.9) break;
+                if (isfinite(l2n) && l2n < l2 * (1.0 - 1e-4)) break;
                 for (v = 0; v < V; ++v) u[v] -= step * delta[v];
                 step *= 0.5;
             }
@@ -5052,6 +5063,95 @@ static int fq_p4_choose_transitions(const geomlib_trimesh *cut,
             fprintf(stderr, "fq: P4 nullspace nvar=%zu ncon=%d dim=%d\n",
                     nvar, ncon, dim);
         if (dim > 0) {
+            /* Project the metric-UV initial translations onto the integer
+             * translation-cycle nullspace. Rounding each pair independently can
+             * put base_tx/base_ty off the cycle lattice (odd parity defects);
+             * then every sampled offset stays infeasible and no candidate is
+             * accepted. Solve the dim x dim normal equations for the nullspace
+             * coordinates, round once to integers, and evaluate from the
+             * resulting feasible frame. */
+            {
+                size_t j, q, k;
+                double *gram = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+                double *rhs = (double *)calloc((size_t)dim, sizeof(double));
+                double *coef = (double *)calloc((size_t)dim, sizeof(double));
+                double *tf = (double *)calloc(nvar, sizeof(double));
+                int proj_ok = gram && rhs && coef && tf;
+                if (proj_ok) {
+                    for (k = 0; k < nvar; ++k)
+                        tf[k] = (k & 1) == 0 ? ptx[k / 2] : pty[k / 2];
+                    for (j = 0; j < (size_t)dim; ++j) {
+                        const int *bj = B + j * nvar;
+                        for (k = 0; k < nvar; ++k)
+                            if (bj[k]) rhs[j] += (double)bj[k] * tf[k];
+                        for (q = 0; q < (size_t)dim; ++q) {
+                            const int *bq = B + q * nvar;
+                            double h = 0.0;
+                            for (k = 0; k < nvar; ++k)
+                                if (bj[k] && bq[k]) h += (double)bj[k] * (double)bq[k];
+                            gram[j * (size_t)dim + q] = h;
+                        }
+                    }
+                    for (j = 0; j < (size_t)dim; ++j) {
+                        size_t piv = j, r;
+                        double best = fabs(gram[j * (size_t)dim + j]);
+                        for (r = j + 1; r < (size_t)dim; ++r) {
+                            double v = fabs(gram[r * (size_t)dim + j]);
+                            if (v > best) { best = v; piv = r; }
+                        }
+                        if (best < 1e-12) { proj_ok = 0; break; }
+                        if (piv != j) {
+                            double tmp;
+                            for (q = 0; q < (size_t)dim; ++q) {
+                                tmp = gram[j * (size_t)dim + q];
+                                gram[j * (size_t)dim + q] = gram[piv * (size_t)dim + q];
+                                gram[piv * (size_t)dim + q] = tmp;
+                            }
+                            tmp = rhs[j]; rhs[j] = rhs[piv]; rhs[piv] = tmp;
+                        }
+                        {
+                            double diag = gram[j * (size_t)dim + j];
+                            for (q = j; q < (size_t)dim; ++q) gram[j * (size_t)dim + q] /= diag;
+                            rhs[j] /= diag;
+                        }
+                        for (r = 0; r < (size_t)dim; ++r) {
+                            double f;
+                            if (r == j) continue;
+                            f = gram[r * (size_t)dim + j];
+                            if (f == 0.0) continue;
+                            for (q = j; q < (size_t)dim; ++q)
+                                gram[r * (size_t)dim + q] -= f * gram[j * (size_t)dim + q];
+                            rhs[r] -= f * rhs[j];
+                        }
+                    }
+                }
+                if (proj_ok) {
+                    for (j = 0; j < (size_t)dim; ++j)
+                        coef[j] = floor(rhs[j] + 0.5);
+                    memset(tf, 0, nvar * sizeof(double));
+                    for (j = 0; j < (size_t)dim; ++j) {
+                        const int *bj = B + j * nvar;
+                        double cj = coef[j];
+                        if (cj == 0.0) continue;
+                        for (k = 0; k < nvar; ++k)
+                            if (bj[k]) tf[k] += cj * (double)bj[k];
+                    }
+                    for (k = 0; k < nvar; ++k) {
+                        if ((k & 1) == 0) ptx[k / 2] = tf[k];
+                        else pty[k / 2] = tf[k];
+                    }
+                    memcpy(base_tx, ptx, np * sizeof(double));
+                    memcpy(base_ty, pty, np * sizeof(double));
+                    fq_p4_cand_eval(cut, lscm, pairs, np, sidx, sverts, nsvert,
+                                    ptx, pty, parent, topar, storoot, sroot,
+                                    pin_seen, pinx, piny, xv, yv, ispin, &base_st);
+                    if (verbose)
+                        fprintf(stderr, "fq: P4 projected base valid=%d forced=%d flips=%d sumdet=%.4g min=%.4g\n",
+                                base_st.valid, base_st.forced, base_st.nflips,
+                                base_st.sumdet, base_st.rawmin);
+                }
+                free(gram); free(rhs); free(coef); free(tf);
+            }
             /* Deterministic transition sampling budget. The small cube cases
              * are cheap; 16x8-torus-sized meshes get enough samples to find a
              * feasible candidate in the first few slots, while large meshes

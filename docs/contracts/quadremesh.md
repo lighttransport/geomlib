@@ -1047,9 +1047,9 @@ deterministic procedural fixtures:
   and rough 32x16 rows remain covered. All assert valid closed manifold
   all-quad output, expected chi, irregular count = cone count, min scaled
   Jacobian > 0.2 and (for the new rows) mean >= pairing.
-- **Hard genus > 0:** perturbed genus-2 (anisotropic `x *= 1.08`) for field
-  and MIQ; higher-resolution genus-2 obtained by deterministic 1-to-4 midpoint
-  subdivision (23,392 triangles) for field. Both assert chi = -2, 8 irregular
+- **Hard genus > 0:** perturbed genus-2 (anisotropic `x *= 1.08`) and a
+  genuinely higher-resolution SDF genus-2 (40^3 grid, voxel 0.115, 7,912
+  input triangles), both for field and MIQ. Both assert chi = -2, 8 irregular
   vertices, closed manifold all-quad output, min Jacobian > 0.2 and mean >=
   pairing.
 - **Open/boundary:** explicit curved annulus with two boundary loops (field
@@ -1072,19 +1072,30 @@ deterministic procedural fixtures:
   open annulus and genus-2 (field and MIQ), default path equals explicit
   `field_p5=0/use_miq=0`, and the memory cap rejects oversized field/P5
   requests with an empty output.
-- **Safe fallback:** a small smooth warp of genus-2 that breaks the current
-  P5 extraction is detected by output validation and retried without P5; the
-  test asserts the fallback is triggered and still returns a valid all-quad
-  patch. Stronger shape/topology perturbations may therefore fall back to the
-  open default field patch instead of closed P5 output; they are documented as
-  unsupported for closed P5 rather than accepted as invalid output.
+- **Safe fallback:** a small smooth warp of genus-2 exercises the metric
+  solver and P4 on a harder perturbation: metric development converges, P4
+  reaches zero flips with exact seam residual, and pullback rejection returns
+  a valid fallback patch. Stronger shape perturbations remain documented as
+  unsupported for closed P5 rather than accepted as invalid output; the final
+  output-validation retry with `field_p5=0` remains the last-resort guard.
 
-Two root-cause fixes came out of this coverage: `geomlib_quadrangulate_field`
-now enforces `max_memory_bytes` and validates/falls back on invalid output, and
-the open cone-aware cut graph (`geomlib_cut_graph_through_cones`) now seeds
-boundary anchors per connected component and attaches a single-ring fan cone
-to its boundary neighbor when no interior spur exists. The full regression
-target currently takes about 80 s (the 23k-triangle genus-2 P5 row dominates).
+Root-cause fixes from this coverage:
+
+- `geomlib_quadrangulate_field` enforces `max_memory_bytes` and validates
+  output before returning success, retrying once without P5 on invalid P5
+  output.
+- `geomlib_cut_graph_through_cones` seeds boundary anchors per connected
+  component and attaches a single-ring fan cone to its boundary neighbor when
+  no interior spur exists.
+- The discrete conformal metric solve accepts smaller line-search decreases and
+  falls back to a mean-zero gradient step when non-Delaunay cotangent weights
+  make the CG direction non-positive; perturbed genus-2 metric development now
+  converges instead of dropping to LSCM.
+- `fq_p4_choose_transitions` projects seam translations onto the integer
+  cycle-constraint nullspace, so odd rounding defects no longer leave every
+  candidate transition infeasible.
+
+The full regression target currently takes about 76 s.
 
 ## Baseline Comparisons
 

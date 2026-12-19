@@ -134,17 +134,21 @@ then the seamless variables.
   ~5e-7..4.1e-6 (not exactly 0); the P4-stage congruence is exact to double
   roundoff. Default/ungated output is unchanged.
 - P5 robustness (2026-12-19): `test_quadremesh` expanded to rough 64x32
-  sphere, subdivided 23k-triangle genus-2, anisotropic perturbed genus-2,
+  sphere, higher-resolution 40^3-grid genus-2, anisotropic perturbed genus-2,
   two-loop annulus, cone disk, transformed sphere-64x32/genus-2/disk,
   degenerate/non-manifold safety matrix and bit-identical determinism checks.
-  Coverage exposed and fixed three robustness gaps: `geomlib_quadrangulate_field`
+  Coverage exposed and fixed robustness gaps: `geomlib_quadrangulate_field`
   now honors `max_memory_bytes` and validates output before success (invalid P5
-  output retries once with `field_p5=0`), and `geomlib_cut_graph_through_cones`
+  output retries once with `field_p5=0`), `geomlib_cut_graph_through_cones`
   seeds boundary anchors per connected component and attaches single-fan
-  boundary-adjacent cones via a boundary seam edge. The default pairing path is
-  unchanged; strict C11 (`GEOMLIB_STRICT_C11=ON`), `test_quadremesh` (~80 s),
-  full ctest (`226/226`, 214 s), and `field_bench --p5 --time` closed P5 gates
-  all pass; targeted valgrind run over field/P5/cut-graph paths is clean.
+  boundary-adjacent cones via a boundary seam edge, the discrete conformal
+  metric solver gains a gradient-step fallback for non-positive cotangent CG
+  directions, and P4 seam translations are projected onto the integer cycle
+  nullspace. Higher-resolution genus-2 coverage now uses a real 40^3 SDF grid
+  (voxel 0.115, 7,912 triangles), field and MIQ. The default pairing path is
+  unchanged; strict C11 (`GEOMLIB_STRICT_C11=ON`), `test_quadremesh` (~76 s),
+  full ctest, and `field_bench --p5 --time` closed P5 gates pass; targeted
+  valgrind run over field/P5/cut-graph paths is clean.
 - P5 (gated, exit criteria met on the tested matrix): the hard-seam path uses
   the discrete conformal vertex-scaling metric with target curvature
   `cones[i]*pi/2`, develops it on the cut disk for closed `chi != 0`, and lets

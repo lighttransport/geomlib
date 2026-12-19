@@ -193,10 +193,8 @@ static geomlib_trimesh make_disk_fixture(int rings, int sectors)
     return t;
 }
 
-static geomlib_trimesh make_genus2_fixture(void)
+static geomlib_trimesh make_genus2_fixture(uint32_t res = 34, float voxel = 0.14f)
 {
-    const uint32_t res = 34;
-    const float voxel = 0.14f;
     const float half = 0.5f * voxel * (float)res;
     geomlib_sdf sdf;
     std::memset(&sdf, 0, sizeof(sdf));
@@ -226,62 +224,6 @@ static geomlib_trimesh make_genus2_fixture(void)
     geomlib_trimesh_init(&out, 0, 0);
     if (geomlib_sdf_extract_surface(&sdf, &out) != GEOMLIB_MESH_SUCCESS)
         std::fprintf(stderr, "genus-2 fixture extraction failed\n");
-    return out;
-}
-
-/* Deterministic 1-to-4 midpoint subdivision for making a denser fixture
- * without changing its shape or topology. */
-static geomlib_trimesh subdivide_midpoint(const geomlib_trimesh &m)
-{
-    struct Edge {
-        uint64_t key;
-        uint32_t a, b;
-    };
-    std::vector<Edge> edges;
-    edges.reserve(m.triangle_count * 3);
-    for (size_t t = 0; t < m.triangle_count; ++t) {
-        for (int k = 0; k < 3; ++k) {
-            uint32_t a = m.indices[3 * t + (size_t)k];
-            uint32_t b = m.indices[3 * t + (size_t)(k + 1) % 3];
-            if (a > b) std::swap(a, b);
-            edges.push_back({((uint64_t)a << 32) | b, a, b});
-        }
-    }
-    std::sort(edges.begin(), edges.end(),
-              [](const Edge &x, const Edge &y) { return x.key < y.key; });
-    edges.erase(std::unique(edges.begin(), edges.end(),
-                            [](const Edge &x, const Edge &y) {
-                                return x.key == y.key;
-                            }),
-                edges.end());
-    geomlib_trimesh out;
-    geomlib_trimesh_init(&out, m.vertex_count + edges.size(),
-                         m.triangle_count * 4);
-    for (size_t i = 0; i < m.vertex_count; ++i)
-        geomlib_trimesh_add_vertex(&out, m.vertices[i], NULL, NULL);
-    for (const Edge &e : edges) {
-        geomlib_vec3 mid = geomlib_vec3_mul(
-            geomlib_vec3_add(m.vertices[e.a], m.vertices[e.b]), 0.5f);
-        geomlib_trimesh_add_vertex(&out, mid, NULL, NULL);
-    }
-    auto mid_id = [&](uint32_t a, uint32_t b) -> uint32_t {
-        if (a > b) std::swap(a, b);
-        uint64_t key = ((uint64_t)a << 32) | b;
-        auto it = std::lower_bound(
-            edges.begin(), edges.end(), key,
-            [](const Edge &e, uint64_t k) { return e.key < k; });
-        return (uint32_t)(m.vertex_count + (size_t)(it - edges.begin()));
-    };
-    for (size_t t = 0; t < m.triangle_count; ++t) {
-        uint32_t a = m.indices[3 * t];
-        uint32_t b = m.indices[3 * t + 1];
-        uint32_t c = m.indices[3 * t + 2];
-        uint32_t ab = mid_id(a, b), bc = mid_id(b, c), ca = mid_id(c, a);
-        geomlib_trimesh_add_triangle(&out, a, ab, ca);
-        geomlib_trimesh_add_triangle(&out, ab, b, bc);
-        geomlib_trimesh_add_triangle(&out, ca, bc, c);
-        geomlib_trimesh_add_triangle(&out, ab, bc, ca);
-    }
     return out;
 }
 
@@ -1544,13 +1486,14 @@ static void test_p5_closed_robustness(void)
     run_p5_fixture("rough-sphere-64x32 MIQ", &rough, 1, 2, 8, 1);
     geomlib_trimesh_free(&rough);
 
-    geomlib_trimesh genus2 = make_genus2_fixture();
-    geomlib_trimesh genus2_high = subdivide_midpoint(genus2);
+    geomlib_trimesh genus2_high = make_genus2_fixture(40, 0.115f);
     run_p5_fixture("genus-2 highres", &genus2_high, 0, -2, 8, 1);
+    run_p5_fixture("genus-2 highres MIQ", &genus2_high, 1, -2, 8, 1);
     geomlib_trimesh_free(&genus2_high);
 
     /* Deterministic smooth shape perturbation (anisotropic scale): still a
      * valid closed genus-2 surface, with a different embedding/metric. */
+    geomlib_trimesh genus2 = make_genus2_fixture();
     for (size_t i = 0; i < genus2.vertex_count; ++i)
         genus2.vertices[i].x *= 1.08f;
     run_p5_fixture("genus-2 perturbed", &genus2, 0, -2, 8, 1);
@@ -1581,9 +1524,14 @@ static void test_p5_fallback_safety(void)
     int rc = run_field_captured(&genus2, &p, &out, &log);
     check(rc == GEOMLIB_MESH_SUCCESS,
           "P5 fallback: perturbed genus-2 still returns a usable patch");
-    check(log.find("output validation failed") != std::string::npos &&
-          log.find("retrying without P5") != std::string::npos,
-          "P5 fallback: invalid P5 output is detected and retried without P5");
+    check(log.find("fq: metric UV developed") != std::string::npos,
+          "P5 metric fallback: perturbed genus-2 metric development converges");
+    check(log.find("fq: P4 post flips=0") != std::string::npos,
+          "P5 metric fallback: perturbed genus-2 P4 reaches zero flips");
+    check(log.find("fq: PB rejected") != std::string::npos ||
+          (log.find("output validation failed") != std::string::npos &&
+           log.find("retrying without P5") != std::string::npos),
+          "P5 fallback: unsupported perturbed genus-2 triggers a safe fallback path");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_quadmesh_stats st = {};
         int vr = geomlib_quadmesh_validate(&out, &st);
