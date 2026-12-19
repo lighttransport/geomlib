@@ -199,7 +199,17 @@ for large inputs.
 
 ## Field-aligned quadrangulation (experimental)
 
-`geomlib_quadrangulate_field()` is the first R3 slice: it cuts the surface to
+`geomlib_quadrangulate_field()` is the first R3 slice. Options are passed via
+`geomlib_quadremesh_params` (no environment variables):
+
+```c
+geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+p.use_miq = 1;    /* MIQ cross-field */
+p.field_p5 = 1;   /* gated P5 hard-seam pullback path */
+geomlib_quadrangulate_field(&mesh, &p, &out);
+```
+
+It cuts the surface to
 a disk (`geomlib_compute_cut_graph` + `geomlib_cut_mesh`, with seam tips
 unpinched so the boundary walk is simple), builds a 4-RoSy orientation field
 (`geomlib_compute_orientation_field`), solves a Poisson system for UV

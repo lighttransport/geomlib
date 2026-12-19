@@ -1042,6 +1042,99 @@ static void test_open_cone_cut_graph(void)
     geomlib_trimesh_free(&disk);
 }
 
+/* Stress/robustness: larger rougher closed mesh and an open mesh with an
+ * interior cone adjacent to the boundary (length-1 contact). */
+static void test_p5_stress(void)
+{
+    /* Rougher/larger sphere: perturb vertices radially. */
+    geomlib_trimesh sphere;
+    geomlib_create_sphere(&sphere, 1.0f, 32, 16);
+    for (size_t i = 0; i < sphere.vertex_count; ++i) {
+        float n = 1.0f + 0.03f * std::sin((float)i * 1.7f) * std::cos((float)i * 0.9f);
+        sphere.vertices[i].x *= n;
+        sphere.vertices[i].y *= n;
+        sphere.vertices[i].z *= n;
+    }
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.field_p5 = 1;
+    geomlib_quadmesh out = {};
+    int rc = geomlib_quadrangulate_field(&sphere, &p, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS, "P5 stress rough sphere succeeds");
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st = {};
+        int vr = geomlib_quadmesh_validate(&out, &st);
+        check(vr == GEOMLIB_MESH_SUCCESS, "P5 stress rough sphere valid");
+        check(out.triangle_count == 0 && st.boundary_edges == 0, "P5 stress rough sphere closed all-quad");
+        check(st.euler_characteristic == 2, "P5 stress rough sphere chi=2");
+        std::printf("rough-sphere-32x16: P5 Q=%zu chi=%d irr=%zu jac=%.3f/%.3f\n",
+                    out.quad_count, st.euler_characteristic, st.irregular_vertices,
+                    (double)st.min_scaled_jacobian, (double)st.mean_scaled_jacobian);
+        geomlib_quadmesh_free(&out);
+    }
+    geomlib_trimesh_free(&sphere);
+
+    /* Tricky open-boundary cone: interior vertex adjacent to boundary. */
+    geomlib_trimesh disk = make_disk_fixture(6, 16);
+    std::vector<uint8_t> on_bnd(disk.vertex_count, 0);
+    {
+        std::vector<uint64_t> es;
+        es.reserve(disk.triangle_count * 3);
+        for (size_t t = 0; t < disk.triangle_count; ++t)
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = disk.indices[3 * t + k], b = disk.indices[3 * t + (k + 1) % 3];
+                if (a > b) std::swap(a, b);
+                es.push_back(((uint64_t)a << 32) | b);
+            }
+        std::sort(es.begin(), es.end());
+        for (size_t i = 0; i < es.size();) {
+            size_t j = i + 1; while (j < es.size() && es[j] == es[i]) ++j;
+            if (j - i == 1) { on_bnd[(uint32_t)(es[i] >> 32)] = 1; on_bnd[(uint32_t)es[i]] = 1; }
+            i = j;
+        }
+    }
+    /* Pick interior vertex adjacent to boundary (length-1 contact). */
+    uint32_t pick = UINT32_MAX;
+    for (size_t t = 0; t < disk.triangle_count && pick == UINT32_MAX; ++t) {
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = disk.indices[3 * t + k], b = disk.indices[3 * t + (k + 1) % 3];
+            if (!on_bnd[a] && on_bnd[b]) { pick = a; break; }
+            if (!on_bnd[b] && on_bnd[a]) { pick = b; break; }
+        }
+    }
+    check(pick != UINT32_MAX, "stress: found interior vertex adjacent to boundary");
+    if (pick != UINT32_MAX) {
+        std::vector<int32_t> cones(disk.vertex_count, 0);
+        cones[pick] = 1;
+        uint32_t *seams = NULL; size_t ns = 0;
+        int rc2 = geomlib_cut_graph_through_cones(&disk, cones.data(), &seams, &ns);
+        check(rc2 == GEOMLIB_MESH_SUCCESS, "stress: adjacent-boundary cone cut succeeds");
+        if (rc2 == GEOMLIB_MESH_SUCCESS) {
+            std::vector<uint8_t> on_seam(disk.vertex_count, 0);
+            for (size_t e = 0; e < ns; ++e) { on_seam[seams[2 * e]] = 1; on_seam[seams[2 * e + 1]] = 1; }
+            check(on_seam[pick] || on_bnd[pick], "stress: adjacent-boundary cone attached");
+            geomlib_trimesh cut = {}; uint32_t *orig = NULL;
+            rc2 = geomlib_cut_mesh(&disk, seams, ns, &cut, &orig);
+            check(rc2 == GEOMLIB_MESH_SUCCESS, "stress: adjacent-boundary cut succeeds");
+            if (rc2 == GEOMLIB_MESH_SUCCESS) {
+                std::vector<uint64_t> es2; es2.reserve(cut.triangle_count * 3);
+                for (size_t t = 0; t < cut.triangle_count; ++t)
+                    for (int k = 0; k < 3; ++k) {
+                        uint32_t a = cut.indices[3 * t + k], b = cut.indices[3 * t + (k + 1) % 3];
+                        if (a > b) std::swap(a, b);
+                        es2.push_back(((uint64_t)a << 32) | b);
+                    }
+                std::sort(es2.begin(), es2.end()); es2.erase(std::unique(es2.begin(), es2.end()), es2.end());
+                long long chi = (long long)cut.vertex_count - (long long)es2.size() + (long long)cut.triangle_count;
+                check(chi == 1, "stress: adjacent-boundary cone preserves disk");
+                std::printf("adjacent-boundary cone: ns=%zu chi=%lld\n", ns, chi);
+                geomlib_trimesh_free(&cut); free(orig);
+            }
+            free(seams);
+        }
+    }
+    geomlib_trimesh_free(&disk);
+}
+
 int main(void)
 {
     test_grid();
@@ -1057,6 +1150,7 @@ int main(void)
     test_hard_seam_p5();
     test_hard_seam_open_p5();
     test_open_cone_cut_graph();
+    test_p5_stress();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */
