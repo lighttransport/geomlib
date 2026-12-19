@@ -191,9 +191,10 @@ for large inputs.
   pairing 0.000-0.046 s), although it is now below/near the current field path
   on most rows. Open manifold fixtures (plane/cylinder/disk) also accept the
   P5 flag set: `field_bench --p5` emits their rows and `test_quadremesh`
-  checks valid manifold all-quad output and quality non-regression (disk and
-  cylinder get substantial shape-polish improvements; plane keeps the default
-  patch because the flat grid is already scale-degenerate for the shape metric).
+  checks valid manifold all-quad output, quality non-regression and minimum
+  scaled Jacobian > 0.2 (disk, cylinder, plane, annulus and cone-disk all gain
+  substantial shape improvements; the flat plane now reaches min/mean ~0.74/0.97
+  through the min-focused shape repair pass).
   The legacy QEx tracer fallback and obsolete experimental A/B flags were
   retired (2026-12-18); a pullback rejection falls through to the legacy
   extraction. `geomlib_quadrangulate_field` validates its final output before
@@ -1007,10 +1008,10 @@ table; `Q/T` = quads plus output triangles, time is wall-clock API time):
 Open/non-closed manifold fixtures in the same `--p5 --time` run now emit
 P5 rows (plane, cylinder, disk). These use the boundary-aware integer-grid
 extraction path and the surface-projected scaled-Jacobian shape polish (kept
-only when min/mean Jacobian do not regress). The cylinder and disk rows gain
-large quality improvements; the flat plane keeps its default patch because
-the shape metric rejects the degenerate rescale candidate (covered by
-`test_quadremesh`). The closed-fixture tests also assert P4
+only when min/mean Jacobian do not regress), plus a min-focused repair pass
+when the minimum Jacobian is below 0.2. The cylinder, disk and flat plane rows
+all gain large quality improvements (plane reaches min/mean ~0.74/0.97 in
+`test_quadremesh`, which asserts open P5 min Jacobian > 0.2). The closed-fixture tests also assert P4
 post flips=0 and pullback acceptance for all 12 field/MIQ rows, require
 minimum scaled Jacobian > 0.2 on every P5 row (including cube MIQ and
 genus-2), and cover rotated/uniformly-scaled/translated sphere-16x8 and
@@ -1072,6 +1073,9 @@ deterministic procedural fixtures:
   open annulus and genus-2 (field and MIQ), default path equals explicit
   `field_p5=0/use_miq=0`, and the memory cap rejects oversized field/P5
   requests with an empty output.
+- **Open quality gate:** all open P5 fixtures assert minimum scaled Jacobian
+  > 0.2 in addition to non-regression; the validation plane improvement is
+  driven by the min-focused shape repair pass.
 - **Safe fallback:** a small smooth warp of genus-2 exercises the metric
   solver and P4 on a harder perturbation: metric development converges, P4
   reaches zero flips with exact seam residual, and pullback rejection returns
@@ -1094,8 +1098,11 @@ Root-cause fixes from this coverage:
 - `fq_p4_choose_transitions` projects seam translations onto the integer
   cycle-constraint nullspace, so odd rounding defects no longer leave every
   candidate transition infeasible.
+- The P5 shape optimizer has a min-focused weighted-gradient repair pass
+  (60 iterations, accepted only when both min and mean Jacobian do not
+  regress), lifting low-min outputs such as the open plane from ~0.02 to ~0.74.
 
-The full regression target currently takes about 76 s.
+The full regression target currently takes about 65-75 s depending on load.
 
 ## Baseline Comparisons
 

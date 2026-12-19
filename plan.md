@@ -143,12 +143,14 @@ then the seamless variables.
   seeds boundary anchors per connected component and attaches single-fan
   boundary-adjacent cones via a boundary seam edge, the discrete conformal
   metric solver gains a gradient-step fallback for non-positive cotangent CG
-  directions, and P4 seam translations are projected onto the integer cycle
-  nullspace. Higher-resolution genus-2 coverage now uses a real 40^3 SDF grid
-  (voxel 0.115, 7,912 triangles), field and MIQ. The default pairing path is
-  unchanged; strict C11 (`GEOMLIB_STRICT_C11=ON`), `test_quadremesh` (~76 s),
-  full ctest, and `field_bench --p5 --time` closed P5 gates pass; targeted
-  valgrind run over field/P5/cut-graph paths is clean.
+  directions, P4 seam translations are projected onto the integer cycle
+  nullspace, and the P5 shape optimizer has a min-focused repair pass (open
+  plane min/mean improved from 0.020/0.659 to 0.736/0.965). Higher-resolution
+  genus-2 coverage now uses a real 40^3 SDF grid (voxel 0.115, 7,912
+  triangles), field and MIQ. The default pairing path is unchanged; strict C11
+  (`GEOMLIB_STRICT_C11=ON`), `test_quadremesh` (~64-76 s), full ctest, and
+  `field_bench --p5 --time` closed P5 gates pass; targeted valgrind run over
+  field/P5/cut-graph paths is clean.
 - P5 (gated, exit criteria met on the tested matrix): the hard-seam path uses
   the discrete conformal vertex-scaling metric with target curvature
   `cones[i]*pi/2`, develops it on the cut disk for closed `chi != 0`, and lets

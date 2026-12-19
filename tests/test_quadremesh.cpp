@@ -1159,6 +1159,8 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh,
     std::snprintf(name, sizeof(name), "%s: P5 open shape polish does not regress quality", label);
     check(s1.min_scaled_jacobian >= s0.min_scaled_jacobian - 1e-4f &&
           s1.mean_scaled_jacobian >= s0.mean_scaled_jacobian - 1e-4f, name);
+    std::snprintf(name, sizeof(name), "%s: P5 open min scaled Jacobian > 0.2", label);
+    check(s1.min_scaled_jacobian > 0.2f, name);
     std::printf("%s: open P5 Q=%zu V=%zu chi=%d bnd=%zu loops=%zu jac %.3f/%.3f -> %.3f/%.3f\n",
                 label, gated.quad_count, gated.vertex_count,
                 s1.euler_characteristic, s1.boundary_edges,

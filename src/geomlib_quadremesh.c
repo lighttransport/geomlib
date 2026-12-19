@@ -991,15 +991,15 @@ static void fq_p5_shape_stats(const geomlib_quadmesh *qm, const double *vx,
 static void fq_p5_shape_gradient(const geomlib_quadmesh *qm,
                                  const double *vx, const double *vy, const double *vz,
                                  double *gx, double *gy, double *gz,
-                                 double *mean_out)
+                                 double *mean_out, int min_focus)
 {
     size_t q, Q = qm->quad_count, v;
-    double sum = 0.0;
+    double sum = 0.0, wsum = 0.0;
     for (v = 0; v < qm->vertex_count; ++v) { gx[v] = gy[v] = gz[v] = 0.0; }
     for (q = 0; q < Q; ++q) {
         uint32_t ia[4];
         double p[4][3], g1[3][3], g2[3][3];
-        double s1, s2;
+        double s1, s2, smin, w = 1.0;
         int m;
         for (m = 0; m < 4; ++m) ia[m] = qm->quads[4 * q + (size_t)m];
         for (m = 0; m < 4; ++m) {
@@ -1007,34 +1007,39 @@ static void fq_p5_shape_gradient(const geomlib_quadmesh *qm,
         }
         s1 = fq_shape_grad_tri(p[0], p[1], p[2], g1, 1);
         s2 = fq_shape_grad_tri(p[0], p[2], p[3], g2, 1);
+        smin = s1 <= s2 ? s1 : s2;
+        sum += smin;
+        if (min_focus) {
+            double denom = smin + 0.05;
+            w = 1.0 / (denom * denom);
+        }
+        wsum += w;
         if (s1 <= s2) {
-            sum += s1;
             for (m = 0; m < 3; ++m) {
                 uint32_t idx = ia[m];
-                gx[idx] += g1[m][0]; gy[idx] += g1[m][1]; gz[idx] += g1[m][2];
+                gx[idx] += w * g1[m][0]; gy[idx] += w * g1[m][1]; gz[idx] += w * g1[m][2];
             }
         } else {
-            sum += s2;
-            {
-                uint32_t ids2[3] = { ia[0], ia[2], ia[3] };
-                for (m = 0; m < 3; ++m) {
-                    uint32_t idx = ids2[m];
-                    gx[idx] += g2[m][0]; gy[idx] += g2[m][1]; gz[idx] += g2[m][2];
-                }
+            uint32_t ids2[3] = { ia[0], ia[2], ia[3] };
+            for (m = 0; m < 3; ++m) {
+                uint32_t idx = ids2[m];
+                gx[idx] += w * g2[m][0]; gy[idx] += w * g2[m][1]; gz[idx] += w * g2[m][2];
             }
         }
     }
     if (Q) {
-        double invQ = 1.0 / (double)Q;
-        for (v = 0; v < qm->vertex_count; ++v) { gx[v] *= invQ; gy[v] *= invQ; gz[v] *= invQ; }
-        if (mean_out) *mean_out = sum * invQ;
+        double scale = min_focus ? (wsum > 0.0 ? 1.0 / wsum : 0.0) : 1.0 / (double)Q;
+        for (v = 0; v < qm->vertex_count; ++v) { gx[v] *= scale; gy[v] *= scale; gz[v] *= scale; }
+        if (mean_out) *mean_out = sum / (double)Q;
     } else if (mean_out) *mean_out = 0.0;
 }
 
-/* Optimize P5 output quad shape (mean of the two triangle scaled Jacobians)
- * while projecting each vertex back to the input surface.  Uses Adam on the
- * analytic shape-measure gradient with a fold/shape guard and backtracking. */
-static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc, int iters)
+/* Optimize P5 output quad shape (mean of the two triangle scaled Jacobians,
+ * or an inverse-shape-weighted min-focused objective) while projecting each
+ * vertex back to the input surface. Uses Adam on the analytic shape-measure
+ * gradient with a fold/shape guard and backtracking. */
+static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc,
+                                int iters, int min_focus)
 {
     size_t V = qm->vertex_count, Q = qm->quad_count, i;
     double *vx = NULL, *vy = NULL, *vz = NULL;
@@ -1077,8 +1082,9 @@ static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc, 
         fq_p5_shape_stats(qm, vx, vy, vz, &mean, &mn);
         for (it = 0; it < iters; ++it) {
             double gmean = 0.0, nmean = 0.0, nmn = 0.0;
+            double oldmean = mean, oldmn = mn;
             int ls, accepted = 0;
-            fq_p5_shape_gradient(qm, vx, vy, vz, gx, gy, gz, &gmean);
+            fq_p5_shape_gradient(qm, vx, vy, vz, gx, gy, gz, &gmean, min_focus);
             for (i = 0; i < V; ++i) {
                 double b1 = 0.9, b2 = 0.999, eps = 1e-8;
                 mx[i] = b1 * mx[i] + (1.0 - b1) * gx[i];
@@ -1098,7 +1104,14 @@ static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc, 
                     nx[i] = (double)tv.x; ny[i] = (double)tv.y; nz[i] = (double)tv.z;
                 }
                 fq_p5_shape_stats(qm, nx, ny, nz, &nmean, &nmn);
-                if (isfinite(nmean) && nmean > gmean + 1e-9 && nmn > 1e-5) { accepted = 1; break; }
+                if (min_focus) {
+                    if (isfinite(nmean) && isfinite(nmn) &&
+                        nmn > oldmn + 1e-7 && nmean + 1e-9 >= oldmean) {
+                        accepted = 1; break;
+                    }
+                } else if (isfinite(nmean) && nmean > gmean + 1e-9 && nmn > 1e-5) {
+                    accepted = 1; break;
+                }
                 /* shrink the innovation toward the current state */
                 for (i = 0; i < V; ++i) {
                     bufx[i] = 0.5 * (vx[i] + bufx[i]);
@@ -1109,7 +1122,10 @@ static int fq_p5_shape_optimize(geomlib_quadmesh *qm, const geomlib_accel *acc, 
             if (!accepted) { lr *= 0.5; if (lr < 1e-7) break; continue; }
             for (i = 0; i < V; ++i) { vx[i] = nx[i]; vy[i] = ny[i]; vz[i] = nz[i]; }
             mean = nmean;
-            if (nmean - gmean < 1e-7) break;
+            mn = nmn;
+            if (min_focus) {
+                if (nmn - oldmn < 1e-7) break;
+            } else if (nmean - gmean < 1e-7) break;
         }
         (void)mean; (void)mn;
     }
@@ -12938,7 +12954,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
                                  GEOMLIB_MESH_SUCCESS) {
                     memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
-                    if (fq_p5_shape_optimize(output, acc, siters) &&
+                    if (fq_p5_shape_optimize(output, acc, siters, 0) &&
                         geomlib_quadmesh_compute_stats(output, &after) ==
                             GEOMLIB_MESH_SUCCESS &&
                         after.min_scaled_jacobian >= before.min_scaled_jacobian &&
@@ -12955,6 +12971,35 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                             fprintf(stderr, "fq: P5 shape rejected jac %.3f/%.3f -> %.3f/%.3f\n",
                                     before.min_scaled_jacobian, before.mean_scaled_jacobian,
                                     after.min_scaled_jacobian, after.mean_scaled_jacobian);
+                        memcpy(output->vertices, saved, nverts * sizeof(geomlib_vec3));
+                    }
+                }
+                free(saved);
+            }
+            /* P5 min-shape repair: focus on the worst quads so a few
+             * near-degenerate cells do not fail the min-Jacobian gate. */
+            if ((pb_done || gate_open_p5) && gate_flags_all && acc &&
+                nquads > 0 && nverts > 0) {
+                geomlib_quadmesh_stats before = {0}, after = {0};
+                geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
+                int siters = 60;
+                if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
+                                 GEOMLIB_MESH_SUCCESS &&
+                    before.min_scaled_jacobian < 0.2f) {
+                    memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
+                    if (fq_p5_shape_optimize(output, acc, siters, 1) &&
+                        geomlib_quadmesh_compute_stats(output, &after) ==
+                            GEOMLIB_MESH_SUCCESS &&
+                        after.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                        after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                        (after.min_scaled_jacobian > before.min_scaled_jacobian ||
+                         after.mean_scaled_jacobian > before.mean_scaled_jacobian)) {
+                        if (getenv("FQ_DEBUG"))
+                            fprintf(stderr,
+                                    "fq: P5 min-shape kept jac %.3f/%.3f -> %.3f/%.3f\n",
+                                    before.min_scaled_jacobian, before.mean_scaled_jacobian,
+                                    after.min_scaled_jacobian, after.mean_scaled_jacobian);
+                    } else {
                         memcpy(output->vertices, saved, nverts * sizeof(geomlib_vec3));
                     }
                 }
