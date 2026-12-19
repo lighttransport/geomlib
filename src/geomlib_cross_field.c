@@ -508,7 +508,7 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                 psi[2 * i] = cos(4.0 * (double)seed[i]);
                 psi[2 * i + 1] = sin(4.0 * (double)seed[i]);
             }
-            for (it = 0; it < 15; ++it) {
+            for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
                 if (geomlib_solve_cg_sparse(&A, rhs, x, &sp) != GEOMLIB_SPARSE_SUCCESS) {
                     rc = GEOMLIB_MESH_ERROR_INVALID;
@@ -528,7 +528,7 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                     /* rhs for the next solve is mu * psi */
                     x[2 * i] = 0.0; x[2 * i + 1] = 0.0;
                 }
-                if (maxd < 1e-5) break;
+                if (maxd < 1e-7) break;
                 /* rebuild rhs = mu * psi, warm start from psi */
                 for (i = 0; i < 2 * V; ++i) rhs[i] = 0.0;
                 for (i = 0; i < V; ++i) {
