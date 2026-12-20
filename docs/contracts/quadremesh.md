@@ -1179,7 +1179,8 @@ enabled, retain the validated fallback while retrying on a working copy.
 Apply two, then if necessary three, Laplacian passes with weight 0.5.
 If both candidates fail, either public mode can make a final MIQ attempt
 on the two-pass copy, preferring interior cones of valence four through six.
-The field solver and seam construction share this selection policy.
+In (passes, interior) notation the bounded policy is (2, no), (3, no),
+(2, yes). The field solver and seam construction share this selection policy.
 On a fold-free retry, P4 sums UV corner angles across all copies of each
 source vertex. For a developed metric, the sum must match the cone index
 chosen for that attempt within half a quarter turn. Regular vertices have
@@ -1193,11 +1194,22 @@ corners and missing cells still invalidate extraction.
 Accept only an oriented closed manifold quad mesh with Euler characteristic
 −2, eight valence-five vertices and no other irregularities, minimum scaled
 Jacobian above 0.2 and mean at least the original pairing reference.
-The 0.02 and 0.03 sinusoidal warps and the 38³ grid with voxel size 0.12
-exercise both field modes.
+Positive genus-2 coverage includes the 0.02 and 0.03 sinusoidal warps, the
+anisotropic `x *= 1.08` scale, the 38³ grid with voxel size 0.12, and the
+40³ grid with voxel size 0.115; each runs both field and MIQ modes.
+Warps at or above the next tested amplitude, 0.035, are outside the positive
+quality set and return the validated open fallback patch from
+`geomlib_quadrangulate_field()`; no invalid output is returned. At 0.035 the
+fallback probe measured field Q=1452, bnd=434, chi=-1 in 53.5 s and MIQ
+Q=1431, bnd=452, chi=-3 in 46.6 s; at 0.040 field Q=1410, bnd=440, chi=0 in
+55.8 s and MIQ Q=1368, bnd=468, chi=-4 in 51.1 s (all T=0, nm=0, valid=1).
+An experimental eight-entry retry table also recovered 0.035 and 0.040 in
+both modes, but its combined field+MIQ times were 126.8 s at 0.035 and
+164.0 s at 0.040 against a 30 s budget, so the three-attempt policy was kept.
 This is a bounded search over metrics. It can change cone locations, adds
-up to three field solves and one pairing call, and does not guarantee a
-branch-free solution for arbitrary metrics or higher genus.
+up to three field solves and one pairing call on failure, and does not
+guarantee a branch-free solution for arbitrary metrics or higher genus.
+The fixed-cone P4 continuation remains open.
 
 ### December 20 follow-up timing
 

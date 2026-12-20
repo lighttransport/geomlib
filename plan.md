@@ -527,3 +527,190 @@ that diagnostic cost would not improve P5 timings.
   per-vertex signed indices. `test_quadremesh` passed with this correction.
   Averaging seam representatives and a 0.125-radian lattice rotation did not
   eliminate extra winding on the 0.03 warp and were discarded.
+
+### December 20 duplicate-cell and P4 topology follow-up
+
+- The 0.03 sinusoidal genus-2 warp still exceeds the covered robustness range.
+  The P5 hard-seam attempt reaches zero P4 flips, but the exact pullback rejects
+  duplicate-corner seam cells and the public call safely falls back to a valid
+  open field mesh (`chi=0`, boundary edges > 0).
+- Allowing duplicate-corner pullback cells and dropping them is topologically
+  neutral: a bow-tie cell with a repeated diagonal vertex adds two opposite
+  edge incidences, so the remaining complex is closed and manifold with
+  `chi=-2`. Each duplicate cell does mark an extra winding branch vertex,
+  though. The resulting meshes have extra irregular vertices (10-14 instead
+  of 8, including valence-8 vertices and compensating valence-3 vertices) and
+  a low minimum Jacobian (about 0.05-0.14). The strict `badface==0` pullback
+  check stays in place.
+- Ranking P4 transition candidates by branch-point defect and retrying up to
+  eight flip-free candidates did not find a branch-free transition for the
+  0.03 warp. The metric transition base starts folded (80 flips), so branch
+  defect is only defined after the barrier solve, and the first solved
+  candidate still had six extra branch vertices. The experiment was reverted
+  because it added about 20 s per candidate attempt without a result.
+- A working-tree orientation-field CG tolerance experiment (`1e-6 -> 1e-3`)
+  changed the annulus MIQ P5 quad count (45 -> 44) and failed the open-input
+  topology preservation test. It was reverted.
+- Rebuilt `build-strict` after the revert: `test_quadremesh` passed (119.7 s).
+  Rebuilt `field_bench` and ran `--p5 --time`: all 12 closed P5 rows passed the
+  topology/quality gates (sphere-64x32 0.457/0.521 s, genus-2 0.935/1.296 s,
+  torus-64x32 1.661/0.642 s for field/MIQ). The P4 continuation that would
+  preserve the prescribed cone set for stronger smooth genus-2 warps remains
+  open.
+
+### Genus-2 recovery on the 0.03 warp
+
+After both regularized metrics fail, the projected genus-2 P5 path retries
+the two-pass metric with MIQ and prefers interior cones of valence 4–6.
+Both field and MIQ callers recovered 5,468 quads, chi −2, eight valence-five
+vertices and zero boundary edges. The MIQ run measured minimum/mean scaled
+Jacobian 0.574/0.792. The final solve had zero flipped triangles and the
+pullback had no duplicate or missing cells.
+
+The original MIQ attempt stalled on one nearly flat triangle. Stop repeated
+L-BFGS steps at identical coordinates and repeated barrier solves at an
+unchanged energy and minimum determinant once the margin reaches its floor.
+For projected genus-2 P5, limit lattice repair to one round with about 4,096
+trials per search before considering a different metric. This recovery can
+move cone locations and does not solve the fixed-cone continuation problem.
+
+### December 20 verification of interior-cone retry
+
+- Verified the three follow-up commits (`17b8364`, `bbb8809`, `381e084`) on
+  the combined tree: strict build passed without warnings.
+- `ctest --test-dir build-strict -R '^test_quadremesh$'` passed (159.3 s).
+  The test now exercises the 0.03 sinusoidal warp in both P5 modes and expects
+  a closed genus-2 output.
+- Rebuilt `tools/quad_compare/build/field_bench` and ran `--p5 --time`. All 12
+  closed P5 rows stayed closed, all-quad, correctly oriented, with the
+  expected Euler characteristic and cone-only irregular vertices. Timings
+  (field/MIQ): cube 0.032/0.032 s, sphere-16x8 0.018/0.019 s,
+  sphere-64x32 0.462/0.532 s, torus-16x8 0.094/0.058 s, torus-64x32
+  1.643/0.657 s, genus-2 0.948/1.291 s.
+- The 0.03 warp now recovers directly in both modes. The fixed-cone P4
+  continuation question is no longer a blocker for that case, but the retry
+  can still move cones and is bounded to the listed genus-2 retry policy.
+
+### December 20 verification of cone-index reuse
+
+- Verified `0c411bd` on the combined tree: strict build passed without
+  warnings, and `test_quadremesh` passed (158.6 s).
+- Rebuilt `tools/quad_compare/build/field_bench` and ran `--p5 --time`. All 12
+  closed P5 rows stayed closed, all-quad, correctly oriented, with the
+  expected Euler characteristic and cone-only irregular vertices. Timings
+  (field/MIQ): sphere-64x32 0.437/0.497 s, torus-64x32 1.689/0.634 s,
+  genus-2 0.870/1.218 s. Compared with the previous run, sphere and genus-2
+  P5 times dropped by about 0.02-0.08 s.
+- The fixed-cone P4 continuation for arbitrary smooth genus-2 warps remains
+  the main open technical item.
+
+### December 20 warp robustness limit
+
+- Probed the sinusoidal genus-2 warp with a temporary diagnostic at
+  amplitudes 0.030, 0.035, 0.040, 0.045 and 0.050 in both P5 modes.
+- 0.030 recovers a closed genus-2 mesh (`Q=5468`, `chi=-2`, `irr=8`,
+  `bnd=0`, min/mean Jacobian 0.574/0.792) in both modes.
+- From 0.035 upward all retry attempts reach P4 flips=0 but fail the winding
+  check (`quarter_turns=8`, target=4 at one vertex) or the pullback duplicate
+  check. The public call then returns a valid open fallback mesh
+  (`bnd` about 434-472, `nm=0`); no invalid output is returned.
+- So the covered robustness range is up to the 0.03 warp. Beyond it the
+  remaining blocker is still the fixed-cone P4 continuation, not fallback
+  safety.
+
+### December 21 fixed-cone investigation
+
+- Confirmed the 0.03 warp fixed-cone failure is not a seam-pair ordering,
+  cut-graph root, lattice rotation/scale, or nullspace-transition issue.
+  Root variants, 64 randomized primal spanning trees, UV rotation/scale grids,
+  Laplacian regularization sweeps with the original cone array, and +/-1
+  nullspace transition searches all retain a residual winding defect. The
+  representative fixed-cone P4 map has a +2*pi angle defect at a regular
+  vertex paired with a -2*pi defect at the cut copies of cone 1067.
+- Cone 1067's holonomy fixed point is displaced by 8.5 quad units from the
+  developed metric center in the base transition frame because the exact
+  integer cycle solve concentrates rounding corrections on a pivot transition.
+  Minimizing the nullspace offset against cone fixed points or against the
+  continuous metric transitions redistributes the defect but does not remove
+  the branch pair; the resulting maps remain pullback-invalid.
+- The MIQ fixed-cone map gets much closer: stochastic repair reaches a
+  zero-flip map in double precision, but its minimum determinant is about
+  1e-13 and casting to the float UV arrays flips one triangle. Preserving the
+  double UV arrays for pullback still gives missing/duplicate cells near that
+  degenerating triangle.
+- Allowing duplicate-corner cells and dropping them on a shifted-transition
+  fixed-cone map yields a closed chi=-2 quad mesh with min/mean Jacobian
+  0.316/0.858, but valence histogram `v2=1 v3=1 v5=7 v8=1` (10 irregulars).
+  Seven cones are within 0.08 of their prescribed targets; the remaining
+  valence-2/3/8 anomalies are all near the last prescribed cone 1067.
+  Continuous relocation of retry cones onto the original cone positions folds
+  at 20% of the drift because one cone must move ~0.72 across the mesh; local
+  quad surgery or a branch-free parameterization remains necessary.
+
+### December 21 extended genus-2 metric retries
+
+- The bounded genus-2 retry now also tries (passes, interior) pairs
+  (3,1), (4,0), (4,1), (5,0) and (5,1) after the original (2,0), (3,0)
+  and (2,1) attempts. All acceptance gates stay strict.
+- Manual probes recovered the 0.035 sinusoidal warp in both P5 modes
+  (field: Q=5496, min/mean Jacobian 0.511/0.817; MIQ: Q=5462,
+  0.540/0.813) and the 0.04 warp in field mode (Q=5290, 0.606/0.830).
+  All are closed genus-2 meshes with chi -2 and eight valence-five
+  vertices. The 0.045 warp still fails all retries and returns the
+  valid open fallback mesh; passes 6-7 did not recover it.
+- Existing fixtures are unchanged: `field_bench --p5 --time` P5 rows
+  are bit-identical to the prior tree on all 18 P5 rows (12 closed).
+- Strict build passed without warnings; `test_quadremesh` passed
+  (204.5 s, under host load).
+
+### December 21 close-out
+
+- Empirical retry probe (`field_p5=1`, default params, no `FQ_DEBUG`) on the
+  sinusoidal genus-2 warp at amplitudes 0.03, 0.035 and 0.04. Pass means
+  `rc=0`, `valid=1`, `T=0`, `chi=-2`, `irr=8`, `v5=8`, `bnd=0`, `nm=0`,
+  `jacmin > 0.2`, and `jacmean >= pairmean - 0.0001`.
+  - Expanded eight-entry retry table `(2,0) (3,0) (2,1) (3,1) (4,0) (4,1)
+    (5,0) (5,1)`:
+    - 0.03: field PASS, 36.217 s (`Q=5468`, jac 0.5740/0.7916, pair
+      0.7689); MIQ PASS, 20.850 s (same quality). Combined 57.067 s.
+    - 0.035: field PASS, 68.856 s (`Q=5496`, jac 0.5115/0.8170, pair
+      0.7695); MIQ PASS, 57.992 s (`Q=5462`, jac 0.5403/0.8133, pair
+      0.7695). Combined 126.848 s.
+    - 0.04: field PASS, 84.372 s (`Q=5290`, jac 0.6064/0.8300, pair
+      0.7696); MIQ PASS, 79.669 s (`Q=5290`, jac 0.6064/0.8300, pair
+      0.7696). Combined 164.041 s.
+  - HEAD three-attempt retry table `(2,0) (3,0) (2,1)`:
+    - 0.03: field PASS, 34.381 s (`Q=5468`, jac 0.5740/0.7916, pair
+      0.7689); MIQ PASS, 19.904 s (same quality). Combined 54.285 s.
+    - 0.035: field FAIL/open fallback, 53.454 s (`Q=1452`, `chi=-1`,
+      `irr=0`, `bnd=434`, `nm=0`, jac 0.0027/0.8317, valid=1); MIQ
+      FAIL/open fallback, 46.553 s (`Q=1431`, `chi=-3`, `irr=0`, `bnd=452`,
+      `nm=0`, jac 0.0012/0.6251, valid=1). Combined 100.007 s.
+    - 0.04: field FAIL/open fallback, 55.848 s (`Q=1410`, `chi=0`, `irr=0`,
+      `bnd=440`, `nm=0`, jac 0.0029/0.8161, valid=1); MIQ FAIL/open
+      fallback, 51.066 s (`Q=1368`, `chi=-4`, `irr=0`, `bnd=468`, `nm=0`,
+      jac 0.0026/0.6625, valid=1). Combined 106.914 s.
+- Retry-policy decision: the expanded table recovered 0.035 and 0.04 in both
+  modes, but neither amplitude's combined field+MIQ runtime met the 30 s
+  bound (126.8 s and 164.0 s). Reverted `src/geomlib_quadremesh.c` to the
+  three-attempt HEAD loop, so the source file matches `0c411bd`; no slow
+  stronger-warp unit fixture was added. Positive coverage stays through the
+  0.03 warp; 0.035 and stronger return the validated open fallback patch.
+  The contract now records the final retry policy, full positive fixture set,
+  measured fallback probes, and the open fixed-cone P4 continuation limit.
+- Verification after final edits:
+  - Strict C11 build: `cmake --build build-strict -j8` passed warning-free.
+  - Focused regression: `ctest --test-dir build-strict -R '^test_quadremesh$'
+    --output-on-failure` passed, 1/1, 198.17 s.
+  - Full suite: `ctest --test-dir build-strict --output-on-failure -j8`
+    passed, 226/226, 208.60 s real.
+  - Benchmark gate: `cmake --build tools/quad_compare/build --target
+    field_bench -j8` and `field_bench --p5 --time` passed all 12 closed P5
+    rows with `T=0`, `closed=1`, `bnd=0`, `nm=0`, no `INVALID`, expected
+    `chi`/`irr`, `jacmin > 0.2`, and mean at least pairing (min `jacmin`
+    0.396; genus-2 0.883/1.195 s field/MIQ, sphere-64x32 0.431/0.504 s,
+    torus-64x32 1.603/0.623 s).
+  - No new allocation paths were introduced; the earlier targeted valgrind
+    run remains recorded above and was not rerun.
+- Removed stale untracked `resume.md` keyed to old HEAD `337a514`; its status
+  was superseded by this plan. No push was performed.
