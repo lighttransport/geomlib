@@ -5450,7 +5450,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                                const uint8_t *rpin, const uint8_t *pin_kind,
                                const uint32_t *orig, size_t norig,
                                double *repx, double *repy,
-                               double *wx, double *wy)
+                               double *wx, double *wy, int *extra_winding)
 {
     size_t V = cut->vertex_count, T = cut->triangle_count;
     size_t v, t, s;
@@ -5488,6 +5488,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
         goto cleanup;
 
     size_t npin = 0;
+    if (extra_winding) *extra_winding = 0;
     for (s = 0; s < nsvert; ++s) root_var[s] = -1;
     for (s = 0; s < nsvert; ++s) {
         int r = sroot[s];
@@ -5716,6 +5717,13 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                         units = oang[ov] / (0.5 * 3.14159265358979323846);
                         defect = 4.0 - units;
                         if (!(defect < -1.5)) continue;
+                        /* A genus-2 retry permits only unit negative cones.
+                         * Snapping a higher winding to the lattice preserves
+                         * its excess angle, so discard this metric instead. */
+                        if (extra_winding) {
+                            *extra_winding = 1;
+                            break;
+                        }
                         {
                             size_t nlist = 0, li;
                             for (li = 0; li < V; ++li)
@@ -6987,7 +6995,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     fq_map cells = {0}, corners = {0}, ccells = {0}, ccon = {0};
     int seam_welded = 0;
     int qex_done = 0;
-    int pb_done = 0;
+    int pb_done = 0, extra_winding = 0;
     int closed_input = 0;
     int manifold_input = 0;
     long long chi0 = 0;
@@ -7917,7 +7925,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 irc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                           sroot, storoot, rpin, pin_kind,
                                                                           orig, work.vertex_count,
-                                                                          repx, repy, wx, wy);
+                                                                          repx, repy, wx, wy, passes ? &extra_winding : NULL);
                                                 if (irc != GEOMLIB_MESH_SUCCESS) {
                                                     free(cand_tx); free(cand_ty);
                                                     free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
@@ -12111,7 +12119,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     int p4rc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                    sroot, storoot, rpin, pin_kind,
                                                                    orig, work.vertex_count,
-                                                                   repx, repy, wx, wy);
+                                                                   repx, repy, wx, wy, NULL);
                                     if (p4rc != GEOMLIB_MESH_SUCCESS) {
                                         rc = p4rc;
                                         goto done;
@@ -12503,6 +12511,14 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     }
     free(alpha);
     free(beta);
+    }
+
+    /* The zero-flip solve selected this map. All seam and UV scratch
+     * storage has been released, so the normal attempt cleanup is safe. */
+    if (extra_winding) {
+        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: retry rejected extra winding\n");
+        rc = GEOMLIB_MESH_ERROR_INVALID;
+        goto done;
     }
 
     /* Normalize the grid density: scale the UV so the covered area matches
