@@ -713,4 +713,6 @@ move cone locations and does not solve the fixed-cone continuation problem.
   - No new allocation paths were introduced; the earlier targeted valgrind
     run remains recorded above and was not rerun.
 - Removed stale untracked `resume.md` keyed to old HEAD `337a514`; its status
-  was superseded by this plan. No push was performed.
+  was superseded by this plan.
+- Local close-out commit: `2852fe3beb0fdfa3137e487cd885e4a485d13c83`. No push
+  was performed; this hash note is recorded in a follow-up local commit.
