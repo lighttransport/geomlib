@@ -1180,9 +1180,11 @@ If both candidates fail, either public mode can make a final MIQ attempt
 on the two-pass copy, preferring interior cones of valence four through six.
 The field solver and seam construction share this selection policy.
 On a fold-free retry, P4 sums UV corner angles across all copies of each
-source vertex. Regular vertices have four quarter turns and the eight
-negative cones have five each. A sum above 5.5 quarter turns rejects the
-retry before branch snapping and grid extraction.
+source vertex. For a developed metric, the sum must match the cone index
+chosen for that attempt within half a quarter turn. Regular vertices have
+four quarter turns and the eight negative cones have five each. A mismatch
+rejects the retry before branch snapping and grid extraction. If metric
+development fails, the LSCM fallback retains the 5.5 quarter turn ceiling.
 Recompute the orientation field, cones, cut, intrinsic metric and integer
 seams on each copy. Project and relax on the original input. Duplicate
 corners and missing cells still invalidate extraction.

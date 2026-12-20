@@ -5450,7 +5450,8 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                                const uint8_t *rpin, const uint8_t *pin_kind,
                                const uint32_t *orig, size_t norig,
                                double *repx, double *repy,
-                               double *wx, double *wy, int *extra_winding)
+                               double *wx, double *wy,
+                               const int32_t *metric_cones, int *winding_mismatch)
 {
     size_t V = cut->vertex_count, T = cut->triangle_count;
     size_t v, t, s;
@@ -5488,7 +5489,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
         goto cleanup;
 
     size_t npin = 0;
-    if (extra_winding) *extra_winding = 0;
+    if (winding_mismatch) *winding_mismatch = 0;
     for (s = 0; s < nsvert; ++s) root_var[s] = -1;
     for (s = 0; s < nsvert; ++s) {
         int r = sroot[s];
@@ -5673,11 +5674,14 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
             double *oang = (double *)calloc(norig, sizeof(double));
             uint8_t *odone = (uint8_t *)calloc(norig, 1);
             int *root_done = NULL;
+            /* A retry must pass the angle check even under memory pressure. */
+            if (winding_mismatch) *winding_mismatch = 1;
             if (ang && oang && odone) {
                 uint32_t *olist = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
                 root_done = (int *)calloc(nsvert ? nsvert : 1, sizeof(int));
                 if (olist && root_done) {
                     size_t t9, v9;
+                    if (winding_mismatch) *winding_mismatch = 0;
                     fq_p4_uv(&ctx, z);
                     for (t9 = 0; t9 < T; ++t9) {
                         uint32_t iv[3];
@@ -5712,18 +5716,25 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                     for (v9 = 0; v9 < V; ++v9) {
                         uint32_t ov = orig[v9];
                         double units, defect;
-                        if ((size_t)ov >= norig || !(oang[ov] > 0.0) || odone[ov]) continue;
+                        if ((size_t)ov >= norig || odone[ov]) continue;
                         odone[ov] = 1;
                         units = oang[ov] / (0.5 * 3.14159265358979323846);
                         defect = 4.0 - units;
-                        if (!(defect < -1.5)) continue;
-                        /* A genus-2 retry permits only unit negative cones.
-                         * Snapping a higher winding to the lattice preserves
-                         * its excess angle, so discard this metric instead. */
-                        if (extra_winding) {
-                            *extra_winding = 1;
-                            break;
+                        /* A full turn can move from a cone to a regular
+                         * vertex while the total angle stays unchanged. */
+                        if (winding_mismatch) {
+                            double expected = metric_cones ? 4.0 - metric_cones[ov] : 5.0;
+                            if (units > expected + 0.5 ||
+                                (metric_cones && units < expected - 0.5)) {
+                                *winding_mismatch = 1;
+                                if (verbose)
+                                    fprintf(stderr, "fq: winding mismatch vertex=%u quarter_turns=%.4g target=%.4g\n",
+                                            ov, units, expected);
+                                break;
+                            }
+                            continue;
                         }
+                        if (!(defect < -1.5)) continue;
                         {
                             size_t nlist = 0, li;
                             for (li = 0; li < V; ++li)
@@ -6995,11 +7006,12 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     fq_map cells = {0}, corners = {0}, ccells = {0}, ccon = {0};
     int seam_welded = 0;
     int qex_done = 0;
-    int pb_done = 0, extra_winding = 0;
+    int pb_done = 0, winding_mismatch = 0;
     int closed_input = 0;
     int manifold_input = 0;
     long long chi0 = 0;
     int metric_uv_applied = 0;
+    int32_t *metric_cones = NULL;
     int hard_seam_applied = 0;
     int gate_qex = 0, gate_cone_cut = 0, gate_hard_seam = 0;
     int gate_p4_early = 0, gate_no_unpinch = 0, gate_p5 = 0;
@@ -7304,8 +7316,9 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                 } else if (getenv("FQ_DEBUG")) {
                     fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
                 }
-                free(mc);
-            } else free(mc);
+            }
+            if (passes && metric_uv_applied) metric_cones = mc;
+            else free(mc);
             free(mu); free(dux); free(duy);
         }
         if (!metric_uv_applied) {
@@ -7925,7 +7938,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 irc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                           sroot, storoot, rpin, pin_kind,
                                                                           orig, work.vertex_count,
-                                                                          repx, repy, wx, wy, passes ? &extra_winding : NULL);
+                                                                          repx, repy, wx, wy, metric_cones,
+                                                                          passes ? &winding_mismatch : NULL);
                                                 if (irc != GEOMLIB_MESH_SUCCESS) {
                                                     free(cand_tx); free(cand_ty);
                                                     free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
@@ -12119,7 +12133,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     int p4rc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                    sroot, storoot, rpin, pin_kind,
                                                                    orig, work.vertex_count,
-                                                                   repx, repy, wx, wy, NULL);
+                                                                   repx, repy, wx, wy, NULL, NULL);
                                     if (p4rc != GEOMLIB_MESH_SUCCESS) {
                                         rc = p4rc;
                                         goto done;
@@ -12515,8 +12529,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
 
     /* The zero-flip solve selected this map. All seam and UV scratch
      * storage has been released, so the normal attempt cleanup is safe. */
-    if (extra_winding) {
-        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: retry rejected extra winding\n");
+    if (winding_mismatch) {
+        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: retry rejected winding mismatch\n");
         rc = GEOMLIB_MESH_ERROR_INVALID;
         goto done;
     }
@@ -13160,6 +13174,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     }
 
 done:
+    free(metric_cones);
     fq_map_free(&cells);
     fq_map_free(&corners);
     fq_map_free(&ccells);
