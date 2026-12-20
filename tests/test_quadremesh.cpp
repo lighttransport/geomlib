@@ -1520,25 +1520,34 @@ static void test_p5_closed_robustness(void)
     unsetenv("FQ_DEBUG");
 }
 
+static geomlib_trimesh make_warped_genus2(float amplitude)
+{
+    geomlib_trimesh genus2 = make_genus2_fixture();
+    for (size_t i = 0; i < genus2.vertex_count; ++i) {
+        geomlib_vec3 p = genus2.vertices[i];
+        p.x += amplitude * std::sin(2.3f * p.y);
+        p.y += amplitude * std::sin(2.1f * p.z);
+        p.z += amplitude * std::sin(1.9f * p.x);
+        genus2.vertices[i] = p;
+    }
+    return genus2;
+}
+
 /* The P5 path must never return success with an invalid output. When its
  * fast output fails validation it falls back to the default field pipeline,
  * which still produces a valid manifold all-quad patch. */
 static void test_p5_fallback_safety(void)
 {
     setenv("FQ_DEBUG", "1", 1);
-    geomlib_trimesh genus2 = make_genus2_fixture();
-    for (size_t i = 0; i < genus2.vertex_count; ++i) {
-        geomlib_vec3 p = genus2.vertices[i];
-        p.x += 0.02f * std::sin(2.3f * p.y);
-        p.y += 0.02f * std::sin(2.1f * p.z);
-        p.z += 0.02f * std::sin(1.9f * p.x);
-        genus2.vertices[i] = p;
-    }
+    geomlib_trimesh genus2 = make_warped_genus2(0.02f);
+    geomlib_trimesh stronger = make_warped_genus2(0.03f);
     geomlib_trimesh finer = make_genus2_fixture(38, 0.12f);
     for (int miq = 0; miq <= 1; ++miq) {
         run_p5_fixture(miq ? "warp MIQ" : "warp", &genus2, miq, -2, 8, 1);
+        run_p5_fixture(miq ? "strong warp MIQ" : "strong warp", &stronger, miq, -2, 8, 1);
         run_p5_fixture(miq ? "finer MIQ" : "finer", &finer, miq, -2, 8, 1);
     }
+    geomlib_trimesh_free(&stronger);
     geomlib_trimesh_free(&finer);
 
     /* Without surface projection the metric retry must stay disabled. */

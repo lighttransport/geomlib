@@ -8,7 +8,7 @@
  * C11, no external dependencies, wasm32 safe.
  */
 
-#include "geomlib/geomlib_cross_field.h"
+#include "geomlib_cross_field_internal.h"
 #include "geomlib/geomlib_curvature.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
@@ -963,11 +963,11 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
  * got worse (MIQ energy 21.8 -> 36.6, rough edges 120 -> 237), so the
  * restriction stays opt-in. */
 static void orient_pick_cones(const geomlib_trimesh *mesh, const orient_conn *c,
-                              int32_t sign, size_t ncone, int32_t *target)
+                              int32_t sign, size_t ncone, int32_t *target, int interior)
 {
     uint8_t *chosen = (uint8_t *)calloc(c->V ? c->V : 1, 1);
     uint8_t *isb = boundary_vertices(mesh);
-    int restricted = getenv("FQ_CONE_INTERIOR") ? 1 : 0;
+    int restricted = interior || getenv("FQ_CONE_INTERIOR") != NULL;
     int use_q = getenv("FQ_CONE_INDEX") ? 1 : 0;
     size_t t, i;
     if (!chosen) { free(isb); return; }
@@ -1011,6 +1011,13 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
                                     const geomlib_orientation_field *field,
                                     int32_t **cones_out, size_t *ncones_out)
 {
+    return geomlib_field_cones_internal(mesh, field, cones_out, ncones_out, 0);
+}
+
+int geomlib_field_cones_internal(const geomlib_trimesh *mesh,
+                                 const geomlib_orientation_field *field,
+                                 int32_t **cones_out, size_t *ncones_out, int interior)
+{
     orient_conn c;
     int32_t *cones = NULL;
     int64_t expect;
@@ -1025,7 +1032,7 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
     if (ncone > c.V) ncone = c.V;
     cones = (int32_t *)calloc(c.V ? c.V : 1, sizeof(int32_t));
     if (!cones) { orient_conn_free(&c); return GEOMLIB_MESH_ERROR_MEMORY; }
-    orient_pick_cones(mesh, &c, expect >= 0 ? 1 : -1, ncone, cones);
+    orient_pick_cones(mesh, &c, expect >= 0 ? 1 : -1, ncone, cones, interior);
     orient_conn_free(&c);
     *cones_out = cones;
     *ncones_out = ncone;
@@ -1034,6 +1041,12 @@ int geomlib_orientation_field_cones(const geomlib_trimesh *mesh,
 
 int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
                                           geomlib_orientation_field *out)
+{
+    return geomlib_field_miq_internal(mesh, out, 0);
+}
+
+int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
+                               geomlib_orientation_field *out, int interior)
 {
     orient_conn c;
     float *theta = NULL;
@@ -1124,7 +1137,7 @@ int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
                 }
                 if (ncone > c.V) ncone = c.V;
                 for (i = 0; i < c.V; ++i) target[i] = 0;
-                orient_pick_cones(mesh, &c, sign, ncone, target);
+                orient_pick_cones(mesh, &c, sign, ncone, target, interior);
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "miq: cone set has %zu vertices (sign %d)\n", ncone, sign);
             }

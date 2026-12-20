@@ -1176,6 +1176,9 @@ Zero flipped triangles does not rule out extra winding around a vertex.
 When the original pullback fails on a closed genus-2 input with projection
 enabled, retain the validated fallback while retrying on a working copy.
 Apply two, then if necessary three, Laplacian passes with weight 0.5.
+If both candidates fail, either public mode can make a final MIQ attempt
+on the two-pass copy, preferring interior cones of valence four through six.
+The field solver and seam construction share this selection policy.
 Recompute the orientation field, cones, cut, intrinsic metric and integer
 seams on each copy. Project and relax on the original input. Duplicate
 corners and missing cells still invalidate extraction.
@@ -1183,9 +1186,10 @@ corners and missing cells still invalidate extraction.
 Accept only an oriented closed manifold quad mesh with Euler characteristic
 −2, eight valence-five vertices and no other irregularities, minimum scaled
 Jacobian above 0.2 and mean at least the original pairing reference.
-The warp and 38³ grid with voxel size 0.12 exercise both field modes.
+The 0.02 and 0.03 sinusoidal warps and the 38³ grid with voxel size 0.12
+exercise both field modes.
 This is a bounded search over metrics. It can change cone locations, adds
-up to two field solves and one pairing call, and does not guarantee a
+up to three field solves and one pairing call, and does not guarantee a
 branch-free solution for arbitrary metrics or higher genus.
 
 ### December 20 follow-up timing

@@ -23,7 +23,7 @@
 #include "geomlib/geomlib_quadremesh.h"
 
 #include "geomlib/geomlib_accel.h"
-#include "geomlib/geomlib_cross_field.h"
+#include "geomlib_cross_field_internal.h"
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quality.h"
 #include "geomlib/geomlib_quality_flip.h"
@@ -4578,6 +4578,9 @@ static void fq_p4_lbfgs(const fq_p4_ctx *c, double *z,
                 if (verbose) fprintf(stderr, "fq: P4 line search failed it=%d E=%.6g gn=%.3g\n", it, E, gnorm);
                 break;
             }
+            /* A step rounded back to the same coordinates leaves the
+             * gradient and L-BFGS history unchanged on every repeat. */
+            if (memcmp(z, zn, N * sizeof(double)) == 0) break;
             if (have_grad) {
                 memcpy(gn, qv, N * sizeof(double));
                 mind = mn;
@@ -5311,7 +5314,7 @@ search_cleanup:
 static int fq_p4_init_candidate(const geomlib_trimesh *cut,
                                 const geomlib_uv_coords *lscm,
                                 const geomlib_trimesh *work,
-                                const geomlib_orientation_field *field,
+                                const geomlib_orientation_field *field, int interior,
                                 const uint32_t *orig,
                                 const fq_seam_pair *pairs, size_t np,
                                 const int *sidx, const uint32_t *sverts,
@@ -5392,7 +5395,7 @@ static int fq_p4_init_candidate(const geomlib_trimesh *cut,
     {
         int32_t *cones = NULL;
         size_t ncone = 0;
-        if (geomlib_orientation_field_cones(work, field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS && cones) {
+        if (geomlib_field_cones_internal(work, field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS && cones) {
             for (s = 0; s < nsvert; ++s) {
                 uint32_t ov = orig[sverts[s]];
                 if (ov < work->vertex_count && cones[ov] != 0) {
@@ -5606,7 +5609,7 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                     nvar, flips, mind);
         double wdir = 1.0, scale = 1.0;
         if (nvar > 0) {
-            double mu = 1.0, margin = 0.05;
+            double mu = 1.0, margin = 0.05, previous_C = -1.0;
             int st, maxst = 40;
             if (flips > 0)
                 fq_p4_lbfgs(&ctx, z, 0.0, 0.0, 1.0, wdir, 2000, 1e-3, verbose,
@@ -5648,12 +5651,18 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
             for (st = 0; st < maxst && flips > 0; ++st) {
                 double dn = mind / scale;
                 double C = -dn + margin * fmax(0.01, fabs(dn));
+                double previous_E = E, previous_min = mind;
                 if (C <= 0.0) C = fmax(C, 1e-4);
                 fq_p4_lbfgs(&ctx, z, mu, C, scale, wdir, 600, 1e-9, verbose,
                             &E, &mind, &flips);
                 if (verbose)
                     fprintf(stderr, "fq: P4 bar%d C=%.4g mu=%.3g flips=%zu mindet=%.4g E=%.6g\n",
                             st, C, mu, flips, mind, E);
+                /* Once the margin reaches its floor, an unchanged solve
+                 * would repeat the same barrier problem. */
+                if (margin == 1e-4 && C == previous_C &&
+                    E == previous_E && mind == previous_min) break;
+                previous_C = C;
                 margin *= 0.5;
                 if (margin < 1e-4) margin = 1e-4;
             }
@@ -5868,7 +5877,7 @@ typedef struct fq_pb_outedge {
  * quarter-index cones on seam vertices; chi <= 0 uses zero seam holonomy and
  * lets interior branch points carry the negative index. */
 static int fq_seam_k_topology(const geomlib_trimesh *work,
-                              const geomlib_orientation_field *field,
+                              const geomlib_orientation_field *field, int interior,
                               fq_seam_pair *pairs, size_t np)
 {
     qm_edgeset es;
@@ -5941,7 +5950,7 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
         if (chi < 0 && field) {
             int32_t *cones = NULL;
             size_t ncone = 0;
-            if (geomlib_orientation_field_cones(work, field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS && cones && ncone > 0) {
+            if (geomlib_field_cones_internal(work, field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS && cones && ncone > 0) {
                 size_t ci;
                 for (ci = 0; ci < nv && nchosen < need; ++ci) {
                     int units = cones[ci];
@@ -6962,7 +6971,7 @@ cleanup:
 
 static int fq_field_attempt(const geomlib_trimesh *input,
                             const geomlib_quadremesh_params *params,
-                            geomlib_quadmesh *output, int passes, int *retry)
+                            geomlib_quadmesh *output, int passes, int interior, int *retry)
 {
     geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
     const geomlib_quadremesh_params *p = params ? params : &def;
@@ -7046,8 +7055,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
      * boundary instead. */
     /* Field on the original surface: the cut seam is not a real boundary and
      * must not pull the field. Cut copies inherit their source vertex field. */
-    if (p->use_miq)
-        rc = geomlib_compute_orientation_field_miq(&work, &field);
+    if (p->use_miq || interior)
+        rc = geomlib_field_miq_internal(&work, &field, interior);
     else
         rc = geomlib_compute_orientation_field(&work, &field);
     if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: field computed rc=%d\n", rc);
@@ -7083,7 +7092,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
         if (!skip_cut) {
             int32_t *cones = NULL;
             size_t ncone = 0;
-            int cone_ok = (geomlib_orientation_field_cones(&work, &field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS);
+            int cone_ok = (geomlib_field_cones_internal(&work, &field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS);
             /* Measured 2026-12-17: the tree-cotree cut (plus singularity
              * branch cuts) now gives better rows than the cone cut on both
              * sphere fixtures, so the cone cut is opt-in (enabled by P5 mode). */
@@ -7274,7 +7283,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
             int32_t *mc = NULL;
             size_t mnc = 0;
             double *mu = NULL, *dux = NULL, *duy = NULL;
-            if (geomlib_orientation_field_cones(&work, &field, &mc, &mnc) == GEOMLIB_MESH_SUCCESS && mc) {
+            if (geomlib_field_cones_internal(&work, &field, &mc, &mnc, interior) == GEOMLIB_MESH_SUCCESS && mc) {
                 if (fq_discrete_conformal_metric(&work, mc, &mu) == GEOMLIB_MESH_SUCCESS &&
                     fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
                     for (i = 0; i < V; ++i) {
@@ -7400,7 +7409,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                     fq_seam_k_from_beta(&cut, beta, pairs, np);
                     if (gate_qex && gate_cone_cut &&
                         gate_hard_seam) {
-                        if (fq_seam_k_topology(&work, &field, pairs, np) != GEOMLIB_MESH_SUCCESS) {
+                        if (fq_seam_k_topology(&work, &field, interior, pairs, np) != GEOMLIB_MESH_SUCCESS) {
                             size_t zi;
                             for (zi = 0; zi < np; ++zi) pairs[zi].k = 0;
                         }
@@ -7466,7 +7475,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                             if (!metric_uv_applied) {
                                 int32_t *cones2 = NULL;
                                 size_t ncone2 = 0;
-                                if (geomlib_orientation_field_cones(&work, &field, &cones2, &ncone2) == GEOMLIB_MESH_SUCCESS && cones2) {
+                                if (geomlib_field_cones_internal(&work, &field, &cones2, &ncone2, interior) == GEOMLIB_MESH_SUCCESS && cones2) {
                                     for (si2 = 0; si2 < V; ++si2) {
                                         uint32_t ov = orig[si2];
                                         if (ov < work.vertex_count && cones2[ov] != 0) {
@@ -7889,7 +7898,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 memcpy(ptx, cand_tx + cand_i * np, np * sizeof(double));
                                                 memcpy(pty, cand_ty + cand_i * np, np * sizeof(double));
                                             }
-                                            irc = fq_p4_init_candidate(&cut, &lscm, &work, &field, orig,
+                                            irc = fq_p4_init_candidate(&cut, &lscm, &work, &field, interior, orig,
                                                                        pairs, np, sidx, sverts, nsvert,
                                                                        (int)pin0, (int)pin1, ptx, pty,
                                                                        parent, topar, storoot, sroot, rcnt,
@@ -8370,7 +8379,13 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     }
                                     free(vcnt3); free(voff3); free(vtf3); free(tstamp3);
                                 }
-                                for (int round16 = 0; round16 < 10; ++round16) {
+                                /* Projected genus-2 inputs can restart with a new
+                                 * metric. Bound the search on each folded map. */
+                                const int can_retry_metric = gate_p5 && chi0 == -2 &&
+                                                             p->project_to_surface;
+                                const int repair_rounds = can_retry_metric ? 1 : 10;
+                                const size_t lattice_budget = can_retry_metric ? 4096 : 100000;
+                                for (int round16 = 0; round16 < repair_rounds; ++round16) {
                                 {
                                     size_t nfchk16 = 0, tfchk16;
                                     for (tfchk16 = 0; tfchk16 < cut.triangle_count; ++tfchk16) {
@@ -11416,7 +11431,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                         if (!found70) break;
                                                         }
                                                     }
-                                                    if (trials70++ > 100000) break;
+                                                    if (trials70++ > lattice_budget) break;
                                                     for (sj70 = 0; sj70 < V; ++sj70) { savwx70[sj70] = wx[sj70]; savwy70[sj70] = wy[sj70]; }
                                                     for (sj70 = 0; sj70 < nsvert; ++sj70) { savrepx70[sj70] = repx[sj70]; srepy70[sj70] = repy[sj70]; }
                                                     for (sj70 = 0; sj70 < np; ++sj70) { savptx70[sj70] = ptx[sj70]; savpty70[sj70] = pty[sj70]; }
@@ -13169,8 +13184,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output)
 {
-    int retry = 0, passes;
-    int rc = fq_field_attempt(input, params, output, 0, &retry);
+    int retry = 0, attempt;
+    int rc = fq_field_attempt(input, params, output, 0, 0, &retry);
     geomlib_quadmesh pair = {0};
     geomlib_quadmesh_stats ref;
     geomlib_quadremesh_params defaults;
@@ -13184,12 +13199,16 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         return rc;
     }
     geomlib_quadmesh_free(&pair);
-    for (passes = 2; passes <= 3; ++passes) {
+    /* If both metrics fail, use the two-pass metric with MIQ cones
+     * restricted to interior vertices of valence four through six. */
+    for (attempt = 0; attempt < 3; ++attempt) {
+        int interior = attempt == 2;
+        int passes = attempt == 1 ? 3 : 2;
         geomlib_quadmesh candidate = {0};
         geomlib_quadmesh_stats st;
         if (getenv("FQ_DEBUG"))
-            fprintf(stderr, "fq: retry metric passes=%d\n", passes);
-        if (fq_field_attempt(input, params, &candidate, passes, NULL) ==
+            fprintf(stderr, "fq: retry metric passes=%d interior=%d\n", passes, interior);
+        if (fq_field_attempt(input, params, &candidate, passes, interior, NULL) ==
                 GEOMLIB_MESH_SUCCESS &&
             geomlib_quadmesh_validate(&candidate, &st) == GEOMLIB_MESH_SUCCESS &&
             st.is_manifold && st.is_oriented && !st.boundary_edges &&
