@@ -488,10 +488,11 @@ squared residuals in radians; cone-cut is the seam-edge count of
   candidate pins only rotation-holonomy classes (cone/anchor pins are not
   required for congruence) and minimizes
   `wdir*Dirichlet - mu*sum log(det/scale+C)` with L-BFGS (max 40 barrier
-  stages, `C = -dn + margin*max(0.01, |dn|)`). Seam rotation `k` is always
-  recomputed from the combed-field lifts (`fq_seam_k_from_beta`, positive
-  quarter-turn convention), replacing the face-angle estimate on the gated
-  path. Measured (`FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1
+  stages, `C = -dn + margin*max(0.01, |dn|)`). Each P5 attempt shares one
+  cone index array across its cut, metric, seam candidates and winding check.
+  Developed metrics set seam rotation `k` from the signed angle between
+  corresponding UV edges rounded to quarter turns. The LSCM path uses the
+  topology solve. Historical measurements (`FQ_NO_UNPINCH=1 FQ_HARD_SEAM=1 FQ_CONECUT=1
   FQ_P4_EARLY=1`, field / MIQ rows):
 
   | fixture | P4 flips pre -> post | P4 post maxres | final flips | final propagated maxres |

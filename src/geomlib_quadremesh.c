@@ -3350,7 +3350,6 @@ static int fq_build_seam_pairs(const geomlib_trimesh *cut,
                                const uint32_t *orig_v,
                                const uint32_t *seam_edges,
                                size_t seam_count,
-                               const int32_t *jumps,
                                fq_seam_pair **out_pairs,
                                size_t *out_n)
 {
@@ -3434,7 +3433,7 @@ static int fq_build_seam_pairs(const geomlib_trimesh *cut,
             pairs[np].a0 = s0a; pairs[np].b0 = s0b;
             pairs[np].a1 = a1; pairs[np].b1 = b1;
             pairs[np].orig_a = orig_v[s0a]; pairs[np].orig_b = orig_v[s0b];
-            pairs[np].k = jumps ? jumps[m] : 0;
+            pairs[np].k = 0;
             used[bhe[p1].idx] = used[bhe[p2].idx] = 1;
             ++np;
         }
@@ -3443,52 +3442,6 @@ static int fq_build_seam_pairs(const geomlib_trimesh *cut,
     *out_pairs = pairs;
     *out_n = np;
     return GEOMLIB_MESH_SUCCESS;
-}
-
-/* Recompute seam rotation k from the combed field lifts on the two cut
- * boundary faces: transport side0's lifted field direction across the seam
- * edge into side1's face frame and take the quarter-turn difference to
- * side1's combed field angle. Used on the gated hard-seam path so the seam
- * rotations agree with the combed field. */
-static void fq_seam_k_from_beta(const geomlib_trimesh *cut,
-                                const float *beta,
-                                fq_seam_pair *pairs, size_t np)
-{
-    size_t pi;
-    for (pi = 0; pi < np; ++pi) {
-        fq_seam_pair *p = &pairs[pi];
-        uint32_t a0 = p->a0, b0 = p->b0, a1 = p->a1, b1 = p->b1;
-        size_t t0 = SIZE_MAX, t1 = SIZE_MAX, f;
-        for (f = 0; f < cut->triangle_count; ++f) {
-            uint32_t u0 = cut->indices[3*f], u1 = cut->indices[3*f+1], u2 = cut->indices[3*f+2];
-            if ((u0==a0&&u1==b0)||(u1==a0&&u2==b0)||(u2==a0&&u0==b0)) t0=f;
-            if ((u0==b1&&u1==a1)||(u1==b1&&u2==a1)||(u2==b1&&u0==a1)) t1=f;
-        }
-        if (t0==SIZE_MAX || t1==SIZE_MAX) continue;
-        {
-            uint32_t i0=cut->indices[3*t0], i1=cut->indices[3*t0+1], i2=cut->indices[3*t0+2];
-            uint32_t j0=cut->indices[3*t1], j1=cut->indices[3*t1+1], j2=cut->indices[3*t1+2];
-            geomlib_vec3 p00=cut->vertices[i0], p01=cut->vertices[i1], p02=cut->vertices[i2];
-            geomlib_vec3 q00=cut->vertices[j0], q01=cut->vertices[j1], q02=cut->vertices[j2];
-            geomlib_vec3 n0=geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(p01,p00),geomlib_vec3_sub(p02,p00)));
-            geomlib_vec3 n1=geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(q01,q00),geomlib_vec3_sub(q02,q00)));
-            geomlib_vec3 e1t=geomlib_vec3_normalize(geomlib_vec3_sub(p01,p00));
-            geomlib_vec3 e2t=geomlib_vec3_cross(n0,e1t);
-            geomlib_vec3 e1n=geomlib_vec3_normalize(geomlib_vec3_sub(q01,q00));
-            geomlib_vec3 e2n=geomlib_vec3_cross(n1,e1n);
-            geomlib_vec3 axis=geomlib_vec3_normalize(geomlib_vec3_sub(cut->vertices[b0],cut->vertices[a0]));
-            geomlib_vec3 d=geomlib_vec3_add(geomlib_vec3_mul(e1t,cosf(beta[t0])),geomlib_vec3_mul(e2t,sinf(beta[t0])));
-            float phi=atan2f(geomlib_vec3_dot(geomlib_vec3_cross(n0,n1),axis),geomlib_vec3_dot(n0,n1));
-            float ca=cosf(phi), sa=sinf(phi);
-            geomlib_vec3 kxv=geomlib_vec3_cross(axis,d);
-            float kdv=geomlib_vec3_dot(axis,d);
-            geomlib_vec3 dt=geomlib_vec3_add(geomlib_vec3_add(geomlib_vec3_mul(d,ca),geomlib_vec3_mul(kxv,sa)),geomlib_vec3_mul(axis,kdv*(1.0f-ca)));
-            dt=geomlib_vec3_sub(dt,geomlib_vec3_mul(n1,geomlib_vec3_dot(dt,n1)));
-            float a0a=atan2f(geomlib_vec3_dot(dt,e2n),geomlib_vec3_dot(dt,e1n));
-            float q=0.5f*(float)M_PI;
-            p->k=(int32_t)floorf((beta[t1]-a0a)/q+0.5f);
-        }
-    }
 }
 
 /* Number of negatively oriented (folded) UV triangles. */
@@ -5314,7 +5267,7 @@ search_cleanup:
 static int fq_p4_init_candidate(const geomlib_trimesh *cut,
                                 const geomlib_uv_coords *lscm,
                                 const geomlib_trimesh *work,
-                                const geomlib_orientation_field *field, int interior,
+                                const int32_t *cones,
                                 const uint32_t *orig,
                                 const fq_seam_pair *pairs, size_t np,
                                 const int *sidx, const uint32_t *sverts,
@@ -5392,23 +5345,18 @@ static int fq_p4_init_candidate(const geomlib_trimesh *cut,
         repx[r] = vx; repy[r] = vy; rpin[r] = 1;
         pin_kind[r] = 1;
     }
-    {
-        int32_t *cones = NULL;
-        size_t ncone = 0;
-        if (geomlib_field_cones_internal(work, field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS && cones) {
-            for (s = 0; s < nsvert; ++s) {
-                uint32_t ov = orig[sverts[s]];
-                if (ov < work->vertex_count && cones[ov] != 0) {
-                    int r = sroot[s];
-                    if (!rpin[r]) {
-                        repx[r] = floor(repx[r] + 0.5);
-                        repy[r] = floor(repy[r] + 0.5);
-                        rpin[r] = 1;
-                        cone_rep[r] = 1;
-                    }
+    if (cones) {
+        for (s = 0; s < nsvert; ++s) {
+            uint32_t ov = orig[sverts[s]];
+            if (ov < work->vertex_count && cones[ov] != 0) {
+                int r = sroot[s];
+                if (!rpin[r]) {
+                    repx[r] = floor(repx[r] + 0.5);
+                    repy[r] = floor(repy[r] + 0.5);
+                    rpin[r] = 1;
+                    cone_rep[r] = 1;
                 }
             }
-            free(cones);
         }
     }
     {
@@ -5896,7 +5844,7 @@ typedef struct fq_pb_outedge {
  * quarter-index cones on seam vertices; chi <= 0 uses zero seam holonomy and
  * lets interior branch points carry the negative index. */
 static int fq_seam_k_topology(const geomlib_trimesh *work,
-                              const geomlib_orientation_field *field, int interior,
+                              const int32_t *cones,
                               fq_seam_pair *pairs, size_t np)
 {
     qm_edgeset es;
@@ -5925,7 +5873,7 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
     {
         size_t bnd = es.boundary_edges;
         qm_edgeset_free(&es);
-        if (chi == 0 || bnd != 0 || (chi < 0 && !field)) {
+        if (chi == 0 || bnd != 0 || (chi < 0 && !cones)) {
             for (i = 0; i < np; ++i) pairs[i].k = 0;
             return GEOMLIB_MESH_SUCCESS;
         }
@@ -5966,40 +5914,35 @@ static int fq_seam_k_topology(const geomlib_trimesh *work,
     if (!chosen || !chosen_list) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto cleanup; }
     {
         int used_cones = 0;
-        if (chi < 0 && field) {
-            int32_t *cones = NULL;
-            size_t ncone = 0;
-            if (geomlib_field_cones_internal(work, field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS && cones && ncone > 0) {
-                size_t ci;
-                for (ci = 0; ci < nv && nchosen < need; ++ci) {
-                    int units = cones[ci];
-                    int rep;
-                    if (!units) continue;
-                    if (units < 0) units = -units;
-                    for (rep = 0; rep < units && nchosen < need; ++rep) {
-                        int pick = -1;
-                        if (cand[ci] && !chosen[ci]) pick = (int)ci;
-                        else {
-                            double bestd = DBL_MAX;
-                            for (i = 0; i < nv; ++i) {
-                                double dx, dy, dz, d;
-                                if (!cand[i] || chosen[i]) continue;
-                                dx = (double)work->vertices[i].x - (double)work->vertices[ci].x;
-                                dy = (double)work->vertices[i].y - (double)work->vertices[ci].y;
-                                dz = (double)work->vertices[i].z - (double)work->vertices[ci].z;
-                                d = dx * dx + dy * dy + dz * dz;
-                                if (d < bestd) { bestd = d; pick = (int)i; }
-                            }
-                        }
-                        if (pick >= 0) {
-                            chosen[pick] = 1;
-                            chosen_list[nchosen++] = (uint32_t)pick;
+        if (chi < 0 && cones) {
+            size_t ci;
+            for (ci = 0; ci < nv && nchosen < need; ++ci) {
+                int units = cones[ci];
+                int rep;
+                if (!units) continue;
+                if (units < 0) units = -units;
+                for (rep = 0; rep < units && nchosen < need; ++rep) {
+                    int pick = -1;
+                    if (cand[ci] && !chosen[ci]) pick = (int)ci;
+                    else {
+                        double bestd = DBL_MAX;
+                        for (i = 0; i < nv; ++i) {
+                            double dx, dy, dz, d;
+                            if (!cand[i] || chosen[i]) continue;
+                            dx = (double)work->vertices[i].x - (double)work->vertices[ci].x;
+                            dy = (double)work->vertices[i].y - (double)work->vertices[ci].y;
+                            dz = (double)work->vertices[i].z - (double)work->vertices[ci].z;
+                            d = dx * dx + dy * dy + dz * dz;
+                            if (d < bestd) { bestd = d; pick = (int)i; }
                         }
                     }
+                    if (pick >= 0) {
+                        chosen[pick] = 1;
+                        chosen_list[nchosen++] = (uint32_t)pick;
+                    }
                 }
-                used_cones = (nchosen == need);
-                free(cones);
-            } else free(cones);
+            }
+            used_cones = (nchosen == need);
         }
         if (!used_cones) {
             int seed = -1;
@@ -7011,7 +6954,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     int manifold_input = 0;
     long long chi0 = 0;
     int metric_uv_applied = 0;
-    int32_t *metric_cones = NULL;
+    /* One field and vertex numbering per attempt, shared by all seam candidates. */
+    int32_t *cones = NULL;
     int hard_seam_applied = 0;
     int gate_qex = 0, gate_cone_cut = 0, gate_hard_seam = 0;
     int gate_p4_early = 0, gate_no_unpinch = 0, gate_p5 = 0;
@@ -7110,7 +7054,6 @@ static int fq_field_attempt(const geomlib_trimesh *input,
             gate_open_p5 = gate_flags_all && !closed_input;
         }
         if (!skip_cut) {
-            int32_t *cones = NULL;
             size_t ncone = 0;
             int cone_ok = (geomlib_field_cones_internal(&work, &field, &cones, &ncone, interior) == GEOMLIB_MESH_SUCCESS);
             /* Measured 2026-12-17: the tree-cotree cut (plus singularity
@@ -7127,27 +7070,27 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                  * plus protected cone paths) gives a disk cut that covers the
                  * field cones directly. */
                 rc = geomlib_cut_graph_through_cones(&work, cones, &seams, &ns);
-                if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (rc != GEOMLIB_MESH_SUCCESS) goto done;
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "fq: genus>0 cone cut graph cones=%zu seam edges=%zu\n", ncone, ns);
             } else if (cone_ok && ncone >= 2 && use_cone_cut && chi0 == 2 && boundary_edges0 == 0) {
                 rc = geomlib_cut_graph_through_cones(&work, cones, &seams, &ns);
-                if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (rc != GEOMLIB_MESH_SUCCESS) goto done;
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "fq: cone cut graph cones=%zu seam edges=%zu\n", ncone, ns);
             } else {
                 /* Fallback / forced legacy path: tree-cotree cut graph plus
                  * singularity branch cuts. */
                 rc = geomlib_compute_cut_graph(&work, &seams, &ns);
-                if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (rc != GEOMLIB_MESH_SUCCESS) goto done;
                 rc = fq_branch_cuts(&work, &field, &seams, &ns);
-                if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                if (rc != GEOMLIB_MESH_SUCCESS) goto done;
                 if (gate_p5 && chi0 < 0 && cone_ok) {
                     rc = fq_connect_cones_to_seams(&work, cones, &seams, &ns);
-                    if (rc != GEOMLIB_MESH_SUCCESS) { free(cones); goto done; }
+                    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
                 }
             }
-            free(cones);
+            if (!gate_hard_seam) { free(cones); cones = NULL; }
         } else if (getenv("FQ_DEBUG")) {
             fprintf(stderr, "fq: input is a disk, skipping the interior cut graph\n");
         }
@@ -7299,26 +7242,20 @@ static int fq_field_attempt(const geomlib_trimesh *input,
         /* On the gated P5 closed chi != 0 path, the discrete conformal
          * vertex-scaling metric gives the UV directly; skip the expensive
          * LSCM solve unless metric development fails. */
-        if (gate_p5 && closed_input && chi0 != 0) {
-            int32_t *mc = NULL;
-            size_t mnc = 0;
+        if (gate_p5 && closed_input && chi0 != 0 && cones) {
             double *mu = NULL, *dux = NULL, *duy = NULL;
-            if (geomlib_field_cones_internal(&work, &field, &mc, &mnc, interior) == GEOMLIB_MESH_SUCCESS && mc) {
-                if (fq_discrete_conformal_metric(&work, mc, &mu) == GEOMLIB_MESH_SUCCESS &&
-                    fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
-                    for (i = 0; i < V; ++i) {
-                        lscm.uvs[i].x = (float)dux[i];
-                        lscm.uvs[i].y = (float)duy[i];
-                    }
-                    metric_uv_applied = 1;
-                    if (getenv("FQ_DEBUG"))
-                        fprintf(stderr, "fq: metric UV developed V=%zu\n", V);
-                } else if (getenv("FQ_DEBUG")) {
-                    fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
+            if (fq_discrete_conformal_metric(&work, cones, &mu) == GEOMLIB_MESH_SUCCESS &&
+                fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
+                for (i = 0; i < V; ++i) {
+                    lscm.uvs[i].x = (float)dux[i];
+                    lscm.uvs[i].y = (float)duy[i];
                 }
+                metric_uv_applied = 1;
+                if (getenv("FQ_DEBUG"))
+                    fprintf(stderr, "fq: metric UV developed V=%zu\n", V);
+            } else if (getenv("FQ_DEBUG")) {
+                fprintf(stderr, "fq: metric UV failed; keeping LSCM\n");
             }
-            if (passes && metric_uv_applied) metric_cones = mc;
-            else free(mc);
             free(mu); free(dux); free(duy);
         }
         if (!metric_uv_applied) {
@@ -7421,16 +7358,15 @@ static int fq_field_attempt(const geomlib_trimesh *input,
          * initial UV, then enforce u(side1)=R90^k*u(side0)+t on seam boundary
          * vertices so seam residual is 0 by construction. */
         if (gate_hard_seam && seams && ns > 0 && orig) {
-            int32_t *jumps = NULL;
-            if (geomlib_orientation_field_seam_jumps(&work, &field, seams, ns, &jumps) == GEOMLIB_MESH_SUCCESS && jumps) {
+            /* Each pair receives its rotation from the developed metric
+             * or the topology solve before any translations are computed. */
+            {
                 fq_seam_pair *pairs = NULL;
                 size_t np = 0;
-                if (fq_build_seam_pairs(&cut, orig, seams, ns, jumps, &pairs, &np) == GEOMLIB_MESH_SUCCESS && pairs) {
+                if (fq_build_seam_pairs(&cut, orig, seams, ns, &pairs, &np) == GEOMLIB_MESH_SUCCESS && pairs) {
                     size_t pi;
-                    fq_seam_k_from_beta(&cut, beta, pairs, np);
-                    if (gate_qex && gate_cone_cut &&
-                        gate_hard_seam) {
-                        if (fq_seam_k_topology(&work, &field, interior, pairs, np) != GEOMLIB_MESH_SUCCESS) {
+                    if (!metric_uv_applied) {
+                        if (fq_seam_k_topology(&work, cones, pairs, np) != GEOMLIB_MESH_SUCCESS) {
                             size_t zi;
                             for (zi = 0; zi < np; ++zi) pairs[zi].k = 0;
                         }
@@ -7493,18 +7429,13 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     if (sidx[vv[e]] < 0) { sidx[vv[e]] = (int)nsvert; sverts[nsvert++] = vv[e]; }
                             }
                             /* cone-to-lattice snap of cone copies (quad units) */
-                            if (!metric_uv_applied) {
-                                int32_t *cones2 = NULL;
-                                size_t ncone2 = 0;
-                                if (geomlib_field_cones_internal(&work, &field, &cones2, &ncone2, interior) == GEOMLIB_MESH_SUCCESS && cones2) {
-                                    for (si2 = 0; si2 < V; ++si2) {
-                                        uint32_t ov = orig[si2];
-                                        if (ov < work.vertex_count && cones2[ov] != 0) {
-                                            lscm.uvs[si2].x = (float)floor((double)lscm.uvs[si2].x + 0.5);
-                                            lscm.uvs[si2].y = (float)floor((double)lscm.uvs[si2].y + 0.5);
-                                        }
+                            if (!metric_uv_applied && cones) {
+                                for (si2 = 0; si2 < V; ++si2) {
+                                    uint32_t ov = orig[si2];
+                                    if (ov < work.vertex_count && cones[ov] != 0) {
+                                        lscm.uvs[si2].x = (float)floor((double)lscm.uvs[si2].x + 0.5);
+                                        lscm.uvs[si2].y = (float)floor((double)lscm.uvs[si2].y + 0.5);
                                     }
-                                    free(cones2);
                                 }
                             }
                             /* initial integer t from a-end */
@@ -7919,7 +7850,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 memcpy(ptx, cand_tx + cand_i * np, np * sizeof(double));
                                                 memcpy(pty, cand_ty + cand_i * np, np * sizeof(double));
                                             }
-                                            irc = fq_p4_init_candidate(&cut, &lscm, &work, &field, interior, orig,
+                                            irc = fq_p4_init_candidate(&cut, &lscm, &work, cones, orig,
                                                                        pairs, np, sidx, sverts, nsvert,
                                                                        (int)pin0, (int)pin1, ptx, pty,
                                                                        parent, topar, storoot, sroot, rcnt,
@@ -7938,7 +7869,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 irc = fq_p4_reduced_solve(&cut, nsvert, sidx, sverts,
                                                                           sroot, storoot, rpin, pin_kind,
                                                                           orig, work.vertex_count,
-                                                                          repx, repy, wx, wy, metric_cones,
+                                                                          repx, repy, wx, wy,
+                                                                          metric_uv_applied ? cones : NULL,
                                                                           passes ? &winding_mismatch : NULL);
                                                 if (irc != GEOMLIB_MESH_SUCCESS) {
                                                     free(cand_tx); free(cand_ty);
@@ -12345,7 +12277,6 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                     }
                     free(pairs);
                 }
-                free(jumps);
             }
         }
         /* Interior-only reduced system with the boundary values fixed. */
@@ -13174,7 +13105,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     }
 
 done:
-    free(metric_cones);
+    free(cones);
     fq_map_free(&cells);
     fq_map_free(&corners);
     fq_map_free(&ccells);
