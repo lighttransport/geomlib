@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 static int failures = 0;
 
@@ -60,6 +61,32 @@ int main(void)
         double ax[4];
         geomlib_spmat_mult_vec(&a, x, ax);
         for (int i = 0; i < 4; ++i) check_near(ax[i], b[i], 1e-8, "CG residual");
+
+        /* Reusable CG workspace gives the same solution across repeated solves. */
+        {
+            geomlib_cg_workspace ws;
+            double xw0[4] = {0, 0, 0, 0}, xw1[4] = {0, 0, 0, 0}, axw[4];
+            std::memset(&ws, 0, sizeof(ws));
+            geomlib_spmat small = {};
+            double xs = 0;
+            check(geomlib_spmat_from_triplets(rows, cols, vals, 1, 1, 1, &small) ==
+                      GEOMLIB_SPARSE_SUCCESS, "CG small matrix");
+            check(geomlib_solve_cg_sparse_ws(&small, b, &xs, NULL, &ws) ==
+                      GEOMLIB_SPARSE_SUCCESS, "CG initial workspace");
+            check_near(xs, 0.5, 1e-12, "CG scalar solution");
+            geomlib_spmat_free(&small);
+            check(geomlib_solve_cg_sparse_ws(&a, b, xw0, NULL, &ws) ==
+                      GEOMLIB_SPARSE_SUCCESS, "CG ws rc 0");
+            check(geomlib_solve_cg_sparse_ws(&a, b, xw1, NULL, &ws) ==
+                      GEOMLIB_SPARSE_SUCCESS, "CG ws rc 1");
+            geomlib_spmat_mult_vec(&a, xw1, axw);
+            for (int i = 0; i < 4; ++i) {
+                check_near(xw0[i], x[i], 0.0, "CG resized workspace");
+                check_near(xw1[i], xw0[i], 0.0, "CG ws reuse identical");
+                check_near(axw[i], b[i], 1e-8, "CG ws residual");
+            }
+            geomlib_cg_workspace_free(&ws);
+        }
 
         /* Transpose. */
         geomlib_spmat at;

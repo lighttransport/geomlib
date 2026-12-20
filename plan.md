@@ -470,3 +470,11 @@ still fold.
   construction, which is a large implementation; budget 2 extra sessions.
 - The extraction rewrite (Phase 5) touches a large existing function; keep the
   old extractor as a fallback until the new one passes all fixtures.
+
+### December 20 performance checkpoint
+
+- Implemented CG workspace reuse, fused reductions, grouped curvature
+  adjacency, heap cone paths, P4 gradient reuse and adaptive P5 relaxation.
+- Release sample against the original baseline shows roughly 1.16/1.12x
+  on sphere-64x32 and 1.50/1.30x on genus-2 (field/MIQ). Further profiling
+  is needed to reach 1.5–2x consistently. Keep the quality gates intact.

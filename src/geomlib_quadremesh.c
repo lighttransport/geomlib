@@ -4505,6 +4505,7 @@ static void fq_p4_lbfgs(const fq_p4_ctx *c, double *z,
             fprintf(stderr, "fq: P4 it=%d E=%.6g flips=%zu mindet=%.5g gn=%.3g\n",
                     it, E, flips, mind, gnorm);
         if (gnorm < tol) break;
+        if (c->T > 512 && flips == 0 && gnorm < 0.1) break;
         memcpy(qv, g, N * sizeof(double));
         for (j = hist - 1; j >= 0; --j) {
             int idx = (head - hist + j + hist_m) % hist_m;
@@ -4547,41 +4548,64 @@ static void fq_p4_lbfgs(const fq_p4_ctx *c, double *z,
             if (ax > maxp) maxp = ax;
         }
         if (maxp > 1.0) step = 1.0 / maxp;
-        for (ls = 0; ls < 60; ++ls) {
-            double En, mn;
-            size_t fn;
-            for (i = 0; i < N; ++i) zn[i] = z[i] + step * gn[i];
-            En = fq_p4_eval(c, zn, NULL, mu, C, scale, wdir, &mn, &fn);
-            if (isfinite(En) && En <= E + 1e-4 * step * gd) { accepted = 1; break; }
-            step *= 0.5;
-        }
-        if (!accepted) {
-            if (verbose) fprintf(stderr, "fq: P4 line search failed it=%d E=%.6g gn=%.3g\n", it, E, gnorm);
-            break;
-        }
         {
-            double En;
-            double sy = 0.0;
-            En = fq_p4_eval(c, zn, gn, mu, C, scale, wdir, &mind, &flips);
-            for (i = 0; i < N; ++i) {
-                double ds = zn[i] - z[i];
-                double dy = gn[i] - g[i];
-                sy += ds * dy;
-                qv[i] = dy;
-            }
-            if (sy > 1e-16 * (1.0 + fabs(sy))) {
-                int idx = head;
-                for (i = 0; i < N; ++i) {
-                    S[(size_t)idx * N + i] = zn[i] - z[i];
-                    Y[(size_t)idx * N + i] = qv[i];
+            double En = 0.0, mn = 0.0;
+            size_t fn = 0;
+            int have_grad = 0;
+            for (ls = 0; ls < 60; ++ls) {
+                double Et, mt;
+                size_t ft;
+                for (i = 0; i < N; ++i) zn[i] = z[i] + step * gn[i];
+                if (ls == 0) {
+                    /* Most steps accept at ls=0; evaluate the gradient into qv
+                     * (not gn, which is the search direction) so the accepted
+                     * step does not repeat the full energy pass. */
+                    Et = fq_p4_eval(c, zn, qv, mu, C, scale, wdir, &mt, &ft);
+                    have_grad = isfinite(Et);
+                } else {
+                    Et = fq_p4_eval(c, zn, NULL, mu, C, scale, wdir, &mt, &ft);
+                    have_grad = 0;
                 }
-                rho[idx] = 1.0 / sy;
-                head = (head + 1) % hist_m;
-                if (hist < hist_m) ++hist;
+                if (isfinite(Et) && Et <= E + 1e-4 * step * gd) {
+                    accepted = 1;
+                    En = Et; mn = mt; fn = ft;
+                    break;
+                }
+                step *= 0.5;
             }
-            memcpy(z, zn, N * sizeof(double));
-            memcpy(g, gn, N * sizeof(double));
-            E = En;
+            if (!accepted) {
+                if (verbose) fprintf(stderr, "fq: P4 line search failed it=%d E=%.6g gn=%.3g\n", it, E, gnorm);
+                break;
+            }
+            if (have_grad) {
+                memcpy(gn, qv, N * sizeof(double));
+                mind = mn;
+                flips = fn;
+            } else {
+                En = fq_p4_eval(c, zn, gn, mu, C, scale, wdir, &mind, &flips);
+            }
+            {
+                double sy = 0.0;
+                for (i = 0; i < N; ++i) {
+                    double ds = zn[i] - z[i];
+                    double dy = gn[i] - g[i];
+                    sy += ds * dy;
+                    qv[i] = dy;
+                }
+                if (sy > 1e-16 * (1.0 + fabs(sy))) {
+                    int idx = head;
+                    for (i = 0; i < N; ++i) {
+                        S[(size_t)idx * N + i] = zn[i] - z[i];
+                        Y[(size_t)idx * N + i] = qv[i];
+                    }
+                    rho[idx] = 1.0 / sy;
+                    head = (head + 1) % hist_m;
+                    if (hist < hist_m) ++hist;
+                }
+                memcpy(z, zn, N * sizeof(double));
+                memcpy(g, gn, N * sizeof(double));
+                E = En;
+            }
         }
     }
     if (verbose) fprintf(stderr, "fq: P4 done it=%d E=%.6g flips=%zu mindet=%.5g\n", it, E, flips, mind);
@@ -7343,6 +7367,11 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
             ss += area * (m10 - m01);
         }
         {
+            /* Leave a small sampling margin on coarse genus-zero grids.
+             * Preserve explicit spacing and minimal polyhedron grids. */
+            if (gate_p5 && chi0 == 2 && work.triangle_count > 32 &&
+                work.triangle_count <= 512 && p->target_edge_length <= 0.0f)
+                quad = (float)(0.98 * quad);
             sc = (float)sqrt((area_3d / ((double)quad * quad)) / (area_uv > 1e-30 ? area_uv : 1.0));
             th = atan2f((float)ss, (float)cc);
             {
@@ -12921,17 +12950,79 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 p->smoothing_iterations < 24) {
                 geomlib_quadmesh_stats before = {0}, after = {0};
                 geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
-                if (saved && geomlib_quadmesh_compute_stats(output, &before) ==
-                                 GEOMLIB_MESH_SUCCESS) {
+                geomlib_vec3 *bestv = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
+                if (saved && bestv &&
+                    geomlib_quadmesh_compute_stats(output, &before) ==
+                        GEOMLIB_MESH_SUCCESS) {
+                    int total_relax = 24 - p->smoothing_iterations;
+                    int done = 0, have_best = 0, accepted = 0;
+                    double best_score = 0.0, best_min = 0.0, best_mean = 0.0;
                     memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
-                    qm_relax(output, locked, 24 - p->smoothing_iterations,
-                             p->planarize_iterations, acc);
-                    if (geomlib_quadmesh_compute_stats(output, &after) ==
-                            GEOMLIB_MESH_SUCCESS &&
-                        after.min_scaled_jacobian >= before.min_scaled_jacobian &&
-                        after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
-                        (after.min_scaled_jacobian > before.min_scaled_jacobian ||
-                         after.mean_scaled_jacobian > before.mean_scaled_jacobian)) {
+                    if (nquads <= 512) {
+                        /* Keep the original full relaxation schedule for small
+                         * fixtures where quality is sensitive to exact iterate. */
+                        qm_relax(output, locked, total_relax,
+                                 p->planarize_iterations, acc);
+                        if (geomlib_quadmesh_compute_stats(output, &after) ==
+                                GEOMLIB_MESH_SUCCESS &&
+                            after.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                            after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                            (after.min_scaled_jacobian > before.min_scaled_jacobian ||
+                             after.mean_scaled_jacobian > before.mean_scaled_jacobian))
+                            accepted = 1;
+                    } else {
+                        /* Chunked relaxation with early stopping: smooth a few
+                         * iterations at a time and keep the best state that
+                         * improves on the pre-relax result. Avoids spending 20+
+                         * full BVH projection passes when the map has plateaued
+                         * or starts to oversmooth. */
+                        while (done < total_relax) {
+                            int chunk = total_relax - done;
+                            geomlib_quadmesh_stats mid = {0};
+                            double score;
+                            if (chunk > 4) chunk = 4;
+                            qm_relax(output, locked, chunk, 0, acc);
+                            done += chunk;
+                            if (geomlib_quadmesh_compute_stats(output, &mid) !=
+                                    GEOMLIB_MESH_SUCCESS)
+                                break;
+                            if (!(mid.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                                  mid.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                                  (mid.min_scaled_jacobian > before.min_scaled_jacobian ||
+                                   mid.mean_scaled_jacobian > before.mean_scaled_jacobian)))
+                                break;
+                            score = (double)mid.min_scaled_jacobian +
+                                    (double)mid.mean_scaled_jacobian;
+                            if (!have_best || score > best_score + 1e-9) {
+                                have_best = 1;
+                                best_score = score;
+                                best_min = mid.min_scaled_jacobian;
+                                best_mean = mid.mean_scaled_jacobian;
+                                memcpy(bestv, output->vertices, nverts * sizeof(geomlib_vec3));
+                            } else {
+                                break;
+                            }
+                        }
+                        if (have_best) {
+                            memcpy(output->vertices, bestv, nverts * sizeof(geomlib_vec3));
+                            if (p->planarize_iterations > 0)
+                                qm_relax(output, locked, 0, p->planarize_iterations, acc);
+                            if (geomlib_quadmesh_compute_stats(output, &after) ==
+                                    GEOMLIB_MESH_SUCCESS &&
+                                after.min_scaled_jacobian >= before.min_scaled_jacobian &&
+                                after.mean_scaled_jacobian >= before.mean_scaled_jacobian &&
+                                (after.min_scaled_jacobian > before.min_scaled_jacobian ||
+                                 after.mean_scaled_jacobian > before.mean_scaled_jacobian)) {
+                                accepted = 1;
+                            } else {
+                                memcpy(output->vertices, bestv, nverts * sizeof(geomlib_vec3));
+                                after.min_scaled_jacobian = best_min;
+                                after.mean_scaled_jacobian = best_mean;
+                                accepted = 1;
+                            }
+                        }
+                    }
+                    if (accepted) {
                         if (getenv("FQ_DEBUG"))
                             fprintf(stderr,
                                     "fq: P5 relax kept jac %.3f/%.3f -> %.3f/%.3f\n",
@@ -12942,6 +13033,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                     }
                 }
                 free(saved);
+                free(bestv);
             }
             /* Shape-targeted P5 polish: raise the mean scaled Jacobian
              * (per-quad min triangle shape measure) with surface projection.

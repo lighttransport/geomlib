@@ -141,9 +141,19 @@ int geomlib_spmat_mult_vec(const geomlib_spmat *a, const double *x, double *y)
     if (!a || !x || !y || !a->rowptr) return GEOMLIB_SPARSE_ERROR_INVALID;
     for (r = 0; r < a->nrows; ++r) {
         double sum = 0.0;
-        for (k = a->rowptr[r]; k < a->rowptr[r + 1]; ++k) {
-            sum += a->values[k] * x[a->colidx[k]];
+        size_t end = a->rowptr[r + 1];
+        k = a->rowptr[r];
+        for (; k + 3 < end; k += 4) {
+            double p0 = a->values[k] * x[a->colidx[k]];
+            double p1 = a->values[k + 1] * x[a->colidx[k + 1]];
+            double p2 = a->values[k + 2] * x[a->colidx[k + 2]];
+            double p3 = a->values[k + 3] * x[a->colidx[k + 3]];
+            sum += p0;
+            sum += p1;
+            sum += p2;
+            sum += p3;
         }
+        for (; k < end; ++k) sum += a->values[k] * x[a->colidx[k]];
         y[r] = sum;
     }
     return GEOMLIB_SPARSE_SUCCESS;
@@ -214,49 +224,104 @@ static double vec_norm(const double *a, size_t n)
     return sqrt(vec_dot(a, a, n));
 }
 
-static void apply_jacobi_diag(const double *diag, const double *r, double *z,
-                              size_t n, bool enabled)
+static void apply_jacobi_diag_dot(const double *diag, const double *r, double *z,
+                                  size_t n, bool enabled, double *dot_out)
 {
     size_t i;
+    double dot = 0.0;
     if (!enabled) {
-        memcpy(z, r, n * sizeof(double));
-        return;
+        for (i = 0; i < n; ++i) {
+            z[i] = r[i];
+            dot += r[i] * z[i];
+        }
+    } else {
+        for (i = 0; i < n; ++i) {
+            double d = diag[i];
+            double zi = (fabs(d) > DBL_EPSILON) ? r[i] / d : r[i];
+            z[i] = zi;
+            dot += r[i] * zi;
+        }
     }
-    for (i = 0; i < n; ++i) {
-        double d = diag[i];
-        z[i] = (fabs(d) > DBL_EPSILON) ? r[i] / d : r[i];
-    }
+    *dot_out = dot;
 }
 
-int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
-                            const geomlib_sparse_solve_params *params)
+/* y = A*x and dot = x.y in a single row pass. Accumulation order matches
+ * geomlib_spmat_mult_vec followed by vec_dot(x, y, n). */
+static void spmat_mult_vec_dot(const geomlib_spmat *a, const double *x, double *y,
+                               double *dot_out)
+{
+    size_t r, k;
+    double dot = 0.0;
+    for (r = 0; r < a->nrows; ++r) {
+        double sum = 0.0;
+        size_t end = a->rowptr[r + 1];
+        k = a->rowptr[r];
+        for (; k + 3 < end; k += 4) {
+            double p0 = a->values[k] * x[a->colidx[k]];
+            double p1 = a->values[k + 1] * x[a->colidx[k + 1]];
+            double p2 = a->values[k + 2] * x[a->colidx[k + 2]];
+            double p3 = a->values[k + 3] * x[a->colidx[k + 3]];
+            sum += p0; sum += p1; sum += p2; sum += p3;
+        }
+        for (; k < end; ++k) sum += a->values[k] * x[a->colidx[k]];
+        y[r] = sum;
+        dot += x[r] * sum;
+    }
+    *dot_out = dot;
+}
+
+void geomlib_cg_workspace_free(geomlib_cg_workspace *ws)
+{
+    if (!ws) return;
+    free(ws->r); free(ws->z); free(ws->p); free(ws->ap); free(ws->diag);
+    memset(ws, 0, sizeof(*ws));
+}
+
+static int cg_workspace_reserve(geomlib_cg_workspace *ws, size_t n)
+{
+    size_t want = n ? n : 1;
+    double *nr, *nz, *np, *nap, *nd;
+    if (ws->capacity >= want && ws->r && ws->z && ws->p && ws->ap && ws->diag)
+        return GEOMLIB_SPARSE_SUCCESS;
+    nr = (double *)realloc(ws->r, want * sizeof(double));
+    if (!nr) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    ws->r = nr;
+    nz = (double *)realloc(ws->z, want * sizeof(double));
+    if (!nz) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    ws->z = nz;
+    np = (double *)realloc(ws->p, want * sizeof(double));
+    if (!np) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    ws->p = np;
+    nap = (double *)realloc(ws->ap, want * sizeof(double));
+    if (!nap) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    ws->ap = nap;
+    nd = (double *)realloc(ws->diag, want * sizeof(double));
+    if (!nd) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    ws->diag = nd;
+    ws->capacity = want;
+    return GEOMLIB_SPARSE_SUCCESS;
+}
+
+int geomlib_solve_cg_sparse_ws(const geomlib_spmat *a, const double *b, double *x,
+                               const geomlib_sparse_solve_params *params,
+                               geomlib_cg_workspace *ws)
 {
     size_t n, i, iter;
     int maxit;
-    double tol, bnorm, rz, rzold, alpha, beta, residual;
+    double tol, bnorm, rnorm2, rz, rzold, alpha, beta, residual;
     bool jacobi;
-    double *r, *z, *p, *ap, *diag = NULL;
+    double *r, *z, *p, *ap, *diag;
 
-    if (!a || !b || !x || !a->rowptr || a->nrows != a->ncols) {
+    if (!a || !b || !x || !ws || !a->rowptr || a->nrows != a->ncols)
         return GEOMLIB_SPARSE_ERROR_INVALID;
-    }
     n = a->nrows;
     maxit = params && params->max_iterations > 0 ? params->max_iterations : (int)(10 * n + 10);
     tol = params ? params->tolerance : 1e-10;
     jacobi = params ? params->use_jacobi : true;
-
-    /* calloc keeps cross-TU static analysis happy: the buffers are defined
-     * before any external call is allowed to write into them. */
-    r = (double *)calloc(n ? n : 1, sizeof(double));
-    z = (double *)calloc(n ? n : 1, sizeof(double));
-    p = (double *)calloc(n ? n : 1, sizeof(double));
-    ap = (double *)calloc(n ? n : 1, sizeof(double));
-    if (jacobi)
-        diag = (double *)calloc(n ? n : 1, sizeof(double));
-    if (!r || !z || !p || !ap || (jacobi && !diag)) {
-        free(r); free(z); free(p); free(ap); free(diag);
+    if (cg_workspace_reserve(ws, n) != GEOMLIB_SPARSE_SUCCESS)
         return GEOMLIB_SPARSE_ERROR_MEMORY;
-    }
+    r = ws->r; z = ws->z; p = ws->p; ap = ws->ap; diag = ws->diag;
+
     if (jacobi) {
         /* Extract the diagonal once per solve instead of scanning every row on
          * each CG iteration. The values are unchanged, so the iterate sequence
@@ -271,35 +336,51 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
     }
 
     geomlib_spmat_mult_vec(a, x, ap);
-    for (i = 0; i < n; ++i) r[i] = b[i] - ap[i];
+    rnorm2 = 0.0;
+    for (i = 0; i < n; ++i) {
+        r[i] = b[i] - ap[i];
+        rnorm2 += r[i] * r[i];
+    }
     bnorm = vec_norm(b, n);
     if (bnorm == 0.0) bnorm = 1.0;
 
-    apply_jacobi_diag(diag, r, z, n, jacobi);
+    apply_jacobi_diag_dot(diag, r, z, n, jacobi, &rz);
     memcpy(p, z, n * sizeof(double));
-    rz = vec_dot(r, z, n);
 
     for (iter = 0; iter < (size_t)maxit; ++iter) {
         double denom;
-        if ((residual = vec_norm(r, n)) <= tol * bnorm) break;
-        geomlib_spmat_mult_vec(a, p, ap);
-        denom = vec_dot(p, ap, n);
+        /* rnorm2 follows the same ascending-order accumulation as vec_dot(r,r),
+         * avoiding a redundant full-vector norm scan every iteration. */
+        residual = sqrt(rnorm2);
+        if (residual <= tol * bnorm) break;
+        spmat_mult_vec_dot(a, p, ap, &denom);
         if (fabs(denom) < DBL_EPSILON) break;
         alpha = rz / denom;
+        rnorm2 = 0.0;
         for (i = 0; i < n; ++i) {
             x[i] += alpha * p[i];
             r[i] -= alpha * ap[i];
+            rnorm2 += r[i] * r[i];
         }
-        apply_jacobi_diag(diag, r, z, n, jacobi);
         rzold = rz;
-        rz = vec_dot(r, z, n);
+        apply_jacobi_diag_dot(diag, r, z, n, jacobi, &rz);
         if (fabs(rzold) < DBL_EPSILON) break;
         beta = rz / rzold;
         for (i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
     }
-    residual = vec_norm(r, n);
-    free(r); free(z); free(p); free(ap); free(diag);
+    residual = sqrt(rnorm2);
     return residual <= tol * bnorm ? GEOMLIB_SPARSE_SUCCESS : GEOMLIB_SPARSE_NO_CONVERGE;
+}
+
+int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
+                            const geomlib_sparse_solve_params *params)
+{
+    geomlib_cg_workspace ws;
+    int rc;
+    memset(&ws, 0, sizeof(ws));
+    rc = geomlib_solve_cg_sparse_ws(a, b, x, params, &ws);
+    geomlib_cg_workspace_free(&ws);
+    return rc;
 }
 
 int geomlib_solve_cgls(const geomlib_spmat *a, const double *b, double *x,

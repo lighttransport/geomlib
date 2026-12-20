@@ -502,7 +502,9 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
          * smallest eigenvector of the connection Laplacian. */
         {
             double *psi = (double *)malloc(2 * V * sizeof(double));
+            geomlib_cg_workspace cgws;
             int it;
+            memset(&cgws, 0, sizeof(cgws));
             if (!psi) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
             for (i = 0; i < V; ++i) {
                 psi[2 * i] = cos(4.0 * (double)seed[i]);
@@ -510,8 +512,9 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
             }
             for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
-                if (geomlib_solve_cg_sparse(&A, rhs, x, &sp) != GEOMLIB_SPARSE_SUCCESS) {
+                if (geomlib_solve_cg_sparse_ws(&A, rhs, x, &sp, &cgws) != GEOMLIB_SPARSE_SUCCESS) {
                     rc = GEOMLIB_MESH_ERROR_INVALID;
+                    geomlib_cg_workspace_free(&cgws);
                     free(psi);
                     goto orient_cleanup;
                 }
@@ -540,6 +543,7 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                 }
             }
             for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
+            geomlib_cg_workspace_free(&cgws);
             free(psi);
         }
         rc = GEOMLIB_MESH_SUCCESS;

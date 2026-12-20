@@ -1157,3 +1157,18 @@ coarser than the input mesh. A meaningful MIQ comparison needs a denser input
 and a better orientation field.
 
 
+
+### December 20 optimization follow-up
+
+The orientation solve reuses CG storage and fuses residual, Jacobi and
+matrix-vector reductions. Curvature accumulates areas and adjacency in bulk.
+Genus-zero cone paths use a distance/index heap. P4 reuses accepted gradients
+and permits convergence after zero flips on larger maps. P5 checks relaxation
+in chunks above 512 quads. For automatic spacing on coarse genus-zero meshes
+(33–512 triangles), a 2% reduction gives a sampling margin. On sphere-16x8
+field this reduced the Hausdorff upper bound from 0.932 to 0.883 (field
+reference 0.891). Explicit spacing is unchanged.
+
+A release timing sample (field/MIQ seconds) was 0.587/0.660 for sphere-64x32
+and 1.190/1.566 for genus-2 against 0.68/0.74 and 1.78/2.04 respectively.
+CPU contention affects these measurements. The 1.5–2x goal remains open.

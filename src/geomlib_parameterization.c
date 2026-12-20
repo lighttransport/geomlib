@@ -1266,6 +1266,13 @@ done:
  * cone prescription. Dijkstra runs from every cone (unit edge weights), an
  * MST connects the cones, and the union of the tree paths is the cut. It spans
  * all cones and has no cycle, so a sphere cut along it becomes a disk. */
+static int cut_heap_less(const float *d, uint32_t a, uint32_t b)
+{
+    if (d[a] < d[b]) return 1;
+    if (d[a] > d[b]) return 0;
+    return a < b;
+}
+
 int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
                                     const int32_t *cones,
                                     uint32_t **seam_edges, size_t *seam_count)
@@ -1475,10 +1482,12 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
         uint32_t *vadj = (uint32_t *)malloc((ne ? 2 * ne : 1) * sizeof(uint32_t));
         uint32_t *voff = (uint32_t *)malloc((nv + 1) * sizeof(uint32_t));
         uint32_t *vcnt = (uint32_t *)calloc(nv, sizeof(uint32_t));
+        uint32_t *heap = (uint32_t *)malloc((2 * ne + nv + 1) * sizeof(uint32_t));
         int in_mst[1];
         (void)in_mst;
-        if (!dist || !pedge || !used || !settled || !vadj || !voff || !vcnt) {
+        if (!dist || !pedge || !used || !settled || !vadj || !voff || !vcnt || !heap) {
             free(dist); free(pedge); free(used); free(settled); free(vadj); free(voff); free(vcnt);
+            free(heap);
             free(e); free(fe); free(cv);
             return GEOMLIB_MESH_ERROR_MEMORY;
         }
@@ -1490,29 +1499,59 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
             vadj[voff[e[i].a] + vcnt[e[i].a]++] = (uint32_t)i;
             vadj[voff[e[i].b] + vcnt[e[i].b]++] = (uint32_t)i;
         }
-        /* Dijkstra (O(V^2), unit weights) from every cone. */
+        /* Binary-heap Dijkstra (unit weights) from every cone; the heap order
+         * on (distance, vertex index) matches the previous O(V^2) scan so the
+         * chosen shortest-path trees are identical. */
         for (k = 0; k < nc; ++k) {
             float *d = &dist[k * nv];
             uint32_t *pe = &pedge[k * nv];
-            uint32_t src = cv[k], u;
+            uint32_t src = cv[k];
+            size_t hs = 0;
             for (i = 0; i < nv; ++i) { d[i] = 1e30f; pe[i] = UINT32_MAX; }
             memset(settled, 0, nv);
             d[src] = 0.0f;
-            for (;;) {
-                float best = 1e30f;
-                size_t v = nv;
-                for (i = 0; i < nv; ++i)
-                    if (!settled[i] && d[i] < best) { best = d[i]; v = i; }
-                if (v == nv) break;
+            heap[hs++] = src;
+            while (hs > 0) {
+                uint32_t v = heap[0];
+                size_t pos = 0;
+                heap[0] = heap[--hs];
+                if (hs > 0) {
+                    uint32_t moved = heap[0];
+                    while (pos * 2 + 1 < hs) {
+                        size_t child = pos * 2 + 1;
+                        if (child + 1 < hs &&
+                            cut_heap_less(d, heap[child + 1], heap[child]))
+                            ++child;
+                        if (cut_heap_less(d, moved, heap[child]) ||
+                            (d[moved] == d[heap[child]] && moved < heap[child]))
+                            break;
+                        heap[pos] = heap[child];
+                        pos = child;
+                    }
+                    heap[pos] = moved;
+                }
+                if (settled[v]) continue;
                 settled[v] = 1;
                 for (j = voff[v]; j < voff[v + 1]; ++j) {
                     uint32_t ei = vadj[j];
                     uint32_t w = e[ei].a == v ? e[ei].b : e[ei].a;
                     if (settled[w]) continue;
-                    if (d[v] + 1.0f < d[w]) { d[w] = d[v] + 1.0f; pe[w] = ei; }
+                    if (d[v] + 1.0f < d[w]) {
+                        size_t q;
+                        d[w] = d[v] + 1.0f;
+                        pe[w] = ei;
+                        q = hs++;
+                        heap[q] = w;
+                        while (q > 0) {
+                            size_t par = (q - 1) / 2;
+                            uint32_t tv;
+                            if (!cut_heap_less(d, heap[q], heap[par])) break;
+                            tv = heap[par]; heap[par] = heap[q]; heap[q] = tv;
+                            q = par;
+                        }
+                    }
                 }
             }
-            (void)u;
         }
         /* Prim over the cones, marking the tree paths. */
         used[cv[0]] = 1;
@@ -1559,6 +1598,7 @@ int geomlib_cut_graph_through_cones(const geomlib_trimesh *mesh,
             rc = GEOMLIB_MESH_SUCCESS;
         }
         free(dist); free(pedge); free(used); free(settled); free(vadj); free(voff); free(vcnt);
+        free(heap);
     }
     free(e);
     free(fe);

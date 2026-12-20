@@ -126,163 +126,201 @@ float geomlib_compute_voronoi_area(
     return area > 0.0f ? area : 1.0f;  /* Prevent division by zero */
 }
 
-/* Compute mean curvature using cotan-Laplacian */
-int geomlib_compute_mean_curvature(
-    const geomlib_trimesh *mesh,
-    float *mean_curvatures
-) {
-    if (!mesh || !mean_curvatures) return GEOMLIB_MESH_ERROR_INVALID;
+/* Compute mixed Voronoi areas for all vertices in one triangle pass. Each
+ * vertex accumulates triangle contributions in ascending triangle order, the
+ * same order as geomlib_compute_voronoi_area, so values are bit-identical. */
+static int compute_voronoi_areas_all(const geomlib_trimesh *mesh, float *areas)
+{
+    size_t t, v;
+    if (!mesh || !areas) return GEOMLIB_MESH_ERROR_INVALID;
+    for (v = 0; v < mesh->vertex_count; ++v) areas[v] = 0.0f;
+    for (t = 0; t < mesh->triangle_count; ++t) {
+        uint32_t i0 = mesh->indices[t * 3 + 0];
+        uint32_t i1 = mesh->indices[t * 3 + 1];
+        uint32_t i2 = mesh->indices[t * 3 + 2];
+        geomlib_vec3 p0 = mesh->vertices[i0];
+        geomlib_vec3 p1 = mesh->vertices[i1];
+        geomlib_vec3 p2 = mesh->vertices[i2];
+        geomlib_vec3 e1 = geomlib_vec3_sub(p1, p0);
+        geomlib_vec3 e2 = geomlib_vec3_sub(p2, p0);
+        float tri_area = geomlib_vec3_length(geomlib_vec3_cross(e1, e2)) * 0.5f;
+        geomlib_vec3 v0 = geomlib_vec3_sub(p1, p0);
+        geomlib_vec3 v1 = geomlib_vec3_sub(p2, p0);
+        geomlib_vec3 v2 = geomlib_vec3_sub(p2, p1);
+        float dot0 = geomlib_vec3_dot(v0, v1);
+        float dot1 = geomlib_vec3_dot(geomlib_vec3_negate(v0), v2);
+        float dot2 = geomlib_vec3_dot(geomlib_vec3_negate(v1),
+                                       geomlib_vec3_negate(v2));
+        bool obtuse = (dot0 < 0 || dot1 < 0 || dot2 < 0);
+        if (obtuse) {
+            areas[i0] += dot0 < 0 ? tri_area * 0.5f : tri_area * 0.25f;
+            areas[i1] += dot1 < 0 ? tri_area * 0.5f : tri_area * 0.25f;
+            areas[i2] += dot2 < 0 ? tri_area * 0.5f : tri_area * 0.25f;
+        } else {
+            float third = tri_area / 3.0f;
+            areas[i0] += third;
+            areas[i1] += third;
+            areas[i2] += third;
+        }
+    }
+    for (v = 0; v < mesh->vertex_count; ++v)
+        if (!(areas[v] > 0.0f)) areas[v] = 1.0f;
+    return GEOMLIB_MESH_SUCCESS;
+}
 
-    /* Build half-edge structure for neighbor queries */
+/* Compute mean curvature using cotan-Laplacian */
+static int compute_mean_curvature_areas(const geomlib_trimesh *mesh,
+                                             const float *areas,
+                                             float *mean_curvatures)
+{
     geomlib_halfedge_mesh hemesh;
+    size_t v, h, *voff = NULL, *cursor = NULL;
+    uint32_t *vhe = NULL;
     int result = geomlib_halfedge_build(&hemesh, mesh);
     if (result != GEOMLIB_MESH_SUCCESS) return result;
 
-    /* Compute mean curvature for each vertex */
-    for (size_t v = 0; v < mesh->vertex_count; v++) {
+    voff = (size_t *)calloc(mesh->vertex_count + 1, sizeof(size_t));
+    cursor = (size_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, sizeof(size_t));
+    vhe = (uint32_t *)malloc((hemesh.halfedge_count ? hemesh.halfedge_count : 1) *
+                             sizeof(uint32_t));
+    if (!voff || !cursor || !vhe) {
+        free(voff); free(cursor); free(vhe);
+        geomlib_halfedge_free(&hemesh);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    /* Group outgoing half-edges by vertex in ascending half-edge order. */
+    for (h = 0; h < hemesh.halfedge_count; ++h)
+        voff[(size_t)hemesh.halfedges[h].vertex + 1]++;
+    for (v = 0; v < mesh->vertex_count; ++v) voff[v + 1] += voff[v];
+    for (h = 0; h < hemesh.halfedge_count; ++h) {
+        uint32_t vv = hemesh.halfedges[h].vertex;
+        vhe[voff[vv] + cursor[vv]++] = (uint32_t)h;
+    }
+
+    for (v = 0; v < mesh->vertex_count; v++) {
         geomlib_vec3 vertex = mesh->vertices[v];
         geomlib_vec3 laplacian = {0.0f, 0.0f, 0.0f};
-
-        /* Find all one-ring neighbors and compute cotan-weighted Laplacian */
-        for (size_t he_idx = 0; he_idx < hemesh.halfedge_count; he_idx++) {
-            if (hemesh.halfedges[he_idx].vertex != v) continue;
-
+        size_t hi;
+        for (hi = voff[v]; hi < voff[v + 1]; ++hi) {
+            size_t he_idx = vhe[hi];
             uint32_t next = hemesh.halfedges[he_idx].next;
             if (next == UINT32_MAX) continue;
-
             uint32_t neighbor_idx = hemesh.halfedges[next].vertex;
             geomlib_vec3 neighbor = mesh->vertices[neighbor_idx];
-
-            /* The edge being weighted is v -> neighbor (the outgoing edge of
-             * vertex v). Its opposite angle in the other triangle belongs to
-             * the twin of *that* outgoing half-edge, not the twin of the
-             * incoming half-edge `he_idx` (which is the opposite edge). */
             uint32_t face = hemesh.halfedges[he_idx].face;
             uint32_t twin = hemesh.halfedges[next].twin;
-
             float cotan_sum = 0.0f;
-
-            /* Cotan from current face */
             if (face != UINT32_MAX) {
                 uint32_t i0 = mesh->indices[face * 3 + 0];
                 uint32_t i1 = mesh->indices[face * 3 + 1];
                 uint32_t i2 = mesh->indices[face * 3 + 2];
-
-                /* Find the third vertex (opposite to edge) */
                 uint32_t opposite = i0;
                 if (opposite == v || opposite == neighbor_idx) opposite = i1;
                 if (opposite == v || opposite == neighbor_idx) opposite = i2;
-
                 geomlib_vec3 opp = mesh->vertices[opposite];
-                float cotan = geomlib_cotan_weight(&vertex, &neighbor, &opp);
-                cotan_sum += cotan;
+                cotan_sum += geomlib_cotan_weight(&vertex, &neighbor, &opp);
             }
-
-            /* Cotan from twin face */
             if (twin != UINT32_MAX) {
                 uint32_t twin_face = hemesh.halfedges[twin].face;
                 if (twin_face != UINT32_MAX) {
                     uint32_t i0 = mesh->indices[twin_face * 3 + 0];
                     uint32_t i1 = mesh->indices[twin_face * 3 + 1];
                     uint32_t i2 = mesh->indices[twin_face * 3 + 2];
-
                     uint32_t opposite = i0;
                     if (opposite == v || opposite == neighbor_idx) opposite = i1;
                     if (opposite == v || opposite == neighbor_idx) opposite = i2;
-
                     geomlib_vec3 opp = mesh->vertices[opposite];
-                    float cotan = geomlib_cotan_weight(&vertex, &neighbor, &opp);
-                    cotan_sum += cotan;
+                    cotan_sum += geomlib_cotan_weight(&vertex, &neighbor, &opp);
                 }
             }
-
-            /* Add weighted edge to Laplacian */
             geomlib_vec3 edge = geomlib_vec3_sub(neighbor, vertex);
             geomlib_vec3 weighted = geomlib_vec3_mul(edge, cotan_sum);
             laplacian = geomlib_vec3_add(laplacian, weighted);
         }
-
-        /* Mean curvature H = |Laplacian| / (4 * area).
-         *
-         * The cotan Laplacian is L = (1/(2A)) sum (cot a + cot b)(vj - vi), and
-         * for the embedding map L(x) = 2H * n. The accumulation above omits the
-         * leading 1/2, so `laplacian` = 2 * A * (2H n) = 4 A H n. Dividing by
-         * 4*A (not 2*A) recovers H. Using 2*A gave 2H: a unit sphere reported
-         * H ~= 2 instead of 1, and compute_principal_curvatures then
-         * misinterpreted it (it expects the additive mean, k1 = H + sqrt(H^2-K)). */
-        float voronoi_area = geomlib_compute_voronoi_area(mesh, v);
+        float voronoi_area = areas[v];
         float laplacian_mag = geomlib_vec3_length(laplacian);
         mean_curvatures[v] = laplacian_mag / (4.0f * voronoi_area);
     }
 
+    free(voff); free(cursor); free(vhe);
     geomlib_halfedge_free(&hemesh);
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Compute Gaussian curvature using angle defect */
-int geomlib_compute_gaussian_curvature(
+/* Compute mean curvature using cotan-Laplacian */
+int geomlib_compute_mean_curvature(
     const geomlib_trimesh *mesh,
-    float *gaussian_curvatures
+    float *mean_curvatures
 ) {
-    if (!mesh || !gaussian_curvatures) return GEOMLIB_MESH_ERROR_INVALID;
+    float *areas;
+    int rc;
+    if (!mesh || !mean_curvatures) return GEOMLIB_MESH_ERROR_INVALID;
+    areas = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
+    if (!areas) return GEOMLIB_MESH_ERROR_MEMORY;
+    rc = compute_voronoi_areas_all(mesh, areas);
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = compute_mean_curvature_areas(mesh, areas, mean_curvatures);
+    free(areas);
+    return rc;
+}
 
-    /* Initialize to 2*PI (for isolated vertices) */
-    for (size_t v = 0; v < mesh->vertex_count; v++) {
+/* Compute Gaussian curvature using angle defect */
+static int compute_gaussian_curvature_areas(const geomlib_trimesh *mesh,
+                                            const float *areas,
+                                            float *gaussian_curvatures)
+{
+    size_t v, t;
+    for (v = 0; v < mesh->vertex_count; v++)
         gaussian_curvatures[v] = 2.0f * M_PI;
-    }
-
-    /* Subtract angles from adjacent triangles */
-    for (size_t t = 0; t < mesh->triangle_count; t++) {
+    for (t = 0; t < mesh->triangle_count; t++) {
         uint32_t i0 = mesh->indices[t * 3 + 0];
         uint32_t i1 = mesh->indices[t * 3 + 1];
         uint32_t i2 = mesh->indices[t * 3 + 2];
-
         geomlib_vec3 p0 = mesh->vertices[i0];
         geomlib_vec3 p1 = mesh->vertices[i1];
         geomlib_vec3 p2 = mesh->vertices[i2];
-
-        /* Compute angles at each vertex */
         geomlib_vec3 e0 = geomlib_vec3_sub(p1, p0);
         geomlib_vec3 e1 = geomlib_vec3_sub(p2, p0);
         geomlib_vec3 e2 = geomlib_vec3_sub(p2, p1);
-
         float len_e0 = geomlib_vec3_length(e0);
         float len_e1 = geomlib_vec3_length(e1);
         float len_e2 = geomlib_vec3_length(e2);
-
         if (len_e0 < 1e-10f || len_e1 < 1e-10f || len_e2 < 1e-10f) continue;
-
-        /* Angle at vertex 0 */
         float cos_angle0 = geomlib_vec3_dot(e0, e1) / (len_e0 * len_e1);
         cos_angle0 = fmaxf(-1.0f, fminf(1.0f, cos_angle0));
         float angle0 = acosf(cos_angle0);
-
-        /* Angle at vertex 1 */
         geomlib_vec3 e0_neg = geomlib_vec3_negate(e0);
         float cos_angle1 = geomlib_vec3_dot(e0_neg, e2) / (len_e0 * len_e2);
         cos_angle1 = fmaxf(-1.0f, fminf(1.0f, cos_angle1));
         float angle1 = acosf(cos_angle1);
-
-        /* Angle at vertex 2 */
         geomlib_vec3 e1_neg = geomlib_vec3_negate(e1);
         geomlib_vec3 e2_neg = geomlib_vec3_negate(e2);
         float cos_angle2 = geomlib_vec3_dot(e1_neg, e2_neg) / (len_e1 * len_e2);
         cos_angle2 = fmaxf(-1.0f, fminf(1.0f, cos_angle2));
         float angle2 = acosf(cos_angle2);
-
-        /* Subtract from angle defect */
         gaussian_curvatures[i0] -= angle0;
         gaussian_curvatures[i1] -= angle1;
         gaussian_curvatures[i2] -= angle2;
     }
-
-    /* Normalize by Voronoi area */
-    for (size_t v = 0; v < mesh->vertex_count; v++) {
-        float voronoi_area = geomlib_compute_voronoi_area(mesh, v);
-        gaussian_curvatures[v] /= voronoi_area;
-    }
-
+    for (v = 0; v < mesh->vertex_count; v++)
+        gaussian_curvatures[v] /= areas[v];
     return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_compute_gaussian_curvature(
+    const geomlib_trimesh *mesh,
+    float *gaussian_curvatures
+) {
+    float *areas;
+    int rc;
+    if (!mesh || !gaussian_curvatures) return GEOMLIB_MESH_ERROR_INVALID;
+    areas = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
+    if (!areas) return GEOMLIB_MESH_ERROR_MEMORY;
+    rc = compute_voronoi_areas_all(mesh, areas);
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = compute_gaussian_curvature_areas(mesh, areas, gaussian_curvatures);
+    free(areas);
+    return rc;
 }
 
 /* Compute principal curvatures from mean and Gaussian */
@@ -316,28 +354,43 @@ int geomlib_compute_curvature(
     if (!mesh || !curvature) return GEOMLIB_MESH_ERROR_INVALID;
     if (curvature->vertex_count != mesh->vertex_count) return GEOMLIB_MESH_ERROR_INVALID;
 
-    /* Compute mean curvatures */
-    float *mean_curv = malloc(mesh->vertex_count * sizeof(float));
-    int result = geomlib_compute_mean_curvature(mesh, mean_curv);
-    if (result != GEOMLIB_MESH_SUCCESS) {
-        free(mean_curv);
-        return result;
-    }
-
-    /* Compute Gaussian curvatures */
-    float *gaussian_curv = malloc(mesh->vertex_count * sizeof(float));
-    result = geomlib_compute_gaussian_curvature(mesh, gaussian_curv);
-    if (result != GEOMLIB_MESH_SUCCESS) {
-        free(mean_curv);
-        free(gaussian_curv);
-        return result;
-    }
-
-    uint32_t *neighbor_seen = calloc(mesh->vertex_count, sizeof(uint32_t));
-    if (!neighbor_seen) {
-        free(mean_curv);
-        free(gaussian_curv);
+    float *areas = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
+    float *mean_curv = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
+    float *gaussian_curv = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
+    size_t *voff = NULL, *cursor = NULL;
+    uint32_t *vtri = NULL;
+    int result;
+    if (!areas || !mean_curv || !gaussian_curv) {
+        free(areas); free(mean_curv); free(gaussian_curv);
         return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    result = compute_voronoi_areas_all(mesh, areas);
+    if (result == GEOMLIB_MESH_SUCCESS)
+        result = compute_mean_curvature_areas(mesh, areas, mean_curv);
+    if (result == GEOMLIB_MESH_SUCCESS)
+        result = compute_gaussian_curvature_areas(mesh, areas, gaussian_curv);
+    if (result != GEOMLIB_MESH_SUCCESS) {
+        free(areas); free(mean_curv); free(gaussian_curv);
+        return result;
+    }
+    voff = (size_t *)calloc(mesh->vertex_count + 1, sizeof(size_t));
+    cursor = (size_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, sizeof(size_t));
+    vtri = (uint32_t *)malloc((mesh->triangle_count ? mesh->triangle_count * 3 : 1) * sizeof(uint32_t));
+    uint32_t *neighbor_seen = calloc(mesh->vertex_count ? mesh->vertex_count : 1, sizeof(uint32_t));
+    if (!voff || !cursor || !vtri || !neighbor_seen) {
+        free(areas); free(mean_curv); free(gaussian_curv);
+        free(voff); free(cursor); free(vtri); free(neighbor_seen);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    {
+        size_t t, c;
+        for (c = 0; c < mesh->triangle_count * 3; ++c) voff[(size_t)mesh->indices[c] + 1]++;
+        for (uint32_t v = 0; v < mesh->vertex_count; ++v) voff[v + 1] += voff[v];
+        for (t = 0; t < mesh->triangle_count; ++t)
+            for (c = 0; c < 3; ++c) {
+                uint32_t vv = mesh->indices[t * 3 + c];
+                vtri[voff[vv] + cursor[vv]++] = (uint32_t)t;
+            }
     }
 
     /* Compute derived values for each vertex */
@@ -354,7 +407,7 @@ int geomlib_compute_curvature(
         );
 
         /* Store Voronoi area */
-        curvature->vertex_areas[v] = geomlib_compute_voronoi_area(mesh, v);
+        curvature->vertex_areas[v] = areas[v];
 
         /* Compute principal directions */
         if (mesh->normals) {
@@ -384,7 +437,8 @@ int geomlib_compute_curvature(
             float total_weight = 0.0f;
 
             /* Accumulate height-based normal curvature along unique incident edges. */
-            for (size_t t = 0; t < mesh->triangle_count; t++) {
+            for (size_t ti = voff[v]; ti < voff[v + 1]; ++ti) {
+                uint32_t t = vtri[ti];
                 uint32_t i[3] = {mesh->indices[t * 3], mesh->indices[t * 3 + 1],
                                  mesh->indices[t * 3 + 2]};
                 if (i[0] != v && i[1] != v && i[2] != v) continue;
@@ -479,7 +533,11 @@ int geomlib_compute_curvature(
         }
     }
 
+    free(voff);
+    free(cursor);
+    free(vtri);
     free(neighbor_seen);
+    free(areas);
     free(mean_curv);
     free(gaussian_curv);
 

@@ -65,9 +65,23 @@ typedef struct {
 
 geomlib_sparse_solve_params geomlib_sparse_solve_params_default(void);
 
+/* Reusable CG scratch buffers. Zero-initialize before first use and free with
+ * geomlib_cg_workspace_free; capacity grows as needed and is retained across
+ * solves. */
+typedef struct {
+    double *r, *z, *p, *ap, *diag;
+    size_t capacity;
+} geomlib_cg_workspace;
+
+void geomlib_cg_workspace_free(geomlib_cg_workspace *ws);
+
 /* Solve A x = b for a square SPD matrix (Jacobi-preconditioned CG). */
 int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
                             const geomlib_sparse_solve_params *params);
+/* Same solver, reusing workspace buffers across repeated solves. */
+int geomlib_solve_cg_sparse_ws(const geomlib_spmat *a, const double *b, double *x,
+                               const geomlib_sparse_solve_params *params,
+                               geomlib_cg_workspace *ws);
 
 /* Solve min ||A x - b||_2 for a possibly rectangular matrix (CGLS). */
 int geomlib_solve_cgls(const geomlib_spmat *a, const double *b, double *x,
