@@ -187,7 +187,7 @@ for large inputs.
   and now meets the Phase 6 topology and quality criteria on all 12 closed
   field/MIQ rows (irregular count matches the cones `8/8/0/0/8/8`, mean scaled
   Jacobian exceeds pairing on every row, minimum scaled Jacobian > 0.2). It
-  remains opt-in because runtime is still above pairing (P5 0.05-2.75 s vs
+  remains opt-in because runtime is still above pairing (P5 0.03-2.04 s vs
   pairing 0.000-0.046 s), although it is now below/near the current field path
   on most rows. Open manifold fixtures (plane/cylinder/disk) also accept the
   P5 flag set: `field_bench --p5` emits their rows and `test_quadremesh`
@@ -1027,12 +1027,12 @@ Promotion criteria against the pairing path (`plan.md` Phase 6):
 | mean scaled Jacobian >= pairing | **pass** on all 12 rows: cube 0.920/0.952 >= 0.828; genus-2 0.825/0.817 >= 0.770; sphere/torus rows all above pairing |
 | min scaled Jacobian > 0.2 | **pass** on all 12 rows: lowest values are cube MIQ 0.703, sphere-64x32 MIQ 0.398, genus-2 field 0.622 / MIQ 0.641 |
 | Hausdorff upper <= current field pipeline | **pass** on all 12 rows (e.g. sphere-64x32 0.219/0.211 vs 1.201/0.637, genus-2 0.201/0.202 vs 2.324/0.786) |
-| Runtime | **non-regressive vs prior P5/field baseline** (explicit baseline: prior P5 `0.22-9.37s` and current field `0.001-4.34s`; pairing `0.000-0.046s` is a different-algorithm speed reference): P5 is now `0.05-2.75s`, below/near field on most rows and far below prior P5, but still above pairing |
+| Runtime | **non-regressive vs prior P5/field baseline** (explicit baseline: prior P5 `0.22-9.37s` and current field `0.001-4.34s`; pairing `0.000-0.046s` is a different-algorithm speed reference): P5 is now `0.03-2.04s`, below/near field on most rows and far below prior P5, but still above pairing |
 
 Decision: **keep the pairing path as the default; keep P5 opt-in behind the
 five flags.** All topology and quality criteria now pass on the closed test
 matrix. Runtime baseline is explicit: prior P5/field path (same algorithm
-class); against that baseline P5 is non-regressive (`0.05-2.75s` vs prior P5
+class); against that baseline P5 is non-regressive (`0.03-2.04s` vs prior P5
 `0.22-9.37s`, and below/near field on most rows). Pairing (`0.000-0.046s`,
 different algorithm) remains faster, so P5 stays opt-in. Open manifold
 fixtures (plane/cylinder/disk) are supported by the gated P5 path with
@@ -1101,6 +1101,10 @@ Root-cause fixes from this coverage:
 - The P5 shape optimizer has a min-focused weighted-gradient repair pass
   (60 iterations, accepted only when both min and mean Jacobian do not
   regress), lifting low-min outputs such as the open plane from ~0.02 to ~0.74.
+- `geomlib_solve_cg_sparse` caches the CSR diagonal once per solve instead of
+  rescanning rows on every Jacobi-preconditioned CG iteration. Iterates are
+  unchanged; measured P5 times drop from 0.84/0.91 s to 0.68/0.74 s on
+  sphere-64x32 and from 2.33/2.59 s to 1.78/2.04 s on genus-2 (field/MIQ).
 
 The full regression target currently takes about 65-75 s depending on load.
 

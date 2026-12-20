@@ -214,19 +214,16 @@ static double vec_norm(const double *a, size_t n)
     return sqrt(vec_dot(a, a, n));
 }
 
-static void apply_jacobi(const geomlib_spmat *a, const double *r, double *z,
-                         bool enabled)
+static void apply_jacobi_diag(const double *diag, const double *r, double *z,
+                              size_t n, bool enabled)
 {
-    size_t i, k;
+    size_t i;
     if (!enabled) {
-        memcpy(z, r, a->nrows * sizeof(double));
+        memcpy(z, r, n * sizeof(double));
         return;
     }
-    for (i = 0; i < a->nrows; ++i) {
-        double d = 0.0;
-        for (k = a->rowptr[i]; k < a->rowptr[i + 1]; ++k) {
-            if (a->colidx[k] == i) d = a->values[k];
-        }
+    for (i = 0; i < n; ++i) {
+        double d = diag[i];
         z[i] = (fabs(d) > DBL_EPSILON) ? r[i] / d : r[i];
     }
 }
@@ -238,7 +235,7 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
     int maxit;
     double tol, bnorm, rz, rzold, alpha, beta, residual;
     bool jacobi;
-    double *r, *z, *p, *ap;
+    double *r, *z, *p, *ap, *diag = NULL;
 
     if (!a || !b || !x || !a->rowptr || a->nrows != a->ncols) {
         return GEOMLIB_SPARSE_ERROR_INVALID;
@@ -254,9 +251,23 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
     z = (double *)calloc(n ? n : 1, sizeof(double));
     p = (double *)calloc(n ? n : 1, sizeof(double));
     ap = (double *)calloc(n ? n : 1, sizeof(double));
-    if (!r || !z || !p || !ap) {
-        free(r); free(z); free(p); free(ap);
+    if (jacobi)
+        diag = (double *)calloc(n ? n : 1, sizeof(double));
+    if (!r || !z || !p || !ap || (jacobi && !diag)) {
+        free(r); free(z); free(p); free(ap); free(diag);
         return GEOMLIB_SPARSE_ERROR_MEMORY;
+    }
+    if (jacobi) {
+        /* Extract the diagonal once per solve instead of scanning every row on
+         * each CG iteration. The values are unchanged, so the iterate sequence
+         * is identical to the per-iteration Jacobi probe. */
+        size_t k;
+        for (i = 0; i < n; ++i) {
+            double d = 0.0;
+            for (k = a->rowptr[i]; k < a->rowptr[i + 1]; ++k)
+                if (a->colidx[k] == i) d = a->values[k];
+            diag[i] = d;
+        }
     }
 
     geomlib_spmat_mult_vec(a, x, ap);
@@ -264,7 +275,7 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
     bnorm = vec_norm(b, n);
     if (bnorm == 0.0) bnorm = 1.0;
 
-    apply_jacobi(a, r, z, jacobi);
+    apply_jacobi_diag(diag, r, z, n, jacobi);
     memcpy(p, z, n * sizeof(double));
     rz = vec_dot(r, z, n);
 
@@ -279,7 +290,7 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
             x[i] += alpha * p[i];
             r[i] -= alpha * ap[i];
         }
-        apply_jacobi(a, r, z, jacobi);
+        apply_jacobi_diag(diag, r, z, n, jacobi);
         rzold = rz;
         rz = vec_dot(r, z, n);
         if (fabs(rzold) < DBL_EPSILON) break;
@@ -287,7 +298,7 @@ int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
         for (i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
     }
     residual = vec_norm(r, n);
-    free(r); free(z); free(p); free(ap);
+    free(r); free(z); free(p); free(ap); free(diag);
     return residual <= tol * bnorm ? GEOMLIB_SPARSE_SUCCESS : GEOMLIB_SPARSE_NO_CONVERGE;
 }
 

@@ -151,6 +151,12 @@ then the seamless variables.
   (`GEOMLIB_STRICT_C11=ON`), `test_quadremesh` (~64-76 s), full ctest, and
   `field_bench --p5 --time` closed P5 gates pass; targeted valgrind run over
   field/P5/cut-graph paths is clean.
+- P5 CG speedup (2026-12-20): `geomlib_solve_cg_sparse` now extracts the
+  Jacobi diagonal once per solve rather than scanning each CSR row on every
+  iteration (identical iterates). Measured P5 field/MIQ times improve from
+  0.84/0.91 s to 0.68/0.74 s on sphere-64x32 and 2.33/2.59 s to 1.78/2.04 s
+  on genus-2; all 12 closed `field_bench --p5 --time` rows retain their quality
+  and topology gates.
 - P5 (gated, exit criteria met on the tested matrix): the hard-seam path uses
   the discrete conformal vertex-scaling metric with target curvature
   `cones[i]*pi/2`, develops it on the cut disk for closed `chi != 0`, and lets
