@@ -478,3 +478,23 @@ still fold.
 - Release sample against the original baseline shows roughly 1.16/1.12x
   on sphere-64x32 and 1.50/1.30x on genus-2 (field/MIQ). Further profiling
   is needed to reach 1.5–2x consistently. Keep the quality gates intact.
+
+### December 20 genus-2 checkpoint
+
+The 0.02 warp and 38³ / 0.12 SDF cases now use a bounded retry on
+regularized intrinsic metrics after failed pullback. Both field modes
+retain strict cell validation and project back to the input. Repeated
+runs produced identical meshes with chi −2 and eight valence-five cones.
+
+| Fixture | Field min / mean | MIQ min / mean | Pairing mean |
+| --- | --- | --- | --- |
+| Warp 0.02 | 0.588 / 0.830 | 0.653 / 0.826 | 0.769 |
+| SDF 38³ | 0.624 / 0.826 | 0.679 / 0.830 | 0.775 |
+
+A continuation method preserving prescribed cone positions is still open.
+
+A mixed field_bench gprof run (sphere-64x32 and genus-2) attributed 600
+of 626 CG workspace calls to the orientation solve. Profile CG separately
+before changing stopping criteria. The harness also calls the scalar
+transport-angle routine per edge outside the remeshing timer, so reducing
+that diagnostic cost would not improve P5 timings.

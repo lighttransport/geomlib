@@ -1076,12 +1076,9 @@ deterministic procedural fixtures:
 - **Open quality gate:** all open P5 fixtures assert minimum scaled Jacobian
   > 0.2 in addition to non-regression; the validation plane improvement is
   driven by the min-focused shape repair pass.
-- **Safe fallback:** a small smooth warp of genus-2 exercises the metric
-  solver and P4 on a harder perturbation: metric development converges, P4
-  reaches zero flips with exact seam residual, and pullback rejection returns
-  a valid fallback patch. Stronger shape perturbations remain documented as
-  unsupported for closed P5 rather than accepted as invalid output; the final
-  output-validation retry with `field_p5=0` remains the last-resort guard.
+- **Safe fallback:** the 0.02 sine warp with surface projection disabled
+  exercises pullback rejection and the validated fallback patch. With
+  projection enabled this fixture is a closed P5 quality test.
 
 Root-cause fixes from this coverage:
 
@@ -1172,3 +1169,21 @@ reference 0.891). Explicit spacing is unchanged.
 A release timing sample (field/MIQ seconds) was 0.587/0.660 for sphere-64x32
 and 1.190/1.566 for genus-2 against 0.68/0.74 and 1.78/2.04 respectively.
 CPU contention affects these measurements. The 1.5–2x goal remains open.
+
+### Closed genus-2 recovery
+
+Zero flipped triangles does not rule out extra winding around a vertex.
+When the original pullback fails on a closed genus-2 input with projection
+enabled, retain the validated fallback while retrying on a working copy.
+Apply two, then if necessary three, Laplacian passes with weight 0.5.
+Recompute the orientation field, cones, cut, intrinsic metric and integer
+seams on each copy. Project and relax on the original input. Duplicate
+corners and missing cells still invalidate extraction.
+
+Accept only an oriented closed manifold quad mesh with Euler characteristic
+−2, eight valence-five vertices and no other irregularities, minimum scaled
+Jacobian above 0.2 and mean at least the original pairing reference.
+The warp and 38³ grid with voxel size 0.12 exercise both field modes.
+This is a bounded search over metrics. It can change cone locations, adds
+up to two field solves and one pairing call, and does not guarantee a
+branch-free solution for arbitrary metrics or higher genus.

@@ -30,6 +30,7 @@
 #include "geomlib/geomlib_remesh_collapse.h"
 #include "geomlib/geomlib_remesh_split.h"
 #include "geomlib/geomlib_sparse.h"
+#include "geomlib/geomlib_smoothing.h"
 #include "geomlib/geomlib_topology.h"
 
 #include <float.h>
@@ -6963,9 +6964,9 @@ cleanup:
     return rc;
 }
 
-int geomlib_quadrangulate_field(const geomlib_trimesh *input,
-                                const geomlib_quadremesh_params *params,
-                                geomlib_quadmesh *output)
+static int fq_field_attempt(const geomlib_trimesh *input,
+                            const geomlib_quadremesh_params *params,
+                            geomlib_quadmesh *output, int passes, int *retry)
 {
     geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
     const geomlib_quadremesh_params *p = params ? params : &def;
@@ -7020,6 +7021,11 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     geomlib_orient_consistently(&work);
     geomlib_remove_isolated_vertices(&work);
     if (work.triangle_count == 0) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
+
+    if (passes) {
+        rc = geomlib_smooth_laplacian(&work, 0.5f, passes);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    }
 
     /* Target quad size: mean input edge length unless requested. */
     {
@@ -12691,6 +12697,11 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         }
     }
 
+    if (gate_p5 && chi0 == -2 && !pb_done) {
+        if (passes) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
+        if (retry && p->project_to_surface) *retry = 1;
+    }
+
     /* Legacy QEx tracer fallback is retired; the gated P5 path emits only
      * the exact unit-cell pullback and the default path is untouched. */
 
@@ -12938,6 +12949,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                 e = j;
             }
         }
+        if (passes && !acc) rc = GEOMLIB_MESH_ERROR_MEMORY;
         if (acc) {
             for (i = 0; i < nverts; ++i) qm_project_vertex(&output->vertices[i], acc);
             if (locked) qm_relax(output, locked, p->smoothing_iterations, p->planarize_iterations, acc);
@@ -13109,9 +13121,9 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         if (vrc != GEOMLIB_MESH_SUCCESS) {
             if (getenv("FQ_DEBUG"))
                 fprintf(stderr, "fq: output validation failed rc=%d; %s\n", vrc,
-                        p->field_p5 ? "retrying without P5" : "rejecting");
+                        p->field_p5 && !passes ? "retrying without P5" : "rejecting");
             geomlib_quadmesh_free(output);
-            if (p->field_p5) {
+            if (p->field_p5 && !passes) {
                 geomlib_quadremesh_params fb = *p;
                 fb.field_p5 = 0;
                 rc = geomlib_quadrangulate_field(input, &fb, output);
@@ -13154,5 +13166,50 @@ done:
     geomlib_trimesh_free(&cut);
     geomlib_trimesh_free(&work);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(output);
+    return rc;
+}
+
+/* A different intrinsic metric can avoid the extra winding introduced by
+ * rounding seam periods. Only the working copy is regularized. Projection
+ * and all quality comparisons still use the original surface. */
+int geomlib_quadrangulate_field(const geomlib_trimesh *input,
+                                const geomlib_quadremesh_params *params,
+                                geomlib_quadmesh *output)
+{
+    int retry = 0, passes;
+    int rc = fq_field_attempt(input, params, output, 0, &retry);
+    geomlib_quadmesh pair = {0};
+    geomlib_quadmesh_stats ref;
+    geomlib_quadremesh_params defaults;
+    if (!retry || rc != GEOMLIB_MESH_SUCCESS) return rc;
+
+    defaults = geomlib_quadremesh_params_default();
+    defaults.max_memory_bytes = params->max_memory_bytes;
+    if (geomlib_remesh_to_quads(input, &defaults, &pair) != GEOMLIB_MESH_SUCCESS ||
+        geomlib_quadmesh_validate(&pair, &ref) != GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_free(&pair);
+        return rc;
+    }
+    geomlib_quadmesh_free(&pair);
+    for (passes = 2; passes <= 3; ++passes) {
+        geomlib_quadmesh candidate = {0};
+        geomlib_quadmesh_stats st;
+        if (getenv("FQ_DEBUG"))
+            fprintf(stderr, "fq: retry metric passes=%d\n", passes);
+        if (fq_field_attempt(input, params, &candidate, passes, NULL) ==
+                GEOMLIB_MESH_SUCCESS &&
+            geomlib_quadmesh_validate(&candidate, &st) == GEOMLIB_MESH_SUCCESS &&
+            st.is_manifold && st.is_oriented && !st.boundary_edges &&
+            !candidate.triangle_count && st.euler_characteristic == -2 &&
+            st.irregular_vertices == 8 && st.valence_histogram[5] == 8 &&
+            st.min_scaled_jacobian > 0.2f &&
+            st.mean_scaled_jacobian >= ref.mean_scaled_jacobian) {
+            geomlib_quadmesh_free(output);
+            *output = candidate;
+            if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: retry accepted\n");
+            break;
+        }
+        geomlib_quadmesh_free(&candidate);
+    }
     return rc;
 }

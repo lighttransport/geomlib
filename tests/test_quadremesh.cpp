@@ -982,6 +982,13 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
     char name[160];
     std::snprintf(name, sizeof(name), "%s: P5 pullback pipeline succeeds", label);
     check(rc == GEOMLIB_MESH_SUCCESS, name);
+    size_t retry = log.rfind("fq: retry metric passes=");
+    if (retry != std::string::npos) {
+        log.erase(0, retry);
+        check(log.find("fq: retry accepted") != std::string::npos &&
+              log.find("branch-pin") == std::string::npos,
+              "P5 retry accepted without extra winding");
+    }
     bool pb_used = log.find("fq: PB V=") != std::string::npos &&
                    log.find("fq: PB rejected") == std::string::npos;
     std::snprintf(name, sizeof(name), "%s: P5 pullback accepted", label);
@@ -1008,6 +1015,14 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
         check(st.euler_characteristic == expected_chi, name);
         std::snprintf(name, sizeof(name), "%s: P5 interior valence 4 except cones", label);
         check(st.irregular_vertices == expected_irr, name);
+        if (expected_chi == -2) {
+            std::vector<unsigned> degree(out.vertex_count);
+            for (size_t k = 0; k < 4 * out.quad_count; ++k)
+                ++degree[out.quads[k]];
+            check(std::all_of(degree.begin(), degree.end(),
+                              [](unsigned d) { return d == 4 || d == 5; }),
+                  "genus-2 has only regular vertices and valence-five cones");
+        }
         std::snprintf(name, sizeof(name), "%s: P5 min scaled Jacobian > 0.2", label);
         check(st.min_scaled_jacobian > 0.2f, name);
         if (check_pairing) {
@@ -1519,8 +1534,17 @@ static void test_p5_fallback_safety(void)
         p.z += 0.02f * std::sin(1.9f * p.x);
         genus2.vertices[i] = p;
     }
+    geomlib_trimesh finer = make_genus2_fixture(38, 0.12f);
+    for (int miq = 0; miq <= 1; ++miq) {
+        run_p5_fixture(miq ? "warp MIQ" : "warp", &genus2, miq, -2, 8, 1);
+        run_p5_fixture(miq ? "finer MIQ" : "finer", &finer, miq, -2, 8, 1);
+    }
+    geomlib_trimesh_free(&finer);
+
+    /* Without surface projection the metric retry must stay disabled. */
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     p.field_p5 = 1;
+    p.project_to_surface = 0;
     geomlib_quadmesh out = {};
     std::string log;
     int rc = run_field_captured(&genus2, &p, &out, &log);
