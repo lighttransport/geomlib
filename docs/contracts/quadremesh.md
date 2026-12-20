@@ -1203,3 +1203,12 @@ warps. Those cases remain outside the positive quality set and the existing
 bounded retry remains the supported recovery. Stronger test inputs that
 exercise the safe-output contract were not added because the P4 path took
 several minutes on these small inputs.
+
+### Cone-index initialization fix
+
+`geomlib_orientation_field_cones` returns a per-vertex signed index array,
+not a list of vertex IDs. Two P4 seam initialization callers (cone pinning in
+`fq_p4_init_candidate` and lattice snapping in `fq_field_attempt`) searched the
+array as a list, so they matched nothing and left cone representatives
+unsnapped. Both callers now test `cones[orig_vertex] != 0`. `test_quadremesh`
+passes with the correction; default output is unchanged.

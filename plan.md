@@ -508,3 +508,22 @@ that diagnostic cost would not improve P5 timings.
   genus-2, field/MIQ. All 12 closed benchmark rows passed.
 - P4 continuation stalled on stronger smooth genus-2 warps and was removed.
   Robustness beyond the committed 0.02 warp and finer fixture remains open.
+
+### December 20 validation refresh
+
+- Rebuilt `build-strict` and ran `ctest --test-dir build-strict
+  --output-on-failure -j8`: 226/226 tests passed, including the warp-0.02 and
+  finer SDF genus-2 field/MIQ cases.
+- Reconfigured and rebuilt `tools/quad_compare/build/field_bench`, then ran
+  `field_bench --p5 --time`. All 12 closed P5 rows remained closed, all-quad,
+  correctly oriented, with expected Euler characteristic and cone-only
+  irregular vertices. The largest sphere measured 0.458/0.552 s (field/MIQ);
+  genus-2 measured 0.951/1.290 s.
+- A diagnostic 0.03 sinusoidal warp exceeds the covered robustness range: the
+  P5 attempt rejects duplicate seam cells and the public call falls back to a
+  valid open field mesh (`chi=0`, 352 boundary edges). Strict duplicate-cell
+  and topology validation remain in place.
+- Corrected two P4 seam initialization callers to interpret the cone array as
+  per-vertex signed indices. `test_quadremesh` passed with this correction.
+  Averaging seam representatives and a 0.125-radian lattice rotation did not
+  eliminate extra winding on the 0.03 warp and were discarded.

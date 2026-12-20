@@ -5393,19 +5393,15 @@ static int fq_p4_init_candidate(const geomlib_trimesh *cut,
         int32_t *cones = NULL;
         size_t ncone = 0;
         if (geomlib_orientation_field_cones(work, field, &cones, &ncone) == GEOMLIB_MESH_SUCCESS && cones) {
-            size_t ci;
             for (s = 0; s < nsvert; ++s) {
                 uint32_t ov = orig[sverts[s]];
-                for (ci = 0; ci < ncone; ++ci) {
-                    if ((uint32_t)cones[ci] == ov) {
-                        int r = sroot[s];
-                        if (!rpin[r]) {
-                            repx[r] = floor(repx[r] + 0.5);
-                            repy[r] = floor(repy[r] + 0.5);
-                            rpin[r] = 1;
-                            cone_rep[r] = 1;
-                        }
-                        break;
+                if (ov < work->vertex_count && cones[ov] != 0) {
+                    int r = sroot[s];
+                    if (!rpin[r]) {
+                        repx[r] = floor(repx[r] + 0.5);
+                        repy[r] = floor(repy[r] + 0.5);
+                        rpin[r] = 1;
+                        cone_rep[r] = 1;
                     }
                 }
             }
@@ -7471,15 +7467,12 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                 int32_t *cones2 = NULL;
                                 size_t ncone2 = 0;
                                 if (geomlib_orientation_field_cones(&work, &field, &cones2, &ncone2) == GEOMLIB_MESH_SUCCESS && cones2) {
-                                    size_t ci;
                                     for (si2 = 0; si2 < V; ++si2) {
                                         uint32_t ov = orig[si2];
-                                        for (ci = 0; ci < ncone2; ++ci)
-                                            if ((uint32_t)cones2[ci] == ov) {
-                                                lscm.uvs[si2].x = (float)floor((double)lscm.uvs[si2].x + 0.5);
-                                                lscm.uvs[si2].y = (float)floor((double)lscm.uvs[si2].y + 0.5);
-                                                break;
-                                            }
+                                        if (ov < work.vertex_count && cones2[ov] != 0) {
+                                            lscm.uvs[si2].x = (float)floor((double)lscm.uvs[si2].x + 0.5);
+                                            lscm.uvs[si2].y = (float)floor((double)lscm.uvs[si2].y + 0.5);
+                                        }
                                     }
                                     free(cones2);
                                 }
