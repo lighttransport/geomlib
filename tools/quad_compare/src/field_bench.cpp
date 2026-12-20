@@ -178,13 +178,20 @@ static FieldStats measure_field(const geomlib_trimesh &m, const geomlib_orientat
     geomlib_vertex_adjacency adj = geomlib_build_vertex_adjacency(&m);
     if (adj.neighbor_counts) {
         const float q = 1.57079632679f;
+        std::vector<uint32_t> from, to;
         for (size_t i = 0; i < of.count; ++i)
             for (size_t k = 0; k < adj.neighbor_counts[i]; ++k) {
                 uint32_t nb = adj.neighbors[i][k];
                 if (i >= nb) continue;
-                float delta = 0.0f;
-                if (geomlib_transport_angle(&m, (uint32_t)i, nb, &delta) != GEOMLIB_MESH_SUCCESS)
-                    continue;
+                from.push_back((uint32_t)i);
+                to.push_back(nb);
+            }
+        std::vector<float> angles(from.size());
+        if (geomlib_transport_angles(&m, from.data(), to.data(), from.size(),
+                                     angles.data()) == GEOMLIB_MESH_SUCCESS) {
+            for (size_t e = 0; e < from.size(); ++e) {
+                uint32_t i = from[e], nb = to[e];
+                float delta = angles[e];
                 float ai = atan2f(geomlib_vec3_dot(of.directions[i], of.frame_y[i]),
                                   geomlib_vec3_dot(of.directions[i], of.frame_x[i]));
                 float aj = atan2f(geomlib_vec3_dot(of.directions[nb], of.frame_y[nb]),
@@ -195,6 +202,7 @@ static FieldStats measure_field(const geomlib_trimesh &m, const geomlib_orientat
                 if (fabsf(diff) > 0.2f) ++fs.rough_edges;
                 fs.energy += (double)diff * (double)diff;
             }
+        }
         geomlib_vertex_adjacency_free(&adj);
     }
     return fs;

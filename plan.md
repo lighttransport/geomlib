@@ -498,3 +498,13 @@ of 626 CG workspace calls to the orientation solve. Profile CG separately
 before changing stopping criteria. The harness also calls the scalar
 transport-angle routine per edge outside the remeshing timer, so reducing
 that diagnostic cost would not improve P5 timings.
+
+### Performance and topology follow-up
+
+- CG warm starts and a shared inline triangle closest-point kernel improved
+  large sphere and genus-2 runs. Batched transport-angle diagnostics avoid
+  rebuilding frames once per edge.
+- A release sample measured 1.48/1.35x for sphere-64x32 and 1.90/1.58x for
+  genus-2, field/MIQ. All 12 closed benchmark rows passed.
+- P4 continuation stalled on stronger smooth genus-2 warps and was removed.
+  Robustness beyond the committed 0.02 warp and finer fixture remains open.

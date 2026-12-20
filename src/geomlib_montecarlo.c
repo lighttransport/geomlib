@@ -6,6 +6,7 @@
  */
 
 #include "geomlib/geomlib_montecarlo.h"
+#include "geomlib_closest_triangle.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -327,41 +328,7 @@ geomlib_vec3 geomlib_closest_point_triangle(
     geomlib_vec3 b,
     geomlib_vec3 c
 ) {
-    /* Voronoi-region classification of p against vertices, edges and face. */
-    geomlib_vec3 ab = geomlib_vec3_sub(b, a), ac = geomlib_vec3_sub(c, a);
-    geomlib_vec3 ap = geomlib_vec3_sub(p, a);
-    float d1 = geomlib_vec3_dot(ab, ap), d2 = geomlib_vec3_dot(ac, ap);
-    geomlib_vec3 bp, cp;
-    float d3, d4, d5, d6, va, vb, vc, v, w, denom;
-    if (d1 <= 0.0f && d2 <= 0.0f) return a;
-    bp = geomlib_vec3_sub(p, b);
-    d3 = geomlib_vec3_dot(ab, bp);
-    d4 = geomlib_vec3_dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return b;
-    vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        v = d1 / (d1 - d3);
-        return geomlib_vec3_add(a, geomlib_vec3_mul(ab, v));
-    }
-    cp = geomlib_vec3_sub(p, c);
-    d5 = geomlib_vec3_dot(ab, cp);
-    d6 = geomlib_vec3_dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return c;
-    vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        w = d2 / (d2 - d6);
-        return geomlib_vec3_add(a, geomlib_vec3_mul(ac, w));
-    }
-    va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return geomlib_vec3_add(b, geomlib_vec3_mul(geomlib_vec3_sub(c, b), w));
-    }
-    denom = va + vb + vc;
-    if (!(denom > 0.0f)) return a; /* degenerate triangle */
-    v = vb / denom;
-    w = vc / denom;
-    return geomlib_vec3_add(a, geomlib_vec3_add(geomlib_vec3_mul(ab, v), geomlib_vec3_mul(ac, w)));
+    return cp_triangle(p, a, b, c);
 }
 
 geomlib_vec3 geomlib_closest_point_mesh(

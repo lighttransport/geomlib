@@ -1187,3 +1187,19 @@ The warp and 38³ grid with voxel size 0.12 exercise both field modes.
 This is a bounded search over metrics. It can change cone locations, adds
 up to two field solves and one pairing call, and does not guarantee a
 branch-free solution for arbitrary metrics or higher genus.
+
+### December 20 follow-up timing
+
+The benchmark now batches transport-angle evaluation so the diagnostic pass
+builds frames once per mesh. The BVH closest-point leaf shares an inline
+triangle kernel, and orientation CG starts each solve from the preceding
+solution. One release run measured sphere-64x32 field/MIQ at 0.460/0.547 s
+and genus-2 at 0.938/1.290 s. Against the original 0.68/0.74 s and
+1.78/2.04 s samples, the estimated speedups are 1.48/1.35x and 1.90/1.58x.
+All 12 closed P5 rows passed the recorded topology and quality gates.
+
+The P4 continuation experiment did not finish on stronger smooth genus-2
+warps. Those cases remain outside the positive quality set and the existing
+bounded retry remains the supported recovery. Stronger test inputs that
+exercise the safe-output contract were not added because the P4 path took
+several minutes on these small inputs.

@@ -7,6 +7,7 @@
 
 #include "geomlib/geomlib_bvh.h"
 #include "geomlib/geomlib_montecarlo.h"
+#include "geomlib_closest_triangle.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -719,11 +720,11 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
             for (i = 0; i < node->data.leaf.primitive_count; i++) {
                 uint32_t prim = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
                 const uint32_t *tri = &bvh->mesh->indices[prim * 3];
-                geomlib_vec3 pt = geomlib_closest_point_triangle(q, bvh->mesh->vertices[tri[0]],
-                                                                 bvh->mesh->vertices[tri[1]],
-                                                                 bvh->mesh->vertices[tri[2]]);
-                geomlib_vec3 d = geomlib_vec3_sub(pt, q);
-                float d2 = geomlib_vec3_dot(d, d);
+                geomlib_vec3 pt = cp_triangle(q, bvh->mesh->vertices[tri[0]],
+                                            bvh->mesh->vertices[tri[1]],
+                                            bvh->mesh->vertices[tri[2]]);
+                geomlib_vec3 d = cp_sub(pt, q);
+                float d2 = cp_dot(d, d);
                 if (d2 < *best2) {
                     *best2 = d2;
                     *best_pt = pt;

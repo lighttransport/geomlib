@@ -528,18 +528,13 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                     di = fabs(ny - psi[2 * i + 1]);
                     if (dr + di > maxd) maxd = dr + di;
                     psi[2 * i] = nx; psi[2 * i + 1] = ny;
-                    /* rhs for the next solve is mu * psi */
-                    x[2 * i] = 0.0; x[2 * i + 1] = 0.0;
                 }
                 if (maxd < 1e-7) break;
-                /* rebuild rhs = mu * psi, warm start from psi */
-                for (i = 0; i < 2 * V; ++i) rhs[i] = 0.0;
+                /* Retain the previous unnormalized solution as the CG warm start. */
                 for (i = 0; i < V; ++i) {
                     double mu = 0.05 + (double)pull[i];
                     rhs[2 * i] = mu * psi[2 * i];
                     rhs[2 * i + 1] = mu * psi[2 * i + 1];
-                    x[2 * i] = psi[2 * i];
-                    x[2 * i + 1] = psi[2 * i + 1];
                 }
             }
             for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
