@@ -1,124 +1,122 @@
-# Goal: Harden P5 quad-remesh quality and robustness
+# Goal: seamless quad remeshing (Track B) — status and remaining work
 
-**Budget:** 8 hours wall-clock (`max_duration_seconds: 28800`).
+This file replaces the former `plan.md` (merged 2026-12-21) and the earlier
+P5-hardening goal. History is condensed; measured tables live in
+`docs/contracts/quadremesh.md` and `docs/contracts/cross_field.md`.
 
-**Starting point:** repository `main` at `17c0d12` (P5 opt-in via
-`geomlib_quadremesh_params.field_p5` / `use_miq`; default pairing path stays
-default; working tree clean).
+## 1. Status summary
 
-## Objective
+P5 is opt-in via `geomlib_quadremesh_params.field_p5 = 1` (plus `use_miq = 1`
+for the MIQ field). The pairing path stays the default: it is closed and
+chi-correct everywhere and much faster (0.000-0.043 s vs 0.02-1.7 s for P5).
 
-Improve confidence and robustness of the opt-in P5 quad-remeshing path by
-covering the remaining quality/robustness gaps with deterministic procedural
-fixtures, fixing any correctness or robustness defects those tests expose, and
-documenting any explicitly unsupported behavior. Preserve existing behavior
-and quality gates; do not weaken validation to make cases pass.
+| Phase | Item | Final state |
+|---|---|---|
+| P0 | Harness (`tools/quad_compare/field_bench`) | done: pair / field / MIQ / P5 rows, cones, index sum, rough edges, loops, closedness, `--p5 --time` |
+| P1 | Cone-correct field | done: exact quarter index (`geomlib_orientation_field_index`); MIQ sphere 8 cones, torus 0; placement-scoring variants are negatives |
+| P1b | 64x32 extraction | done: sphere-64x32 one disk patch (legacy field path) |
+| P2 | Seam data from field | done: `geomlib_cut_graph_through_cones`, seam jumps from field matching; holonomy tests pass |
+| P3 | Hard-transition UV | met (gated): DSU substitution, integer t via cycle-defect solve, residual 0 |
+| P4 | Injectivity | met (gated): reduced-variable log-barrier L-BFGS + candidate transition search; 0 flips on all rows |
+| P5 | Seam-aware extraction | met (opt-in): conformal metric + cut-disk development, exact unit-cell pullback, shape polish; all 12 closed rows closed/chi/irr=cones/jacmin>0.2/mean>=pairing; open plane/cylinder/disk/annulus valid all-quad |
+| P6 | Decision | keep opt-in (runtime) |
 
-## Required coverage and checks
+## 2. Completed: P5 robustness hardening (2026-12-19 .. 12-21)
 
-1. **Closed curved/large/rough meshes**
-   - Add closed fixtures beyond the existing sphere-64x32, rough sphere-32x16,
-     torus-64x32, cube, and genus-2 rows: higher-resolution and perturbed/noisy
-     spheres, stronger curvature/bump variation, and a higher-resolution closed
-     genus-0 mesh.
-   - Verify P5 (field and, where applicable, MIQ) remains closed, manifold,
-     all-quad, has the expected Euler characteristic, irregular-vertex count
-     equals cone count, minimum scaled Jacobian > 0.2, and mean scaled Jacobian
-     is not worse than the pairing path. Record deterministic thresholds rather
-     than relying on an exact quad count or layout.
+All seven coverage items of the previous goal are done, in `tests/test_quadremesh.cpp`:
 
-2. **Hard genus > 0 fixtures**
-   - Add higher-resolution genus-2 and a differently shaped/perturbed genus-2
-     (or another handle-body fixture if stable and fast) to exercise the
-     cone-spanning disk cut graph.
-   - Verify `chi = -2`, closed manifold all-quad output, irregular count equals
-     cone count, manifold validation, and Jacobian gates. Keep fixtures fast
-     enough for the normal unit-test target.
+1. Closed curved/rough: rough 64x32 sphere, transformed sphere-64x32 — gates pass.
+2. Genus > 0: 40^3 SDF genus-2 (7,912 tris), anisotropic perturbed genus-2,
+   0.02 and 0.03 sinusoidal warps, 38^3/0.12 SDF — chi -2, irr 8, field+MIQ.
+3. Open/boundary: two-loop annulus, cone disk, boundary-adjacent cones,
+   boundary anchors per component.
+4. Degenerate/topology: sliver, tiny, disconnected, mixed boundary,
+   non-manifold safety matrix — rejected or valid fallback, never invalid output.
+5. Transform invariance: rotated/scaled/translated sphere-64x32, genus-2, disk.
+6. Determinism: bit-identical repeated runs; targeted valgrind clean.
+7. Opt-in API: `field_p5`/`use_miq` combos; default path unchanged.
 
-3. **Open/boundary cases**
-   - Expand beyond the current plane/cylinder/disk coverage: multiple boundary
-     components or an annulus/cylinder-like open surface with multiple loops;
-     a disk with an interior cone; boundary-adjacent cones; and boundary
-     vertices on the cut graph.
-   - Verify valid manifold all-quad output, expected boundary-loop/Euler
-     behavior, no non-manifold edges, and quality non-regression where the P5
-     path is valid. For inputs where P5 explicitly declines/falls back, assert
-     the documented safe behavior rather than accepting invalid output.
+Defects fixed: `max_memory_bytes` honored and output validated before success
+(invalid P5 output retries with `field_p5=0`); per-component boundary anchors;
+single-fan boundary cones attach via boundary seam edge; gradient-step fallback
+in the conformal metric solver; P4 translations projected onto the integer
+cycle nullspace; min-focused P5 shape repair; cone array treated as per-vertex
+index in P4 init; excess-winding rejection before snapping genus-2 retries;
+bounded genus-2 retry over regularized metrics `(2,0) (3,0) (2,1)`.
 
-4. **Degenerate and topology edge cases**
-   - Cover sliver/thin triangles, very small triangle counts, disconnected
-     components, mixed boundary inputs, and non-manifold inputs.
-   - Non-manifold/invalid inputs must be rejected or safely handled according
-     to the existing contract; never emit invalid quad output or crash.
-   - Keep default-path behavior unchanged on these fixtures.
+Covered robustness range: genus-2 sinusoidal warp up to 0.03. From 0.035 the
+public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 
-5. **Transform invariance**
-   - Extend rotated / uniformly scaled / translated coverage from the current
-     small sphere and torus to genus-2 and at least one larger closed fixture
-     and one open fixture.
-   - Check topology, manifoldness, cone/irregular count, and quality gates under
-     transforms; avoid brittle exact-output comparisons.
+## 3. Key measurements (latest, 2026-12-21)
 
-6. **Determinism and memory behavior**
-   - Add repeated-run determinism checks for representative closed, open, and
-     genus-2 P5 fixtures (and MIQ where enabled), asserting identical validated
-     topology/quality and deterministic output for identical inputs.
-   - Exercise larger/rough fixtures through the existing allocation paths; look
-     for leaks or unbounded growth (e.g. under sanitizers/valgrind if available)
-     and keep runtime reasonable for ctest. Do not add memory limits that make
-     the suite flaky.
+- `field_bench --p5 --time`: 12 closed P5 rows pass (`T=0`, closed, `bnd=0`,
+  `nm=0`, expected chi/irr, min jacmin 0.396). Field/MIQ times: sphere-64x32
+  0.431/0.504 s, torus-64x32 1.603/0.623 s, genus-2 0.883/1.195 s.
+- Genus-2 warps: 0.02 field 0.588/0.830, MIQ 0.653/0.826; SDF 38^3 field
+  0.624/0.826, MIQ 0.679/0.830; 0.03 both 0.574/0.792 (Q=5468).
+- Retry policy: the 8-entry table recovers 0.035 and 0.04 but costs 127/164 s
+  combined field+MIQ, above the 30 s bound; the 3-entry table is kept.
+- `FQ_CONT_PEN` fixed-cone continuation (opt-in prototype, uncommitted at merge
+  time): two-phase barrier + angular-defect penalty, then half-integer cone
+  lattice targets; up to 4 transition candidates previewed with a predicted
+  min-Jacobian >= 0.2 gate. 0.035 warp: field Q=6660 0.244/0.861 (54 s), MIQ
+  Q=4578 0.258/0.770 (42 s); closed, chi -2, irr 8.
+- `test_quadremesh` ~160-200 s; full ctest 226/226.
 
-7. **Opt-in API regression coverage**
-   - Ensure tests and docs exercise `geomlib_quadremesh_params.field_p5` and
-     `use_miq` combinations on representative closed/open/genus-0/genus-2
-     fixtures, and confirm default (`field_p5 = 0`) output/behavior is unchanged.
-   - Update `docs/contracts/quadremesh.md` and `plan.md` (and public API docs if
-     needed) with the expanded coverage, fixed defects, and any remaining
-     unsupported/degenerate limitations.
+## 4. Measured negatives (do not retry without new idea)
 
-## Implementation constraints
+- Exact seam-variable elimination: folded (75/224 flips).
+- SLAM/SLIM local-global: 87-104 flips, oversized UV.
+- Trivial connection on MIQ cones: singular count explodes (8 -> 113).
+- Canonicalisation on cone cut: quads 78 -> 35.
+- Valence/index-scored cone placement: energy worse.
+- Freeing cone rotation reps in P4: non-integer cone angles, seam residual 8-11.
+- Boundary-locked / tangential-only open shape polish: min Jacobian < 0.2.
+- Orientation-field CG tol 1e-3: changes annulus MIQ output.
+- Expanded 8-entry retry table: too slow (see above).
+- `FQ_CONT_ROUND` (rounded continuous translations): still 5 bow-tie cells.
+- Dropping duplicate-corner pullback cells: closed but 10-14 irregulars, jacmin ~0.05.
+- Seam-pair ordering, cut roots, random spanning trees, lattice rotation/scale:
+  winding defect persists on 0.03+ fixed-cone maps.
 
-- Use deterministic procedural meshes generated in tests/bench harness; no
-  large binary assets or external dependencies.
-- Follow existing test structure in `tests/test_quadremesh.cpp` and benchmark
-  fixtures in `tools/quad_compare/src/field_bench.cpp`.
-- Fix root causes of robustness defects while preserving the default pairing
-  path and existing P5 quality/topology guarantees. Do not merely skip failing
-  fixtures; either fix them or assert/document the explicit safe rejection or
-  fallback contract.
-- Maintain strict C11 compatibility and warning-free compilation of touched C
-  code. Keep tests deterministic and within reasonable ctest runtime.
-- Local commits only. Do not push without completing the repository push audit
-  and receiving explicit user approval.
+## 5. Remaining tasks (current goal)
 
-## Suggested 8-hour timebox
+- **R1 Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
+  frees on all paths), keep it strictly behind the env switch, confirm default
+  and default-P5 output bit-identical (`field_bench --p5 --time`). Commit locally.
+- **R2 Speed the continuation** toward <= 30 s combined field+MIQ on the 0.035
+  warp: profile, cheap early rejection of candidates, reuse projection data.
+- **R3** If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
+  chi=-2, irr=8, jacmin>0.2, mean>=pairing) and consider enabling the
+  continuation as the final P5 retry; otherwise keep opt-in and document.
+- **R4** Probe 0.04 / 0.045 warps with the continuation; record results.
+- **R5** Update `docs/contracts/quadremesh.md` (FQ_CONT_PEN, range, limits).
+- **R6** (optional) Targeted valgrind over the continuation path.
 
-- **0:00-1:00** — Inventory existing fixtures/tests, reproduce baseline, define
-  deterministic fixture generators and acceptance helpers.
-- **1:00-3:00** — Closed/curved/rough high-resolution fixtures and genus > 0
-  robustness; fix exposed defects.
-- **3:00-4:30** — Open/boundary, multiple-loop and interior-cone cases; fix or
-  document safe fallbacks.
-- **4:30-5:45** — Degenerate/topology edge cases and non-manifold rejection.
-- **5:45-6:45** — Transform invariance, determinism, and memory checks.
-- **6:45-7:30** — Opt-in API/default-path regression tests; update docs and
-  plan.
-- **7:30-8:00** — Full strict build, `test_quadremesh`, full ctest, review diff,
-  make local commits, and summarize findings/limitations.
+Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
+full ctest, `field_bench --p5 --time` gates, `FQ_CONT_PEN=1` probe reproduces
+the numbers above.
 
-## Completion criteria
+## 6. Constraints
 
-- New deterministic regression coverage exists for every item above, with
-  clear pass/fail assertions and no flaky or tolerance-free exact-output checks.
-- Any defects found are fixed with root-cause changes, or explicitly documented
-  as unsupported with safe rejection/fallback behavior.
-- Strict C11 build succeeds warning-free; `test_quadremesh` and the full ctest
-  suite pass.
-- `field_bench --p5 --time` (or the relevant expanded harness mode) reports
-  quality/topology gates still passing on the existing matrix; default path
-  remains unchanged.
-- `docs/contracts/quadremesh.md` and `plan.md` reflect the new coverage and any
-  remaining limitations.
-- Work is committed locally with a clean working tree; nothing is pushed.
-- Final report lists fixtures added, defects fixed, measurements/quality
-  results, and remaining known limitations.
+- Clean-room: papers only; never read CGAL, libigl or Geogram source.
+- C11 core, wasm32 safe, no new dependencies; experiments behind `getenv`
+  switches until they win; never weaken validation gates.
+- At most 8 threads; bench/temp files in `/mnt/nvme02/tmp/opencode`.
+- Builds green (`build-be`, `build-nobe`, `build-asan`, `web/build`, strict)
+  before commit; local commits only; no push without explicit approval.
+
+### Theory note (cones need the MIP, not a matching repair)
+
+For a 4-RoSy field, `index_v = round(K_v + 2 D_v / pi)`. Since `sum K_v = 0`
+and `K_v` is integer while the target is fractional, cone placement cannot be
+enforced by repairing the matching; it needs the mixed-integer formulation
+(real angles, integer periods on cut edges, cone indices as hard constraints).
+
+### Sources
+
+Bommes et al. MIQ (2009); Crane et al. Trivial Connections (2010); Ray et al.
+N-Symmetry Fields (2008); Knöppel et al. Globally Optimal Direction Fields
+(2013); Myles & Zorin (2013); Campen et al. Seamless Parametrization with
+Arbitrary Cones (2019); Rabinovich et al. SLIM (2017); Ebke et al. QEx (2013);
+Erickson & Whittlesey (2005).

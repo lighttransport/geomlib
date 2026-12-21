@@ -83,7 +83,7 @@ Cone placement (2026-12-15). Cones are picked at the vertices with the largest
 The residual energy of the 8-cone field is higher than the unconstrained power
 iteration (sphere-64x32 102.2 vs 36.5, torus-16x8 73.1 vs 35.3). That gap is the
 hard-cone trade-off, not a placement artifact; closing it needs the
-trivial-connection / mixed-integer field stage in `plan.md` Phase 1.3.
+trivial-connection / mixed-integer field stage in `goal.md` Phase 1.3.
 
 A failed convex lift keeps the previous valid pass instead of invalidating the
 field (the disk fixture's lift solve does not converge).

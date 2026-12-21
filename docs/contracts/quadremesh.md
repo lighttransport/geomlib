@@ -941,7 +941,7 @@ seam pairing reaches chi = 2 at 0.3 tolerance but still has 100 boundary edges,
 chi 6-8 at 0.5-1.0 and is invalid at 1.5. Stitching or rekeying grid points
 offset by a fraction of a cell necessarily degenerates quads; the integer grid
 has to be consistent across the seam by construction, i.e. this remains blocked
-on a seamless UV (Phases 3-5 in `plan.md`).
+on a seamless UV (Phases 3-5 in `goal.md`).
 
 ## Pullback extraction finding (2026-12-17, Phase 2)
 
@@ -1019,7 +1019,7 @@ genus-2), and cover rotated/uniformly-scaled/translated sphere-16x8 and
 torus-16x8 rows (field+MIQ) with the same closedness, chi and cone-count
 expectations.
 
-Promotion criteria against the pairing path (`plan.md` Phase 6):
+Promotion criteria against the pairing path (`goal.md` Phase 6):
 
 | Criterion | Result |
 |---|---|
