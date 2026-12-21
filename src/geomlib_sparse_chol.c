@@ -1,0 +1,318 @@
+/*
+ * geomlib - Internal sparse Cholesky factorization (see geomlib_sparse_chol.h)
+ *
+ * Textbook components: nested dissection with breadth-first level-set
+ * separators (George 1973), the elimination tree with path compression
+ * (Liu 1990) and an up-looking numeric factorization. Clean-room; C11, no
+ * external dependencies, wasm32 safe.
+ */
+
+#include "geomlib_sparse_chol.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHOL_NONE UINT32_MAX
+#define CHOL_LEAF 32
+
+/* Breadth-first search from `start` over vertices labelled `lab`, appending to
+ * `queue`. Marks visited vertices with their level. Returns the count. */
+static size_t chol_bfs(const geomlib_spmat *a, const uint32_t *label, uint32_t lab,
+                       uint32_t *level, uint32_t start, uint32_t *queue)
+{
+    size_t head = 0, tail = 0, k;
+    queue[tail++] = start;
+    level[start] = 0;
+    while (head < tail) {
+        uint32_t v = queue[head++];
+        for (k = a->rowptr[v]; k < a->rowptr[v + 1]; ++k) {
+            uint32_t w = a->colidx[k];
+            if (label[w] != lab || level[w] != CHOL_NONE) continue;
+            level[w] = level[v] + 1;
+            queue[tail++] = w;
+        }
+    }
+    return tail;
+}
+
+/* Nested dissection. perm[lo, hi) holds the vertices of a pending block; its
+ * separator moves to the end of the range and the two halves are pushed. */
+static int chol_order(const geomlib_spmat *a, uint32_t *perm)
+{
+    size_t n = a->nrows, i, sp = 0;
+    uint32_t *label = (uint32_t *)malloc(n * sizeof(uint32_t));
+    uint32_t *level = (uint32_t *)malloc(n * sizeof(uint32_t));
+    uint32_t *queue = (uint32_t *)malloc(n * sizeof(uint32_t));
+    size_t *lcount = (size_t *)malloc((n + 1) * sizeof(size_t));
+    /* Pending blocks are disjoint and non-empty, so at most n are stacked. */
+    size_t *stack = (size_t *)malloc(2 * (n + 1) * sizeof(size_t));
+    uint32_t next_label = 1;
+    int rc = GEOMLIB_SPARSE_ERROR_MEMORY;
+
+    if (!label || !level || !queue || !lcount || !stack) goto done;
+    for (i = 0; i < n; ++i) {
+        perm[i] = (uint32_t)i;
+        level[i] = CHOL_NONE;
+    }
+    stack[0] = 0;
+    stack[1] = n;
+    sp = 1;
+    while (sp > 0) {
+        size_t lo, hi, m, count, nlev, cut, best, cum, na, nb, ns;
+        uint32_t lab;
+        int pass;
+        --sp;
+        lo = stack[2 * sp];
+        hi = stack[2 * sp + 1];
+        m = hi - lo;
+        if (m <= CHOL_LEAF) continue;
+        lab = next_label++;
+        for (i = lo; i < hi; ++i) label[perm[i]] = lab;
+
+        count = chol_bfs(a, label, lab, level, perm[lo], queue);
+        if (count < m) {
+            /* Disconnected: lay the components out contiguously. */
+            size_t begin = 0;
+            stack[2 * sp] = lo;
+            stack[2 * sp + 1] = lo + count;
+            ++sp;
+            begin = count;
+            for (i = lo; i < hi; ++i) {
+                size_t got;
+                if (level[perm[i]] != CHOL_NONE) continue;
+                got = chol_bfs(a, label, lab, level, perm[i], queue + begin);
+                stack[2 * sp] = lo + begin;
+                stack[2 * sp + 1] = lo + begin + got;
+                ++sp;
+                begin += got;
+            }
+            for (i = 0; i < m; ++i) {
+                level[queue[i]] = CHOL_NONE;
+                perm[lo + i] = queue[i];
+                label[queue[i]] = 0;
+            }
+            continue;
+        }
+        /* Two more sweeps approach a pseudo-peripheral start. */
+        for (pass = 0; pass < 2; ++pass) {
+            uint32_t far = queue[m - 1];
+            for (i = 0; i < m; ++i) level[queue[i]] = CHOL_NONE;
+            chol_bfs(a, label, lab, level, far, queue);
+        }
+        nlev = (size_t)level[queue[m - 1]] + 1;
+        if (nlev < 3) {
+            for (i = 0; i < m; ++i) level[queue[i]] = CHOL_NONE;
+            continue;
+        }
+        memset(lcount, 0, nlev * sizeof(size_t));
+        for (i = 0; i < m; ++i) ++lcount[level[queue[i]]];
+        /* Smallest level whose removal leaves both sides at least 30%; else
+         * the level holding the median vertex. */
+        cut = 0;
+        best = m + 1;
+        cum = 0;
+        for (i = 0; i < nlev; ++i) {
+            size_t before = cum, after = m - cum - lcount[i];
+            if (i > 0 && i + 1 < nlev) {
+                if (10 * before >= 3 * m && 10 * after >= 3 * m && lcount[i] < best) {
+                    best = lcount[i];
+                    cut = i;
+                }
+            }
+            cum += lcount[i];
+        }
+        if (cut == 0) {
+            cut = level[queue[m / 2]];
+            if (cut == 0) cut = 1;
+            if (cut + 1 >= nlev) cut = nlev - 2;
+        }
+        /* Separator vertices without a neighbor on the far side join the near
+         * side. Order: near, far, separator. */
+        na = nb = ns = 0;
+        for (i = 0; i < m; ++i) {
+            uint32_t v = queue[i];
+            if (level[v] < cut) perm[lo + na++] = v;
+        }
+        for (i = 0; i < m; ++i) {
+            uint32_t v = queue[i];
+            size_t k;
+            int far = 0;
+            if (level[v] != cut) continue;
+            for (k = a->rowptr[v]; k < a->rowptr[v + 1] && !far; ++k) {
+                uint32_t w = a->colidx[k];
+                far = label[w] == lab && level[w] != CHOL_NONE && level[w] > cut;
+            }
+            if (far) perm[hi - 1 - ns++] = v;
+            else perm[lo + na++] = v;
+        }
+        for (i = 0; i < m; ++i) {
+            uint32_t v = queue[i];
+            if (level[v] > cut) perm[lo + na + nb++] = v;
+        }
+        for (i = 0; i < m; ++i) {
+            level[queue[i]] = CHOL_NONE;
+            label[queue[i]] = 0;
+        }
+        if (na > 0) { stack[2 * sp] = lo; stack[2 * sp + 1] = lo + na; ++sp; }
+        if (nb > 0) { stack[2 * sp] = lo + na; stack[2 * sp + 1] = lo + na + nb; ++sp; }
+    }
+    rc = GEOMLIB_SPARSE_SUCCESS;
+done:
+    free(label); free(level); free(queue); free(lcount); free(stack);
+    return rc;
+}
+
+/* Pattern of row `i` of L, in topological order, written to stack[top, n). */
+static size_t chol_row_pattern(const geomlib_spmat *a, const uint32_t *perm,
+                               const uint32_t *inv, const uint32_t *parent,
+                               uint32_t *mark, uint32_t *stack, size_t i)
+{
+    size_t top = a->nrows, k;
+    uint32_t old = perm[i];
+    mark[i] = (uint32_t)i;
+    for (k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
+        uint32_t j = inv[a->colidx[k]];
+        size_t len = 0;
+        if (j >= i) continue;
+        while (mark[j] != (uint32_t)i) {
+            stack[len++] = j;
+            mark[j] = (uint32_t)i;
+            j = parent[j];
+        }
+        while (len > 0) stack[--top] = stack[--len];
+    }
+    return top;
+}
+
+int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
+{
+    size_t n, i, k;
+    uint32_t *inv = NULL, *parent = NULL, *anc = NULL, *mark = NULL, *stack = NULL;
+    size_t *fill = NULL;
+    double maxd = 0.0, eps;
+    double *x;
+    geomlib_chol f;
+    int rc = GEOMLIB_SPARSE_ERROR_MEMORY;
+
+    if (!a || !out || !a->rowptr || a->nrows != a->ncols || a->nrows == 0 ||
+        a->nrows >= (size_t)CHOL_NONE)
+        return GEOMLIB_SPARSE_ERROR_INVALID;
+    n = a->nrows;
+    memset(&f, 0, sizeof(f));
+    f.n = n;
+    f.perm = (uint32_t *)malloc(n * sizeof(uint32_t));
+    f.lp = (size_t *)calloc(n + 1, sizeof(size_t));
+    f.work = (double *)calloc(n, sizeof(double));
+    inv = (uint32_t *)malloc(n * sizeof(uint32_t));
+    parent = (uint32_t *)malloc(n * sizeof(uint32_t));
+    anc = (uint32_t *)malloc(n * sizeof(uint32_t));
+    mark = (uint32_t *)malloc(n * sizeof(uint32_t));
+    stack = (uint32_t *)malloc(n * sizeof(uint32_t));
+    fill = (size_t *)malloc(n * sizeof(size_t));
+    if (!f.perm || !f.lp || !f.work || !inv || !parent || !anc || !mark ||
+        !stack || !fill)
+        goto done;
+    rc = chol_order(a, f.perm);
+    if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
+    rc = GEOMLIB_SPARSE_ERROR_MEMORY;
+    for (i = 0; i < n; ++i) inv[f.perm[i]] = (uint32_t)i;
+
+    /* Elimination tree. */
+    for (i = 0; i < n; ++i) {
+        uint32_t old = f.perm[i];
+        parent[i] = anc[i] = CHOL_NONE;
+        mark[i] = CHOL_NONE;
+        for (k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
+            uint32_t j = inv[a->colidx[k]];
+            while (j != CHOL_NONE && j < i) {
+                uint32_t nx = anc[j];
+                anc[j] = (uint32_t)i;
+                if (nx == CHOL_NONE) parent[j] = (uint32_t)i;
+                j = nx;
+            }
+        }
+    }
+    /* Column counts, then column pointers. */
+    for (i = 0; i < n; ++i) {
+        size_t top = chol_row_pattern(a, f.perm, inv, parent, mark, stack, i);
+        ++f.lp[i + 1];
+        for (; top < n; ++top) ++f.lp[stack[top] + 1];
+    }
+    for (i = 0; i < n; ++i) {
+        f.lp[i + 1] += f.lp[i];
+        fill[i] = f.lp[i];
+        mark[i] = CHOL_NONE;
+    }
+    if (f.lp[n] > SIZE_MAX / sizeof(double)) goto done;
+    f.li = (uint32_t *)malloc(f.lp[n] * sizeof(uint32_t));
+    f.lx = (double *)malloc(f.lp[n] * sizeof(double));
+    if (!f.li || !f.lx) goto done;
+
+    for (i = 0; i < n; ++i)
+        for (k = a->rowptr[i]; k < a->rowptr[i + 1]; ++k)
+            if (a->colidx[k] == i && a->values[k] > maxd) maxd = a->values[k];
+    eps = 1e-14 * maxd;
+
+    /* Row i of L solves L(0:i,0:i) l = A(0:i,i). */
+    x = f.work;
+    for (i = 0; i < n; ++i) {
+        size_t top = chol_row_pattern(a, f.perm, inv, parent, mark, stack, i);
+        uint32_t old = f.perm[i];
+        double d = 0.0;
+        for (k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
+            uint32_t j = inv[a->colidx[k]];
+            if (j < i) x[j] = a->values[k];
+            else if (j == i) d = a->values[k];
+        }
+        for (; top < n; ++top) {
+            uint32_t j = stack[top];
+            size_t p, end = fill[j];
+            double lij = x[j] / f.lx[f.lp[j]];
+            x[j] = 0.0;
+            for (p = f.lp[j] + 1; p < end; ++p) x[f.li[p]] -= f.lx[p] * lij;
+            d -= lij * lij;
+            f.li[end] = (uint32_t)i;
+            f.lx[end] = lij;
+            fill[j] = end + 1;
+        }
+        if (!(d > eps) || !isfinite(d)) {
+            rc = GEOMLIB_SPARSE_ERROR_INVALID;
+            goto done;
+        }
+        f.li[fill[i]] = (uint32_t)i;
+        f.lx[fill[i]++] = sqrt(d);
+    }
+    *out = f;
+    memset(&f, 0, sizeof(f));
+    rc = GEOMLIB_SPARSE_SUCCESS;
+done:
+    free(inv); free(parent); free(anc); free(mark); free(stack); free(fill);
+    geomlib_chol_free(&f);
+    return rc;
+}
+
+void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x)
+{
+    size_t n = f->n, i, p;
+    double *w = f->work;
+    for (i = 0; i < n; ++i) w[i] = b[f->perm[i]];
+    for (i = 0; i < n; ++i) {
+        double y = w[i] / f->lx[f->lp[i]];
+        w[i] = y;
+        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) w[f->li[p]] -= f->lx[p] * y;
+    }
+    for (i = n; i-- > 0;) {
+        double s = w[i];
+        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) s -= f->lx[p] * w[f->li[p]];
+        w[i] = s / f->lx[f->lp[i]];
+    }
+    for (i = 0; i < n; ++i) x[f->perm[i]] = w[i];
+}
+
+void geomlib_chol_free(geomlib_chol *f)
+{
+    if (!f) return;
+    free(f->perm); free(f->lp); free(f->li); free(f->lx); free(f->work);
+    memset(f, 0, sizeof(*f));
+}

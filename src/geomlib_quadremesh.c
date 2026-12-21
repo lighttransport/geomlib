@@ -24,6 +24,7 @@
 
 #include "geomlib/geomlib_accel.h"
 #include "geomlib_cross_field_internal.h"
+#include "geomlib_sparse_chol.h"
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quality.h"
 #include "geomlib/geomlib_quality_flip.h"
@@ -2789,8 +2790,65 @@ static void fq_vs_laplacian_mv(const geomlib_trimesh *m, const double *wi,
     }
 }
 
+/* P5 factors its field and metric systems instead of running CG. The
+ * FQ_CONT_PEN experiment keeps CG: its recoveries were measured on those
+ * iterates and flip under rounding-level input changes. */
+static int fq_use_direct(const geomlib_quadremesh_params *p)
+{
+    return p->field_p5 && !getenv("FQ_CONT_PEN");
+}
+
+/* Solve the mean-zero cotangent system L x = b directly by pinning the last
+ * vertex. Fails when L is not positive definite on the reduced space. */
+static int fq_vs_solve_direct(const geomlib_trimesh *m, const double *wi,
+                              const double *wj, const double *wk,
+                              const double *b, double *x)
+{
+    size_t T = m->triangle_count, n = m->vertex_count - 1, nnz = 0, t, v;
+    uint32_t *rows, *cols;
+    double *vals, mean = 0.0;
+    geomlib_spmat A;
+    geomlib_chol chol;
+    int e, rc = GEOMLIB_SPARSE_ERROR_MEMORY;
+    if (n == 0) return GEOMLIB_SPARSE_ERROR_INVALID;
+    rows = (uint32_t *)malloc(12 * T * sizeof(uint32_t));
+    cols = (uint32_t *)malloc(12 * T * sizeof(uint32_t));
+    vals = (double *)malloc(12 * T * sizeof(double));
+    if (!rows || !cols || !vals) goto done;
+    for (t = 0; t < T; ++t) {
+        const uint32_t *f = &m->indices[3 * t];
+        double w[3];
+        w[0] = wi[t]; w[1] = wj[t]; w[2] = wk[t];
+        for (e = 0; e < 3; ++e) {
+            uint32_t p = f[(e + 1) % 3], q = f[(e + 2) % 3];
+            if (p < n) { rows[nnz] = p; cols[nnz] = p; vals[nnz++] = w[e]; }
+            if (q < n) { rows[nnz] = q; cols[nnz] = q; vals[nnz++] = w[e]; }
+            if (p < n && q < n) {
+                rows[nnz] = p; cols[nnz] = q; vals[nnz++] = -w[e];
+                rows[nnz] = q; cols[nnz] = p; vals[nnz++] = -w[e];
+            }
+        }
+    }
+    rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, n, n, &A);
+    if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
+    rc = geomlib_chol_factor(&A, &chol);
+    geomlib_spmat_free(&A);
+    if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
+    geomlib_chol_solve(&chol, b, x);
+    geomlib_chol_free(&chol);
+    x[n] = 0.0;
+    for (v = 0; v <= n; ++v) mean += x[v];
+    mean /= (double)(n + 1);
+    for (v = 0; v <= n; ++v) x[v] -= mean;
+    if (!isfinite(mean)) rc = GEOMLIB_SPARSE_ERROR_INVALID;
+done:
+    free(rows); free(cols); free(vals);
+    return rc;
+}
+
 static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
-                                        const int32_t *cones, double **u_out)
+                                        const int32_t *cones, int direct,
+                                        double **u_out)
 {
     size_t V = work->vertex_count, T = work->triangle_count, v, t;
     double *l0a = NULL, *l0b = NULL, *l0c = NULL, *u = NULL;
@@ -2853,7 +2911,7 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
         {
             double rhs_mean = 0.0, r2 = 0.0, b2 = 0.0;
             size_t it;
-            int cg_broken = 0;
+            int cg_broken = 0, solved;
             for (v = 0; v < V; ++v) {
                 r[v] = Kt[v] - K[v];
                 rhs_mean += r[v];
@@ -2863,9 +2921,12 @@ static int fq_discrete_conformal_metric(const geomlib_trimesh *work,
                 r[v] -= rhs_mean;
                 b2 += r[v] * r[v];
             }
-            for (v = 0; v < V; ++v) { x[v] = 0.0; p[v] = r[v]; }
+            /* CG handles the indefinite case the factorization rejects. */
+            solved = direct && fq_vs_solve_direct(work, wi, wj, wk, r, x) == GEOMLIB_SPARSE_SUCCESS;
+            if (!solved)
+                for (v = 0; v < V; ++v) { x[v] = 0.0; p[v] = r[v]; }
             r2 = b2;
-            for (it = 0; it < 3000; ++it) {
+            for (it = 0; it < 3000 && !solved; ++it) {
                 double pAp = 0.0, alpha, r2new = 0.0, mean;
                 if (sqrt(r2) <= 1e-12 * fmax(1.0, sqrt(b2))) break;
                 fq_vs_laplacian_mv(work, wi, wj, wk, p, Ap);
@@ -7576,9 +7637,9 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     /* Field on the original surface: the cut seam is not a real boundary and
      * must not pull the field. Cut copies inherit their source vertex field. */
     if (p->use_miq || interior)
-        rc = geomlib_field_miq_internal(&work, &field, interior);
+        rc = geomlib_field_miq_internal(&work, &field, interior, fq_use_direct(p));
     else
-        rc = geomlib_compute_orientation_field(&work, &field);
+        rc = geomlib_orientation_field_internal(&work, &field, fq_use_direct(p));
     if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: field computed rc=%d\n", rc);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {
@@ -7800,7 +7861,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
          * LSCM solve unless metric development fails. */
         if (gate_p5 && closed_input && chi0 != 0 && cones) {
             double *mu = NULL, *dux = NULL, *duy = NULL;
-            if (fq_discrete_conformal_metric(&work, cones, &mu) == GEOMLIB_MESH_SUCCESS &&
+            if (fq_discrete_conformal_metric(&work, cones, fq_use_direct(p), &mu) == GEOMLIB_MESH_SUCCESS &&
                 fq_develop_metric_uv(&work, &cut, orig, mu, &dux, &duy) == GEOMLIB_MESH_SUCCESS) {
                 for (i = 0; i < V; ++i) {
                     lscm.uvs[i].x = (float)dux[i];

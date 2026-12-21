@@ -51,15 +51,15 @@ typedef struct {
     double val;
 } triplet_entry;
 
-static int compare_triplet(const void *pa, const void *pb)
+/* Stable counting sort by row or column. count[] has nkeys + 1 entries. */
+static void sort_triplets_by(const triplet_entry *src, triplet_entry *dst,
+                             size_t n, size_t *count, size_t nkeys, bool by_row)
 {
-    const triplet_entry *a = (const triplet_entry *)pa;
-    const triplet_entry *b = (const triplet_entry *)pb;
-    if (a->row < b->row) return -1;
-    if (a->row > b->row) return 1;
-    if (a->col < b->col) return -1;
-    if (a->col > b->col) return 1;
-    return 0;
+    size_t i;
+    memset(count, 0, (nkeys + 1) * sizeof(size_t));
+    for (i = 0; i < n; ++i) ++count[(by_row ? src[i].row : src[i].col) + (size_t)1];
+    for (i = 0; i < nkeys; ++i) count[i + 1] += count[i];
+    for (i = 0; i < n; ++i) dst[count[by_row ? src[i].row : src[i].col]++] = src[i];
 }
 
 int geomlib_spmat_from_triplets(const uint32_t *rows, const uint32_t *cols,
@@ -67,7 +67,8 @@ int geomlib_spmat_from_triplets(const uint32_t *rows, const uint32_t *cols,
                                 size_t nrows, size_t ncols,
                                 geomlib_spmat *out)
 {
-    triplet_entry *entries;
+    triplet_entry *entries, *scratch;
+    size_t *count_buf;
     size_t i, write = 0, next_row = 0;
     uint32_t lastrow = 0, lastcol = 0;
     bool have_last = false;
@@ -87,14 +88,24 @@ int geomlib_spmat_from_triplets(const uint32_t *rows, const uint32_t *cols,
         }
     }
 
-    entries = (triplet_entry *)malloc((count ? count : 1) * sizeof(triplet_entry));
-    if (!entries) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    entries = (triplet_entry *)calloc(count ? count : 1, sizeof(triplet_entry));
+    scratch = (triplet_entry *)malloc((count ? count : 1) * sizeof(triplet_entry));
+    count_buf = (size_t *)malloc(((nrows > ncols ? nrows : ncols) + 1) * sizeof(size_t));
+    if (!entries || !scratch || !count_buf) {
+        free(entries); free(scratch); free(count_buf);
+        return GEOMLIB_SPARSE_ERROR_MEMORY;
+    }
     for (i = 0; i < count; ++i) {
         entries[i].row = rows[i];
         entries[i].col = cols[i];
         entries[i].val = values[i];
     }
-    qsort(entries, count, sizeof(triplet_entry), compare_triplet);
+    /* Column pass then row pass: stable, so duplicates are summed in input
+     * order. */
+    sort_triplets_by(entries, scratch, count, count_buf, ncols, false);
+    sort_triplets_by(scratch, entries, count, count_buf, nrows, true);
+    free(scratch);
+    free(count_buf);
 
     out->rowptr = (size_t *)calloc(nrows + 1, sizeof(size_t));
     out->colidx = (uint32_t *)malloc((count ? count : 1) * sizeof(uint32_t));

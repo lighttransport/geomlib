@@ -74,6 +74,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_bvh_refit.c
     ${GEOMLIB_ROOT}/src/geomlib_octree.c
     ${GEOMLIB_ROOT}/src/geomlib_sparse_direct.c
+    ${GEOMLIB_ROOT}/src/geomlib_sparse_chol.c
     ${GEOMLIB_ROOT}/src/geomlib_hexdominant.c
     ${GEOMLIB_ROOT}/src/geomlib_rbf_reconstruct.c
     ${GEOMLIB_ROOT}/src/geomlib_fluid.c

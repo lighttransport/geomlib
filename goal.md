@@ -122,6 +122,22 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   no memory errors or UB; the only leak was in the test fixture
   `make_genus2_fixture` (initialized output passed to
   `geomlib_sdf_extract_surface`, which owns a new mesh), now fixed.
+- **R7 (done)** General P5 speedup (2026-12-22): internal sparse Cholesky
+  (`src/geomlib_sparse_chol.c`, nested dissection, factor once) replaces CG
+  for the orientation field, the MIQ lift and the conformal metric when
+  `field_p5=1`; CG is the fallback and still serves every public entry point.
+  Triplet assembly uses a stable radix sort. Over 14 sphere/torus/genus-2
+  runs: 8.89 -> 7.31 s (1.22x), spheres 1.5-1.7x, genus-2 1.1-1.24x,
+  torus-64x32 1.10/1.25x. Quad counts and topology are unchanged, Jacobians
+  equal or slightly better, non-P5 `field_bench` rows identical.
+  With `FQ_CONT_PEN` set P5 keeps CG: with the direct solves the 0.035 warp
+  falls back in both modes. Its recoveries are tuned to those iterates.
+  Negatives: a direct LSCM solve makes torus-64x32 4x faster but the MIQ row
+  drops to Q=100, jac 0.080/0.338, also under 1e-6 input perturbations.
+  Likely cause: CGLS stops early (its tolerance is relative to a gradient
+  dominated by the x1000 pin rows) and later stages rely on that map.
+  Closest-point hints and fused L-BFGS sweeps gave no measurable gain, paired
+  SpMV rows about 5%; all dropped. CGLS in LSCM is now the largest torus cost.
 
 Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
 full ctest, `field_bench --p5 --time` gates, `FQ_CONT_PEN=1` probe reproduces

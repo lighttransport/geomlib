@@ -262,6 +262,10 @@ add_executable(test_sparse_direct test_sparse_direct.cpp)
 target_link_libraries(test_sparse_direct PRIVATE geomlib)
 add_test(NAME test_sparse_direct COMMAND test_sparse_direct)
 
+add_executable(test_sparse_chol test_sparse_chol.cpp)
+target_link_libraries(test_sparse_chol PRIVATE geomlib)
+add_test(NAME test_sparse_chol COMMAND test_sparse_chol)
+
 add_executable(test_hexdominant test_hexdominant.cpp)
 target_link_libraries(test_hexdominant PRIVATE geomlib)
 add_test(NAME test_hexdominant COMMAND test_hexdominant)

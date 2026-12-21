@@ -9,6 +9,7 @@
  */
 
 #include "geomlib_cross_field_internal.h"
+#include "geomlib_sparse_chol.h"
 #include "geomlib/geomlib_curvature.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
@@ -325,6 +326,13 @@ static uint8_t *boundary_vertices(const geomlib_trimesh *mesh)
 int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                                       geomlib_orientation_field *out)
 {
+    return geomlib_orientation_field_internal(mesh, out, 0);
+}
+
+int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
+                                       geomlib_orientation_field *out,
+                                       int direct)
+{
     size_t V, i;
     geomlib_vec3 *nrm = NULL, *t1s = NULL, *t2s = NULL;
     float *theta = NULL, *seed = NULL, *pull = NULL;
@@ -503,16 +511,22 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
         {
             double *psi = (double *)malloc(2 * V * sizeof(double));
             geomlib_cg_workspace cgws;
-            int it;
+            geomlib_chol chol;
+            int it, factored;
             memset(&cgws, 0, sizeof(cgws));
             if (!psi) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
             for (i = 0; i < V; ++i) {
                 psi[2 * i] = cos(4.0 * (double)seed[i]);
                 psi[2 * i + 1] = sin(4.0 * (double)seed[i]);
             }
+            /* The matrix is fixed across the iteration, so one factorization
+             * serves every step. */
+            factored = direct && geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
-                if (geomlib_solve_cg_sparse_ws(&A, rhs, x, &sp, &cgws) != GEOMLIB_SPARSE_SUCCESS) {
+                if (factored) {
+                    geomlib_chol_solve(&chol, rhs, x);
+                } else if (geomlib_solve_cg_sparse_ws(&A, rhs, x, &sp, &cgws) != GEOMLIB_SPARSE_SUCCESS) {
                     rc = GEOMLIB_MESH_ERROR_INVALID;
                     geomlib_cg_workspace_free(&cgws);
                     free(psi);
@@ -539,6 +553,7 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
             }
             for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
             geomlib_cg_workspace_free(&cgws);
+            if (factored) geomlib_chol_free(&chol);
             free(psi);
         }
         rc = GEOMLIB_MESH_SUCCESS;
@@ -1042,11 +1057,24 @@ int geomlib_field_cones_internal(const geomlib_trimesh *mesh,
 int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
                                           geomlib_orientation_field *out)
 {
-    return geomlib_field_miq_internal(mesh, out, 0);
+    return geomlib_field_miq_internal(mesh, out, 0, 0);
+}
+
+static int orient_lift_solve(const geomlib_spmat *a, const double *b, double *x,
+                             const geomlib_sparse_solve_params *sp, int direct)
+{
+    geomlib_chol chol;
+    if (direct && geomlib_chol_factor(a, &chol) == GEOMLIB_SPARSE_SUCCESS) {
+        geomlib_chol_solve(&chol, b, x);
+        geomlib_chol_free(&chol);
+        return GEOMLIB_SPARSE_SUCCESS;
+    }
+    return geomlib_solve_cg_sparse(a, b, x, sp);
 }
 
 int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
-                               geomlib_orientation_field *out, int interior)
+                               geomlib_orientation_field *out, int interior,
+                               int direct)
 {
     orient_conn c;
     float *theta = NULL;
@@ -1056,7 +1084,7 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
 
     if (!mesh || !out || !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
         return GEOMLIB_MESH_ERROR_INVALID;
-    rc = geomlib_compute_orientation_field(mesh, out);
+    rc = geomlib_orientation_field_internal(mesh, out, direct);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     rc = orient_conn_build(mesh, out, &c);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
@@ -1186,7 +1214,7 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
             }
             sp.tolerance = 1e-6;
             if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, c.V, c.V, &A) == GEOMLIB_SPARSE_SUCCESS &&
-                geomlib_solve_cg_sparse(&A, rhs, x, &sp) == GEOMLIB_SPARSE_SUCCESS) {
+                orient_lift_solve(&A, rhs, x, &sp, direct) == GEOMLIB_SPARSE_SUCCESS) {
                 for (i = 0; i < c.V; ++i) {
                     float th = (float)x[i];
                     out->directions[i] = geomlib_vec3_add(

@@ -1233,6 +1233,16 @@ every pass needs 18-20 s of L-BFGS per candidate, which exceeds the 30 s
 combined budget; the MIQ outcome depends on floating-point rounding in the
 angle sums; and the field mean at 0.040 fails the pairing-mean gate.
 
+### December 22 direct solves
+
+With `field_p5=1` the orientation field, MIQ lift and conformal metric use an
+internal sparse Cholesky factorization. CG remains the fallback when a pivot
+is not safely positive, and is still used by the public field functions, by
+`field_p5=0`, and when `FQ_CONT_PEN` is set. Output differs from the CG
+version only at solver tolerance: quad counts and topology match on every
+benchmark row. LSCM (used for chi = 0 and open inputs) still uses CGLS; an
+exact solve produced a layout below the 0.2 Jacobian gate on torus-64x32 MIQ.
+
 ### December 20 follow-up timing
 
 The benchmark now batches transport-angle evaluation so the diagnostic pass
