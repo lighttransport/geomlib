@@ -1478,8 +1478,9 @@ static void run_field_safety_case(const char *label, const geomlib_trimesh *mesh
     p.use_miq = miq;
     geomlib_quadmesh out = {};
     int rc = geomlib_quadrangulate_field(mesh, &p, &out);
-    char name[192];
-    std::snprintf(name, sizeof(name), "%s: field path returns valid output or rejects safely", label);
+    const std::string name_s = std::string(label) +
+                               ": field path returns valid output or rejects safely";
+    const char *name = name_s.c_str();
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_quadmesh_stats st = {};
         int vr = geomlib_quadmesh_validate(&out, &st);
