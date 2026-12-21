@@ -1209,7 +1209,29 @@ both modes, but its combined field+MIQ times were 126.8 s at 0.035 and
 This is a bounded search over metrics. It can change cone locations, adds
 up to three field solves and one pairing call on failure, and does not
 guarantee a branch-free solution for arbitrary metrics or higher genus.
-The fixed-cone P4 continuation remains open.
+The fixed-cone P4 continuation remains open as a default-path feature.
+
+An experimental fixed-cone continuation is available behind the `FQ_CONT_PEN`
+environment variable (opt-in, not default; the public parameters are
+unchanged). It runs a log-barrier L-BFGS that raises a seam penalty and an
+angular-defect penalty, then pins cones to the half-integer extraction
+lattice, for up to four P4 transition candidates. Each candidate is
+extracted, projected, relaxed and shape-polished, and it is accepted only
+when its min scaled Jacobian reaches 0.2. All validation gates are
+unchanged; when no candidate passes, the normal retry and fallback run.
+Measured on the sinusoidal genus-2 warp (`field_p5=1`, field/MIQ):
+
+| Warp | Field | MIQ |
+| --- | --- | --- |
+| 0.035 | Q=6660, 0.244/0.861, ~50 s | Q=4578, 0.258/0.770, ~38 s |
+| 0.040 | Q=6424, 0.256/0.748 (mean below pairing 0.770), ~91 s | Q=4592, 0.260/0.771, ~53 s |
+| 0.045 | Q=6760, 0.289/0.849, ~26 s | open fallback, bnd=472, ~196 s |
+
+All closed rows have chi=-2, irr=8 and bnd=0. Times were measured with up
+to four runs in parallel. The continuation stays opt-in for three reasons:
+every pass needs 18-20 s of L-BFGS per candidate, which exceeds the 30 s
+combined budget; the MIQ outcome depends on floating-point rounding in the
+angle sums; and the field mean at 0.040 fails the pairing-mean gate.
 
 ### December 20 follow-up timing
 

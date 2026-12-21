@@ -84,7 +84,7 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 - **R1 (done) Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
   frees on all paths), keep it strictly behind the env switch, confirm default
   and default-P5 output bit-identical (`field_bench --p5 --time`). Commit locally.
-- **R2 Speed the continuation** (measured 2026-12-21, bound not met): field
+- **R2 Speed the continuation** (decision: keep opt-in; measured 2026-12-21, bound not met): field
   ~50 s / MIQ ~38 s on the 0.035 warp. Each transition candidate costs
   18-20 s of L-BFGS (14 penalty + 10 cone-lattice stages, ~450 its each;
   `atan2` in the angular-defect term ~36% of the profile); the candidate
@@ -109,8 +109,12 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 - **R3** (blocked on R2) If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
   chi=-2, irr=8, jacmin>0.2, mean>=pairing) and consider enabling the
   continuation as the final P5 retry; otherwise keep opt-in and document.
-- **R4** Probe 0.04 / 0.045 warps with the continuation; record results.
-- **R5** Update `docs/contracts/quadremesh.md` (FQ_CONT_PEN, range, limits).
+- **R4 (done)** `FQ_CONT_PEN` on stronger warps (field/MIQ): 0.04 field
+  Q=6424 0.256/0.748 (closed, but mean below pairing 0.770; 4th candidate,
+  ~91 s), MIQ Q=4592 0.260/0.771 (~53 s); 0.045 field Q=6760 0.289/0.849
+  (first candidate, ~26 s), MIQ falls back to the open patch (bnd=472,
+  ~196 s). Table in `docs/contracts/quadremesh.md`.
+- **R5 (done)** Update `docs/contracts/quadremesh.md` (FQ_CONT_PEN, range, limits).
 - **R6** (optional) Targeted valgrind over the continuation path.
 
 Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
