@@ -220,8 +220,10 @@ static geomlib_trimesh make_genus2_fixture(uint32_t res = 34, float voxel = 0.14
                 values[(size_t)z * res * res + (size_t)y * res + x] = std::fmin(f1, f2);
             }
     sdf.values = values.data();
+    /* sdf extraction owns a new mesh on success; an initialized output
+     * would leak its buffers. */
     geomlib_trimesh out;
-    geomlib_trimesh_init(&out, 0, 0);
+    std::memset(&out, 0, sizeof(out));
     if (geomlib_sdf_extract_surface(&sdf, &out) != GEOMLIB_MESH_SUCCESS)
         std::fprintf(stderr, "genus-2 fixture extraction failed\n");
     return out;

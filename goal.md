@@ -115,7 +115,13 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   (first candidate, ~26 s), MIQ falls back to the open patch (bnd=472,
   ~196 s). Table in `docs/contracts/quadremesh.md`.
 - **R5 (done)** Update `docs/contracts/quadremesh.md` (FQ_CONT_PEN, range, limits).
-- **R6** (optional) Targeted valgrind over the continuation path.
+- **R6 (done)** Memory check of the continuation (2026-12-21): valgrind
+  (`--leak-check=full`) on a rough 16x8 sphere with `FQ_CONT_PEN=1` (field,
+  continuation reject path): 0 errors, 0 bytes in use at exit. ASan+UBSan
+  on the 0.035 warp, field (cand 0 rejected, cand 1 accepted) and MIQ:
+  no memory errors or UB; the only leak was in the test fixture
+  `make_genus2_fixture` (initialized output passed to
+  `geomlib_sdf_extract_surface`, which owns a new mesh), now fixed.
 
 Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
 full ctest, `field_bench --p5 --time` gates, `FQ_CONT_PEN=1` probe reproduces
