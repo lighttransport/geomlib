@@ -7553,7 +7553,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
     const geomlib_quadremesh_params *p = params ? params : &def;
     geomlib_trimesh work = {0}, cut = {0};
-    geomlib_orientation_field field = geomlib_orientation_field_create(0);
+    geomlib_orientation_field field = {0}; /* allocated by the field solve */
     geomlib_spmat L = {0}, Lred = {0};
     double *bu = NULL, *bv = NULL, *u = NULL, *v = NULL;
     uint32_t *seams = NULL, *orig = NULL, *rows = NULL, *cols = NULL, *ioff = NULL;
