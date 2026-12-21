@@ -95,6 +95,15 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   to rounding. Reaching 30 s needs an algorithmic change (second-order /
   preconditioned solve per stage, or rejecting bad candidates before the
   continuation), not tuning. Debug prints are now gated on `FQ_DEBUG`.
+  Candidate pre-rejection (2026-12-21, negative): on the 0.035 field run
+  neither the search rank nor the misfit between candidate integer seam
+  translations and the developed-metric translations predicts the final
+  min Jacobian (lowest-misfit cand 11 -> 0.154, cands 15/8 fall back,
+  cand 4/7 -> 0.210/0.253; first four 0.014/0.247/0.047/0.173). Misfits
+  are up to ~16 quad units, which is why each continuation is long; the
+  bad cells near a cone only appear at the end. A useful predictor would
+  need cone-local information (e.g. cone-neighbourhood distortion after a
+  short partial continuation).
   The continuation path does not print the `fq: P4 post flips=0` marker
   `run_p5_fixture` checks; emit it before adding a test.
 - **R3** (blocked on R2) If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
