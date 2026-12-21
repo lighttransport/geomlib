@@ -4285,6 +4285,17 @@ typedef struct {
     const uint8_t *pin_mask;
     const double *pin_tx, *pin_ty;
     double pinw;
+    const fq_seam_pair *pen_pairs;
+    size_t pen_np;
+    const double *pen_tx, *pen_ty;
+    double penw;
+    const uint32_t *orig;
+    size_t norig;
+    const int32_t *metric_cones;
+    double angw;
+    double *oang;
+    double cone_w;
+    const double *ctar_x, *ctar_y;
 } fq_p4_ctx;
 
 static void fq_p4_uv(const fq_p4_ctx *c, const double *z)
@@ -4315,6 +4326,8 @@ static double fq_p4_eval(const fq_p4_ctx *c, const double *z, double *g,
     size_t flips = 0;
     fq_p4_uv(c, z);
     if (g) memset(g, 0, 2 * c->nvar * sizeof(double));
+    if (c->angw > 0.0 && c->oang && c->orig && c->norig > 0)
+        memset(c->oang, 0, c->norig * sizeof(double));
     for (t = 0; t < c->T; ++t) {
         uint32_t i0, i1, i2;
         double ar, d00, d01, d10, d11, rdet;
@@ -4334,6 +4347,23 @@ static double fq_p4_eval(const fq_p4_ctx *c, const double *z, double *g,
         rdet = d00 * d11 - d10 * d01;
         if (rdet < mind) mind = rdet;
         if (rdet <= 0.0) ++flips;
+        if (c->angw > 0.0 && c->oang && c->orig && c->norig > 0) {
+            uint32_t vv[3];
+            int kk;
+            vv[0] = i0; vv[1] = i1; vv[2] = i2;
+            for (kk = 0; kk < 3; ++kk) {
+                uint32_t va = vv[(kk + 1) % 3], vb = vv[(kk + 2) % 3];
+                double ax = c->uvx[va] - c->uvx[vv[kk]];
+                double ay = c->uvy[va] - c->uvy[vv[kk]];
+                double bx = c->uvx[vb] - c->uvx[vv[kk]];
+                double by = c->uvy[vb] - c->uvy[vv[kk]];
+                double ss = ax * by - ay * bx;
+                double cc = ax * bx + ay * by;
+                uint32_t oo = c->orig[vv[kk]];
+                if ((size_t)oo < c->norig)
+                    c->oang[oo] += atan2(ss, cc);
+            }
+        }
         t00 = c->t00[t]; t01 = c->t01[t];
         t10 = c->t10[t]; t11 = c->t11[t];
         j00 = d00 * t00 + d01 * t10;
@@ -4395,6 +4425,92 @@ static double fq_p4_eval(const fq_p4_ctx *c, const double *z, double *g,
             }
         }
     }
+    if (c->angw > 0.0 && c->oang && c->orig && c->norig > 0) {
+        size_t ov;
+        const double halfpi = 0.5 * 3.14159265358979323846;
+        for (ov = 0; ov < c->norig; ++ov) {
+            double units = c->oang[ov] / halfpi;
+            double target = 4.0 - (c->metric_cones ? (double)c->metric_cones[ov] : 0.0);
+            double du = units - target;
+            E += 0.5 * c->angw * du * du;
+        }
+        if (g) {
+            for (t = 0; t < c->T; ++t) {
+                uint32_t vv[3];
+                double px[3], py[3];
+                int kk;
+                if (c->tarea[t] <= 0.0) continue;
+                vv[0] = c->cut->indices[3 * t];
+                vv[1] = c->cut->indices[3 * t + 1];
+                vv[2] = c->cut->indices[3 * t + 2];
+                for (kk = 0; kk < 3; ++kk) {
+                    px[kk] = c->uvx[vv[kk]];
+                    py[kk] = c->uvy[vv[kk]];
+                }
+                for (kk = 0; kk < 3; ++kk) {
+                    int ka = (kk + 1) % 3, kb = (kk + 2) % 3;
+                    double ax = px[ka] - px[kk], ay = py[ka] - py[kk];
+                    double bx = px[kb] - px[kk], by = py[kb] - py[kk];
+                    double ss = ax * by - ay * bx;
+                    double cc = ax * bx + ay * by;
+                    double r2 = ss * ss + cc * cc;
+                    double dax, day, dbx, dby, coef;
+                    uint32_t oo;
+                    if (r2 < 1e-30) continue;
+                    oo = c->orig[vv[kk]];
+                    if ((size_t)oo >= c->norig) continue;
+                    {
+                        double units = c->oang[oo] / halfpi;
+                        double target = 4.0 - (c->metric_cones ? (double)c->metric_cones[oo] : 0.0);
+                        coef = c->angw * (units - target) / halfpi;
+                    }
+                    dax = (cc * by - ss * bx) / r2;
+                    day = (-cc * bx - ss * by) / r2;
+                    dbx = (-cc * ay - ss * ax) / r2;
+                    dby = (cc * ax - ss * ay) / r2;
+                    {
+                        const int vidx[3] = {kk, ka, kb};
+                        double gx[3], gy[3];
+                        int q;
+                        gx[0] = -(dax + dbx); gy[0] = -(day + dby);
+                        gx[1] = dax; gy[1] = day;
+                        gx[2] = dbx; gy[2] = dby;
+                        for (q = 0; q < 3; ++q) {
+                            uint32_t v = vv[vidx[q]];
+                            int vi = c->vvar[v];
+                            double tx = coef * gx[q], ty = coef * gy[q];
+                            if (vi < 0) continue;
+                            fq_rot_vec((4 - (int)c->vm[v]) & 3, &tx, &ty);
+                            g[2 * (size_t)vi] += tx;
+                            g[2 * (size_t)vi + 1] += ty;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (c->cone_w > 0.0 && c->ctar_x && c->ctar_y && c->orig &&
+        c->metric_cones && c->norig > 0) {
+        size_t cv;
+        for (cv = 0; cv < c->V; ++cv) {
+            uint32_t ov = c->orig[cv];
+            double dx, dy;
+            int vi;
+            if ((size_t)ov >= c->norig || c->metric_cones[ov] == 0) continue;
+            dx = c->uvx[cv] - c->ctar_x[cv];
+            dy = c->uvy[cv] - c->ctar_y[cv];
+            E += 0.5 * c->cone_w * (dx * dx + dy * dy);
+            if (g) {
+                double gx = c->cone_w * dx;
+                double gy = c->cone_w * dy;
+                vi = c->vvar[cv];
+                if (vi < 0) continue;
+                fq_rot_vec((4 - (int)c->vm[cv]) & 3, &gx, &gy);
+                g[2 * (size_t)vi] += gx;
+                g[2 * (size_t)vi + 1] += gy;
+            }
+        }
+    }
     if (c->pinw > 0.0 && c->pin_mask) {
         size_t pv;
         for (pv = 0; pv < c->V; ++pv) {
@@ -4412,6 +4528,61 @@ static double fq_p4_eval(const fq_p4_ctx *c, const double *z, double *g,
                     fq_rot_vec((4 - (int)c->vm[pv]) & 3, &gx, &gy);
                     g[2 * (size_t)vi] += gx;
                     g[2 * (size_t)vi + 1] += gy;
+                }
+            }
+        }
+    }
+    if (c->penw > 0.0 && c->pen_pairs) {
+        size_t pi;
+        double w = 2.0 * c->penw;
+        for (pi = 0; pi < c->pen_np; ++pi) {
+            const fq_seam_pair *pp = &c->pen_pairs[pi];
+            int k = ((pp->k % 4) + 4) % 4;
+            double a0x = c->uvx[pp->a0], a0y = c->uvy[pp->a0];
+            double b0x = c->uvx[pp->b0], b0y = c->uvy[pp->b0];
+            double rax = c->uvx[pp->a1], ray = c->uvy[pp->a1];
+            double rbx = c->uvx[pp->b1], rby = c->uvy[pp->b1];
+            double dx, dy;
+            fq_rot_vec(k, &a0x, &a0y);
+            fq_rot_vec(k, &b0x, &b0y);
+            dx = rax - (a0x + c->pen_tx[pi]);
+            dy = ray - (a0y + c->pen_ty[pi]);
+            E += c->penw * (dx * dx + dy * dy);
+            if (g) {
+                int v1 = c->vvar[pp->a1], v0 = c->vvar[pp->a0];
+                if (v1 >= 0) {
+                    double gx = w * dx, gy = w * dy;
+                    fq_rot_vec((4 - (int)c->vm[pp->a1]) & 3, &gx, &gy);
+                    g[2 * (size_t)v1] += gx;
+                    g[2 * (size_t)v1 + 1] += gy;
+                }
+                if (v0 >= 0) {
+                    double gx = dx, gy = dy;
+                    fq_rot_vec((4 - k) & 3, &gx, &gy);
+                    gx *= -w; gy *= -w;
+                    fq_rot_vec((4 - (int)c->vm[pp->a0]) & 3, &gx, &gy);
+                    g[2 * (size_t)v0] += gx;
+                    g[2 * (size_t)v0 + 1] += gy;
+                }
+            }
+            dx = rbx - (b0x + c->pen_tx[pi]);
+            dy = rby - (b0y + c->pen_ty[pi]);
+            E += c->penw * (dx * dx + dy * dy);
+            if (g) {
+                int v1 = c->vvar[pp->b1], v0 = c->vvar[pp->b0];
+                if (v1 >= 0) {
+                    double gx = w * dx, gy = w * dy;
+                    fq_rot_vec((4 - (int)c->vm[pp->b1]) & 3, &gx, &gy);
+                    g[2 * (size_t)v1] += gx;
+                    g[2 * (size_t)v1 + 1] += gy;
+                }
+                if (v0 >= 0) {
+                    double gx = dx, gy = dy;
+                    fq_rot_vec((4 - k) & 3, &gx, &gy);
+                    gx *= -w; gy *= -w;
+                    fq_rot_vec((4 - (int)c->vm[pp->b0]) & 3, &gx, &gy);
+                    g[2 * (size_t)v0] += gx;
+                    g[2 * (size_t)v0 + 1] += gy;
                 }
             }
         }
@@ -4459,7 +4630,7 @@ static void fq_p4_lbfgs(const fq_p4_ctx *c, double *z,
             fprintf(stderr, "fq: P4 it=%d E=%.6g flips=%zu mindet=%.5g gn=%.3g\n",
                     it, E, flips, mind, gnorm);
         if (gnorm < tol) break;
-        if (c->T > 512 && flips == 0 && gnorm < 0.1) break;
+        if (c->T > 512 && flips == 0 && gnorm < 0.1 && !(c->penw > 0.0)) break;
         memcpy(qv, g, N * sizeof(double));
         for (j = hist - 1; j >= 0; --j) {
             int idx = (head - hist + j + hist_m) % hist_m;
@@ -4975,7 +5146,8 @@ static int fq_p4_choose_transitions(const geomlib_trimesh *cut,
                 base_st.valid, base_st.forced, base_st.nflips, base_st.sumdet, base_st.rawmin);
     do_search = !base_st.valid || base_st.forced > 0 ||
                 base_st.sumdet <= 1e-9 ||
-                (base_st.nflips > 0 && cut->triangle_count <= 512);
+                (base_st.nflips > 0 && cut->triangle_count <= 512) ||
+                getenv("FQ_CONT_TRY") != NULL;
     if (do_search) {
         size_t nvar = 2 * np;
         uint8_t *is_tree = NULL;
@@ -5676,8 +5848,9 @@ static int fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
                                 (metric_cones && units < expected - 0.5)) {
                                 *winding_mismatch = 1;
                                 if (verbose)
-                                    fprintf(stderr, "fq: winding mismatch vertex=%u quarter_turns=%.4g target=%.4g\n",
-                                            ov, units, expected);
+                                    fprintf(stderr, "fq: winding mismatch vertex=%u quarter_turns=%.4g target=%.4g cone=%d\n",
+                                            ov, units, expected,
+                                            metric_cones ? metric_cones[ov] : 0);
                                 break;
                             }
                             continue;
@@ -6931,6 +7104,382 @@ cleanup:
     return rc;
 }
 
+/* Experimental continuation from the fold-free metric development to a
+ * hard-transition map by increasing a quadratic seam penalty while a log
+ * barrier keeps every cut-mesh triangle positive. Only called behind
+ * FQ_CONT_PEN; prototype for fixed-cone P4 research. */
+static int fq_p4_penalty_continue(const geomlib_trimesh *cut,
+                                  const geomlib_uv_coords *lscm,
+                                  const fq_seam_pair *pairs, size_t np,
+                                  const double *ttx, const double *tty,
+                                  const int32_t *metric_cones,
+                                  const uint32_t *orig, size_t norig,
+                                  double **out_wx, double **out_wy)
+{
+    size_t V = cut->vertex_count, T = cut->triangle_count, v, t, pi;
+    int *vvar = NULL;
+    int8_t *vm = NULL;
+    double *vox = NULL, *voy = NULL, *fx = NULL, *fy = NULL;
+    double *uvx = NULL, *uvy = NULL;
+    double *t00 = NULL, *t01 = NULL, *t10 = NULL, *t11 = NULL, *tarea = NULL;
+    double *z = NULL, *wx = NULL, *wy = NULL, *ang = NULL, *oang = NULL;
+    double *oa = NULL, *ctar_x = NULL, *ctar_y = NULL;
+    fq_p4_ctx ctx;
+    double E = 0.0, mind = 0.0, scale = 1.0, lam = 0.0, maxres = 0.0;
+    double angw = getenv("FQ_CONT_ANGW") ? strtod(getenv("FQ_CONT_ANGW"), NULL) : 1000.0;
+    double conew = getenv("FQ_CONT_CONEW") ? strtod(getenv("FQ_CONT_CONEW"), NULL) : 1000.0;
+    int maxit = getenv("FQ_CONT_MAXIT") ? atoi(getenv("FQ_CONT_MAXIT")) : 450;
+    double lamstep = getenv("FQ_CONT_LAMSTEP") ? strtod(getenv("FQ_CONT_LAMSTEP"), NULL) : 10.0;
+    size_t flips = 0;
+    int stage, verbose = getenv("FQ_DEBUG") != NULL;
+    int conv = 0, wmcount = 0;
+
+    memset(&ctx, 0, sizeof(ctx));
+    *out_wx = NULL;
+    *out_wy = NULL;
+    vvar = (int *)malloc((V ? V : 1) * sizeof(int));
+    vm = (int8_t *)calloc(V ? V : 1, 1);
+    vox = (double *)calloc(V ? V : 1, sizeof(double));
+    voy = (double *)calloc(V ? V : 1, sizeof(double));
+    fx = (double *)calloc(V ? V : 1, sizeof(double));
+    fy = (double *)calloc(V ? V : 1, sizeof(double));
+    uvx = (double *)malloc((V ? V : 1) * sizeof(double));
+    uvy = (double *)malloc((V ? V : 1) * sizeof(double));
+    t00 = (double *)calloc(T ? T : 1, sizeof(double));
+    t01 = (double *)calloc(T ? T : 1, sizeof(double));
+    t10 = (double *)calloc(T ? T : 1, sizeof(double));
+    t11 = (double *)calloc(T ? T : 1, sizeof(double));
+    tarea = (double *)calloc(T ? T : 1, sizeof(double));
+    z = (double *)calloc(V ? 2 * V : 1, sizeof(double));
+    oa = (double *)calloc(norig ? norig : 1, sizeof(double));
+    ctar_x = (double *)calloc(V ? V : 1, sizeof(double));
+    ctar_y = (double *)calloc(V ? V : 1, sizeof(double));
+    if (!vvar || !vm || !vox || !voy || !fx || !fy || !uvx || !uvy ||
+        !t00 || !t01 || !t10 || !t11 || !tarea || !z || !oa ||
+        !ctar_x || !ctar_y)
+        goto cleanup;
+    for (v = 0; v < V; ++v) {
+        vvar[v] = (int)v;
+        z[2 * v] = (double)lscm->uvs[v].x;
+        z[2 * v + 1] = (double)lscm->uvs[v].y;
+    }
+    for (t = 0; t < T; ++t) {
+        uint32_t i0 = cut->indices[3 * t];
+        uint32_t i1 = cut->indices[3 * t + 1];
+        uint32_t i2 = cut->indices[3 * t + 2];
+        geomlib_vec3 p0 = cut->vertices[i0];
+        geomlib_vec3 p1 = cut->vertices[i1];
+        geomlib_vec3 p2 = cut->vertices[i2];
+        geomlib_vec3 e1 = geomlib_vec3_sub(p1, p0);
+        geomlib_vec3 e2 = geomlib_vec3_sub(p2, p0);
+        geomlib_vec3 nn = geomlib_vec3_cross(e1, e2);
+        double nl = geomlib_vec3_length(nn);
+        double l1 = geomlib_vec3_length(e1);
+        double q2x, q2y, detp;
+        if (nl < 1e-20 || l1 < 1e-20) continue;
+        nn = geomlib_vec3_mul(nn, 1.0 / nl);
+        e1 = geomlib_vec3_mul(e1, 1.0 / l1);
+        {
+            geomlib_vec3 e2n = geomlib_vec3_cross(nn, e1);
+            q2x = geomlib_vec3_dot(e2, e1);
+            q2y = geomlib_vec3_dot(e2, e2n);
+        }
+        detp = l1 * q2y;
+        if (fabs(detp) < 1e-20) continue;
+        t00[t] = q2y / detp;
+        t01[t] = -q2x / detp;
+        t10[t] = 0.0;
+        t11[t] = l1 / detp;
+        tarea[t] = 0.5 * fabs(detp);
+    }
+    ctx.cut = cut;
+    ctx.V = V;
+    ctx.T = T;
+    ctx.nvar = V;
+    ctx.vvar = vvar;
+    ctx.vm = vm;
+    ctx.vox = vox;
+    ctx.voy = voy;
+    ctx.fx = fx;
+    ctx.fy = fy;
+    ctx.uvx = uvx;
+    ctx.uvy = uvy;
+    ctx.t00 = t00;
+    ctx.t01 = t01;
+    ctx.t10 = t10;
+    ctx.t11 = t11;
+    ctx.tarea = tarea;
+    ctx.pen_pairs = pairs;
+    ctx.pen_np = np;
+    ctx.pen_tx = ttx;
+    ctx.pen_ty = tty;
+    ctx.penw = 0.0;
+    ctx.orig = orig;
+    ctx.norig = norig;
+    ctx.metric_cones = metric_cones;
+    ctx.angw = angw;
+    ctx.oang = oa;
+    ctx.cone_w = 0.0;
+    ctx.ctar_x = ctar_x;
+    ctx.ctar_y = ctar_y;
+
+    E = fq_p4_eval(&ctx, z, NULL, 0.0, 0.0, 1.0, 1.0, &mind, &flips);
+    {
+        double *pos = (double *)malloc((T ? T : 1) * sizeof(double));
+        size_t nc = 0;
+        if (pos) {
+            for (t = 0; t < T; ++t) {
+                uint32_t a = cut->indices[3 * t], b = cut->indices[3 * t + 1], c = cut->indices[3 * t + 2];
+                double dd;
+                if (tarea[t] <= 0.0) continue;
+                dd = (uvx[b] - uvx[a]) * (uvy[c] - uvy[a]) -
+                     (uvx[c] - uvx[a]) * (uvy[b] - uvy[a]);
+                if (dd > 0.0) pos[nc++] = dd;
+            }
+            if (nc > 0) {
+                size_t mid = nc / 2, ii, jj;
+                for (ii = 1; ii < nc; ++ii) {
+                    double key = pos[ii];
+                    jj = ii;
+                    while (jj > 0 && pos[jj - 1] > key) {
+                        pos[jj] = pos[jj - 1];
+                        --jj;
+                    }
+                    pos[jj] = key;
+                }
+                scale = (nc & 1) ? pos[mid] : 0.5 * (pos[mid - 1] + pos[mid]);
+                if (!(scale > 1e-12)) scale = 1.0;
+            }
+            free(pos);
+        }
+    }
+    if (verbose)
+        fprintf(stderr, "fq: CONT pen init flips=%zu mind=%.4g scale=%.4g\n",
+                flips, mind, scale);
+    for (stage = 0; stage < 24 && flips == 0; ++stage) {
+        lam = stage == 0 ? 0.0 : (stage == 1 ? 1e-3 : lam * lamstep);
+        ctx.penw = lam;
+        fq_p4_lbfgs(&ctx, z, 1.0, 0.0, scale, 1.0, maxit, 1e-9,
+                    getenv("FQ_CONT_VERBOSE") != NULL, &E, &mind, &flips);
+        E = fq_p4_eval(&ctx, z, NULL, 0.0, 0.0, scale, 1.0, &mind, &flips);
+        maxres = 0.0;
+        for (pi = 0; pi < np; ++pi) {
+            const fq_seam_pair *pp = &pairs[pi];
+            int k = ((pp->k % 4) + 4) % 4;
+            double a0x = uvx[pp->a0], a0y = uvy[pp->a0];
+            double b0x = uvx[pp->b0], b0y = uvy[pp->b0];
+            double dx, dy, rr;
+            fq_rot_vec(k, &a0x, &a0y);
+            fq_rot_vec(k, &b0x, &b0y);
+            dx = uvx[pp->a1] - (a0x + ttx[pi]);
+            dy = uvy[pp->a1] - (a0y + tty[pi]);
+            rr = hypot(dx, dy);
+            if (rr > maxres) maxres = rr;
+            dx = uvx[pp->b1] - (b0x + ttx[pi]);
+            dy = uvy[pp->b1] - (b0y + tty[pi]);
+            rr = hypot(dx, dy);
+            if (rr > maxres) maxres = rr;
+        }
+        fprintf(stderr, "fq: CONT pen stage=%d lam=%.3g flips=%zu mind=%.4g E=%.5g maxres=%.4g\n",
+                stage, lam, flips, mind, E, maxres);
+        if (maxres < 2e-7) {
+            conv = 1;
+            break;
+        }
+        if (!isfinite(E)) break;
+    }
+    if (conv && conew > 0.0 && orig && metric_cones && flips == 0) {
+        double lam2 = 0.0, maxcdev = 0.0;
+        int stage2, conv2 = 0;
+        for (v = 0; v < V; ++v) {
+            uint32_t ov = orig[v];
+            if ((size_t)ov >= norig || metric_cones[ov] == 0) continue;
+            ctar_x[v] = 0.5 * floor(2.0 * uvx[v] + 0.5);
+            ctar_y[v] = 0.5 * floor(2.0 * uvy[v] + 0.5);
+        }
+        for (stage2 = 0; stage2 < 20 && flips == 0; ++stage2) {
+            lam2 = stage2 == 0 ? 1.0 : lam2 * lamstep;
+            ctx.penw = lam2;
+            ctx.cone_w = conew * lam2;
+            fq_p4_lbfgs(&ctx, z, 1.0, 0.0, scale, 1.0, maxit, 1e-9,
+                        getenv("FQ_CONT_VERBOSE") != NULL, &E, &mind, &flips);
+            E = fq_p4_eval(&ctx, z, NULL, 0.0, 0.0, scale, 1.0, &mind, &flips);
+            maxres = 0.0;
+            for (pi = 0; pi < np; ++pi) {
+                const fq_seam_pair *pp = &pairs[pi];
+                int k = ((pp->k % 4) + 4) % 4;
+                double a0x = uvx[pp->a0], a0y = uvy[pp->a0];
+                double b0x = uvx[pp->b0], b0y = uvy[pp->b0];
+                double dx, dy, rr;
+                fq_rot_vec(k, &a0x, &a0y);
+                fq_rot_vec(k, &b0x, &b0y);
+                dx = uvx[pp->a1] - (a0x + ttx[pi]);
+                dy = uvy[pp->a1] - (a0y + tty[pi]);
+                rr = hypot(dx, dy);
+                if (rr > maxres) maxres = rr;
+                dx = uvx[pp->b1] - (b0x + ttx[pi]);
+                dy = uvy[pp->b1] - (b0y + tty[pi]);
+                rr = hypot(dx, dy);
+                if (rr > maxres) maxres = rr;
+            }
+            maxcdev = 0.0;
+            for (v = 0; v < V; ++v) {
+                uint32_t ov = orig[v];
+                double dc;
+                if ((size_t)ov >= norig || metric_cones[ov] == 0) continue;
+                dc = hypot(uvx[v] - ctar_x[v], uvy[v] - ctar_y[v]);
+                if (dc > maxcdev) maxcdev = dc;
+            }
+            fprintf(stderr, "fq: CONT pen2 stage=%d lam=%.3g flips=%zu mind=%.4g E=%.5g maxres=%.4g maxcdev=%.4g\n",
+                    stage2, lam2, flips, mind, E, maxres, maxcdev);
+            if (maxres < 2e-7 && maxcdev < 1e-6) {
+                conv2 = 1;
+                break;
+            }
+            if (!isfinite(E)) break;
+        }
+        if (verbose)
+            fprintf(stderr, "fq: CONT pen2 converged=%d\n", conv2);
+    }
+    wx = (double *)malloc((V ? V : 1) * sizeof(double));
+    wy = (double *)malloc((V ? V : 1) * sizeof(double));
+    ang = (double *)calloc(V ? V : 1, sizeof(double));
+    oang = (double *)calloc(norig ? norig : 1, sizeof(double));
+    if (wx && wy && ang && oang) {
+        for (v = 0; v < V; ++v) {
+            wx[v] = uvx[v];
+            wy[v] = uvy[v];
+        }
+        for (t = 0; t < T; ++t) {
+            uint32_t iv[3];
+            double p[3][2];
+            int m;
+            for (m = 0; m < 3; ++m) iv[m] = cut->indices[3 * t + (size_t)m];
+            for (m = 0; m < 3; ++m) { p[m][0] = wx[iv[m]]; p[m][1] = wy[iv[m]]; }
+            for (m = 0; m < 3; ++m) {
+                double ax = p[(m + 1) % 3][0] - p[m][0];
+                double ay = p[(m + 1) % 3][1] - p[m][1];
+                double bx = p[(m + 2) % 3][0] - p[m][0];
+                double by = p[(m + 2) % 3][1] - p[m][1];
+                double a = atan2(fabs(ax * by - ay * bx), ax * bx + ay * by);
+                if (!isfinite(a)) a = 0.0;
+                ang[iv[m]] += a;
+            }
+        }
+        for (v = 0; v < V; ++v)
+            if (orig && (size_t)orig[v] < norig) oang[orig[v]] += ang[v];
+        for (v = 0; v < norig; ++v) {
+            double units = oang[v] / (0.5 * 3.14159265358979323846);
+            double expected = metric_cones ? 4.0 - metric_cones[v] : 5.0;
+            if (units > expected + 0.5 ||
+                (metric_cones && units < expected - 0.5)) {
+                ++wmcount;
+                if (verbose)
+                    fprintf(stderr, "fq: CONT pen mismatch vertex=%zu units=%.4g target=%.4g\n",
+                            v, units, expected);
+            }
+        }
+        if (verbose) {
+            double maxdev = 0.0, sumdev = 0.0;
+            size_t ndev = 0, dv;
+            for (dv = 0; dv < norig; ++dv) {
+                double units = oang[dv] / (0.5 * 3.14159265358979323846);
+                double expected = metric_cones ? 4.0 - metric_cones[dv] : 5.0;
+                double dd = fabs(units - expected);
+                if (dd > maxdev) maxdev = dd;
+                sumdev += dd;
+                ++ndev;
+            }
+            fprintf(stderr, "fq: CONT pen angle_dev max=%.4g mean=%.4g\n",
+                    maxdev, ndev ? sumdev / (double)ndev : 0.0);
+            fprintf(stderr, "fq: CONT pen converged=%d winding_mismatches=%d\n",
+                    conv, wmcount);
+        }
+        if (conv && wmcount == 0 && orig && metric_cones) {
+            size_t cv;
+            for (cv = 0; cv < V; ++cv) {
+                uint32_t ov = orig[cv];
+                if ((size_t)ov >= norig || metric_cones[ov] == 0) continue;
+                wx[cv] = 0.5 * floor(2.0 * wx[cv] + 0.5);
+                wy[cv] = 0.5 * floor(2.0 * wy[cv] + 0.5);
+            }
+        }
+        if (verbose && orig && metric_cones) {
+            size_t cv;
+            double maxcf = 0.0;
+            size_t ncv = 0, cbad = 0;
+            for (cv = 0; cv < V; ++cv) {
+                uint32_t ov = orig[cv];
+                double df, dfi;
+                if ((size_t)ov >= norig || metric_cones[ov] == 0) continue;
+                ++ncv;
+                df = fmax(fabs(2.0 * wx[cv] - floor(2.0 * wx[cv] + 0.5)),
+                          fabs(2.0 * wy[cv] - floor(2.0 * wy[cv] + 0.5)));
+                dfi = fmax(fabs(wx[cv] - floor(wx[cv] + 0.5)),
+                           fabs(wy[cv] - floor(wy[cv] + 0.5)));
+                if (df > maxcf) maxcf = df;
+                if (dfi > 0.05) ++cbad;
+            }
+            fprintf(stderr, "fq: CONT pen cone_Udev=%.4g cone_copies=%zu off_int=%zu\n",
+                    maxcf, ncv, cbad);
+        }
+        if (verbose && orig && metric_cones) {
+            double *cang = (double *)calloc(V ? V : 1, sizeof(double));
+            if (cang) {
+                size_t t, cv;
+                double maxcu = 0.0, maxru = 0.0;
+                size_t over4 = 0;
+                for (t = 0; t < T; ++t) {
+                    uint32_t vv[3];
+                    int kk;
+                    vv[0] = cut->indices[3 * t];
+                    vv[1] = cut->indices[3 * t + 1];
+                    vv[2] = cut->indices[3 * t + 2];
+                    for (kk = 0; kk < 3; ++kk) {
+                        uint32_t va = vv[(kk + 1) % 3], vb = vv[(kk + 2) % 3];
+                        double ax = wx[va] - wx[vv[kk]], ay = wy[va] - wy[vv[kk]];
+                        double bx = wx[vb] - wx[vv[kk]], by = wy[vb] - wy[vv[kk]];
+                        cang[vv[kk]] += atan2(ax * by - ay * bx, ax * bx + ay * by);
+                    }
+                }
+                for (cv = 0; cv < V; ++cv) {
+                    uint32_t ov = orig[cv];
+                    double units = cang[cv] / (0.5 * 3.14159265358979323846);
+                    if ((size_t)ov >= norig) continue;
+                    if (metric_cones[ov] != 0) {
+                        if (units > maxcu) maxcu = units;
+                        if (units > 4.05) ++over4;
+                    } else if (units > maxru) maxru = units;
+                }
+                fprintf(stderr, "fq: CONT pen copy_ang max_cone=%.5g max_reg=%.5g cone_over4=%zu\n",
+                        maxcu, maxru, over4);
+                free(cang);
+            }
+        }
+        if (conv && wmcount == 0 && orig) {
+            geomlib_vec3 *pbv = NULL;
+            uint32_t *pbq = NULL;
+            size_t pbn = 0, pbqn = 0;
+            int prc = fq_pb_extract(cut, wx, wy, pairs, np, -2,
+                                    &pbv, &pbn, &pbq, &pbqn);
+            fprintf(stderr, "fq: CONT pen PB rc=%d V=%zu Q=%zu\n", prc, pbn, pbqn);
+            free(pbv);
+            free(pbq);
+            if (prc == GEOMLIB_MESH_SUCCESS) {
+                *out_wx = wx;
+                *out_wy = wy;
+                wx = wy = NULL;
+            }
+        }
+    }
+cleanup:
+    free(vvar); free(vm); free(vox); free(voy); free(fx); free(fy);
+    free(uvx); free(uvy); free(t00); free(t01); free(t10); free(t11);
+    free(tarea); free(z); free(wx); free(wy); free(ang); free(oang); free(oa);
+    free(ctar_x); free(ctar_y);
+    return (*out_wx && *out_wy) ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
+}
+
 static int fq_field_attempt(const geomlib_trimesh *input,
                             const geomlib_quadremesh_params *params,
                             geomlib_quadmesh *output, int passes, int interior, int *retry)
@@ -6970,6 +7519,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
     geomlib_vec3 *overts = NULL;
     uint32_t *oquads = NULL;
     size_t nverts = 0, nquads = 0;
+    double *pen_u = NULL, *pen_v = NULL;
+    int penalty_used = 0;
 
     if (!input || !output || !input->vertices || !input->indices || input->triangle_count == 0)
         return GEOMLIB_MESH_ERROR_INVALID;
@@ -7788,6 +8339,169 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                         if (crc != GEOMLIB_MESH_SUCCESS) { rc = crc; goto done; }
                                     }
                                 }
+                                if (getenv("FQ_CONT_PEN") && metric_uv_applied &&
+                                    (getenv("FQ_CONT_PEN_PASSES")
+                                         ? (passes == atoi(getenv("FQ_CONT_PEN_PASSES")) &&
+                                            interior == (getenv("FQ_CONT_PEN_INTERIOR")
+                                                             ? atoi(getenv("FQ_CONT_PEN_INTERIOR"))
+                                                             : 0))
+                                         : (interior == 0 &&
+                                            ((passes == 0 && !p->use_miq) || passes == 2)))) {
+                                    int nc_cont = (cand_tx && cand_ty && ncand > 0) ? ncand : 1;
+                                    int cfirst = 0, clast = nc_cont, ci_cont;
+                                    double best_min = -1.0;
+                                    geomlib_accel *cacc = NULL;
+                                    const char *cenv = getenv("FQ_CONT_CIDX");
+                                    if (cenv) {
+                                        int csel = atoi(cenv);
+                                        if (csel >= 0 && csel < ncand) { cfirst = csel; clast = csel + 1; }
+                                    }
+                                    if (clast > 4) clast = 4;
+                                    for (ci_cont = cfirst; ci_cont < clast; ++ci_cont) {
+                                        double *pwx = NULL, *pwy = NULL;
+                                        const double *ctx_tx = ptx, *ctx_ty = pty;
+                                        int prc;
+                                        if (cand_tx && cand_ty && ci_cont < ncand) {
+                                            ctx_tx = cand_tx + (size_t)ci_cont * np;
+                                            ctx_ty = cand_ty + (size_t)ci_cont * np;
+                                        }
+                                        prc = fq_p4_penalty_continue(&cut, &lscm, pairs, np,
+                                                                     ctx_tx, ctx_ty, cones, orig,
+                                                                     work.vertex_count,
+                                                                     &pwx, &pwy);
+                                        if (getenv("FQ_DEBUG"))
+                                            fprintf(stderr, "fq: CONT pen call cand=%d rc=%d\n", ci_cont, prc);
+                                        if (prc == GEOMLIB_MESH_SUCCESS && pwx && pwy) {
+                                            geomlib_vec3 *pbv = NULL;
+                                            uint32_t *pbq = NULL;
+                                            size_t pbn = 0, pbqn = 0;
+                                            int okq = 0;
+                                            double qmin = -1.0, qmean = 0.0;
+                                            if (fq_pb_extract(&cut, pwx, pwy, pairs, np, chi0,
+                                                              &pbv, &pbn, &pbq, &pbqn) == GEOMLIB_MESH_SUCCESS) {
+                                                geomlib_quadmesh tm;
+                                                geomlib_quadmesh_stats tst;
+                                                memset(&tm, 0, sizeof(tm));
+                                                tm.vertices = pbv; tm.vertex_count = pbn;
+                                                tm.quads = pbq; tm.quad_count = pbqn;
+                                                if (geomlib_quadmesh_compute_stats(&tm, &tst) == GEOMLIB_MESH_SUCCESS) {
+                                                    okq = 1;
+                                                    qmin = (double)tst.min_scaled_jacobian;
+                                                    qmean = (double)tst.mean_scaled_jacobian;
+                                                    if (qmin < 0.2) {
+                                                        int sit = pbqn <= 256 ? 60 : (pbqn <= 1024 ? 20 : 8);
+                                                        geomlib_quadmesh_stats tst2;
+                                                        geomlib_vec3 *savev = (geomlib_vec3 *)malloc((pbn ? pbn : 1) * sizeof(geomlib_vec3));
+                                                        uint8_t *locked = (uint8_t *)calloc(pbn ? pbn : 1, 1);
+                                                        qm_corner *csq = (qm_corner *)malloc((pbqn * 4 + 1) * sizeof(qm_corner));
+                                                        if (!cacc)
+                                                            cacc = geomlib_accel_create(input, GEOMLIB_ACCEL_BUILTIN);
+                                                        if (cacc && savev && locked && csq) {
+                                                            size_t e, k;
+                                                            for (e = 0; e < pbqn; ++e)
+                                                                for (k = 0; k < 4; ++k) {
+                                                                    uint32_t a = pbq[4 * e + k], b = pbq[4 * e + (k + 1) % 4];
+                                                                    csq[4 * e + k].a = a < b ? a : b;
+                                                                    csq[4 * e + k].b = a < b ? b : a;
+                                                                    csq[4 * e + k].face = 0;
+                                                                }
+                                                            qm_sort_corners(csq, pbqn * 4);
+                                                            for (e = 0; e < pbqn * 4;) {
+                                                                size_t j = e + 1;
+                                                                while (j < pbqn * 4 && csq[j].a == csq[e].a && csq[j].b == csq[e].b) ++j;
+                                                                if (j - e == 1) { locked[csq[e].a] = 1; locked[csq[e].b] = 1; }
+                                                                e = j;
+                                                            }
+                                                            for (e = 0; e < pbn; ++e) qm_project_vertex(&pbv[e], cacc);
+                                                            qm_relax(&tm, locked, p->smoothing_iterations, p->planarize_iterations, cacc);
+                                                            if (geomlib_quadmesh_compute_stats(&tm, &tst2) == GEOMLIB_MESH_SUCCESS) {
+                                                                tst = tst2;
+                                                                qmin = (double)tst.min_scaled_jacobian;
+                                                                qmean = (double)tst.mean_scaled_jacobian;
+                                                            }
+                                                            if (qmin < 0.2 && p->smoothing_iterations >= 0 && p->smoothing_iterations < 24) {
+                                                                memcpy(savev, pbv, pbn * sizeof(geomlib_vec3));
+                                                                qm_relax(&tm, locked, 24 - p->smoothing_iterations, 0, cacc);
+                                                                if (geomlib_quadmesh_compute_stats(&tm, &tst2) == GEOMLIB_MESH_SUCCESS &&
+                                                                    tst2.min_scaled_jacobian >= tst.min_scaled_jacobian &&
+                                                                    tst2.mean_scaled_jacobian >= tst.mean_scaled_jacobian &&
+                                                                    (tst2.min_scaled_jacobian > tst.min_scaled_jacobian ||
+                                                                     tst2.mean_scaled_jacobian > tst.mean_scaled_jacobian)) {
+                                                                    tst = tst2;
+                                                                    qmin = (double)tst.min_scaled_jacobian;
+                                                                    qmean = (double)tst.mean_scaled_jacobian;
+                                                                } else {
+                                                                    memcpy(pbv, savev, pbn * sizeof(geomlib_vec3));
+                                                                }
+                                                            }
+                                                            memcpy(savev, pbv, pbn * sizeof(geomlib_vec3));
+                                                            if (fq_p5_shape_optimize(&tm, cacc, sit, 0) &&
+                                                                geomlib_quadmesh_compute_stats(&tm, &tst2) == GEOMLIB_MESH_SUCCESS &&
+                                                                tst2.min_scaled_jacobian >= tst.min_scaled_jacobian &&
+                                                                tst2.mean_scaled_jacobian >= tst.mean_scaled_jacobian &&
+                                                                (tst2.min_scaled_jacobian > tst.min_scaled_jacobian ||
+                                                                 tst2.mean_scaled_jacobian > tst.mean_scaled_jacobian)) {
+                                                                qmin = (double)tst2.min_scaled_jacobian;
+                                                                qmean = (double)tst2.mean_scaled_jacobian;
+                                                                tst = tst2;
+                                                            } else {
+                                                                memcpy(pbv, savev, pbn * sizeof(geomlib_vec3));
+                                                            }
+                                                            if (qmin < 0.2) {
+                                                                memcpy(savev, pbv, pbn * sizeof(geomlib_vec3));
+                                                                if (fq_p5_shape_optimize(&tm, cacc, 60, 1) &&
+                                                                    geomlib_quadmesh_compute_stats(&tm, &tst2) == GEOMLIB_MESH_SUCCESS &&
+                                                                    tst2.min_scaled_jacobian >= tst.min_scaled_jacobian &&
+                                                                    tst2.mean_scaled_jacobian >= tst.mean_scaled_jacobian &&
+                                                                    (tst2.min_scaled_jacobian > tst.min_scaled_jacobian ||
+                                                                     tst2.mean_scaled_jacobian > tst.mean_scaled_jacobian)) {
+                                                                    qmin = (double)tst2.min_scaled_jacobian;
+                                                                    qmean = (double)tst2.mean_scaled_jacobian;
+                                                                } else {
+                                                                    memcpy(pbv, savev, pbn * sizeof(geomlib_vec3));
+                                                                }
+                                                            }
+                                                        }
+                                                        free(csq);
+                                                        free(locked);
+                                                        free(savev);
+                                                    }
+                                                }
+                                            }
+                                            free(pbv); free(pbq);
+                                            if (getenv("FQ_DEBUG"))
+                                                fprintf(stderr, "fq: CONT pen cand=%d jac=%.3f/%.3f\n",
+                                                        ci_cont, qmin, qmean);
+                                            if (okq && qmin > best_min) {
+                                                best_min = qmin;
+                                                free(pen_u); free(pen_v);
+                                                pen_u = pwx; pen_v = pwy;
+                                                pwx = pwy = NULL;
+                                                if (qmin >= 0.2) {
+                                                    free(pwx); free(pwy);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        free(pwx);
+                                        free(pwy);
+                                    }
+                                    geomlib_accel_free(cacc);
+                                    if (pen_u && pen_v && best_min >= 0.2) {
+                                        penalty_used = 1;
+                                    } else {
+                                        free(pen_u); free(pen_v);
+                                        pen_u = pen_v = NULL;
+                                    }
+                                    if (penalty_used) {
+                                        free(cand_tx);
+                                        free(cand_ty);
+                                        free(pin_node);
+                                        free(pin_vx);
+                                        free(pin_vy);
+                                        goto cont_done;
+                                    }
+                                }
                                 free(pin_node); free(pin_vx); free(pin_vy);
                             }
                             /* working UVs + smoothing on reps/interior */
@@ -7807,6 +8521,9 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                        gate_p4_early);
                                         size_t best_fl = SIZE_MAX, best_i = 0, done_i = 0;
                                         int have_best = 0;
+                                        int cont_try = getenv("FQ_CONT_TRY") != NULL;
+                                        size_t cont_max = getenv("FQ_CONT_MAX") ? (size_t)strtoul(getenv("FQ_CONT_MAX"), NULL, 10) : 8;
+                                        int best_wm = 0;
                                         double *sav_wx = NULL, *sav_wy = NULL, *sav_repx = NULL, *sav_repy = NULL;
                                         double *sav_ptx = NULL, *sav_pty = NULL;
                                         int *sav_parent = NULL, *sav_sroot = NULL, *sav_rcnt = NULL;
@@ -7846,6 +8563,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                         for (cand_i = 0; cand_i < ntry; ++cand_i) {
                                             size_t fl_now = cut.triangle_count + 1;
                                             int irc;
+                                            int trial_wm = 0;
                                             if (ncand > 0 && cand_tx && cand_ty) {
                                                 memcpy(ptx, cand_tx + cand_i * np, np * sizeof(double));
                                                 memcpy(pty, cand_ty + cand_i * np, np * sizeof(double));
@@ -7871,7 +8589,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                                           orig, work.vertex_count,
                                                                           repx, repy, wx, wy,
                                                                           metric_uv_applied ? cones : NULL,
-                                                                          passes ? &winding_mismatch : NULL);
+                                                                          (passes || cont_try || getenv("FQ_CONT_WM")) ? &trial_wm : NULL);
                                                 if (irc != GEOMLIB_MESH_SUCCESS) {
                                                     free(cand_tx); free(cand_ty);
                                                     free(sav_wx); free(sav_wy); free(sav_repx); free(sav_repy);
@@ -7888,10 +8606,12 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 }
                                             }
                                             if (getenv("FQ_DEBUG"))
-                                                fprintf(stderr, "fq: P4 attempt %zu/%zu flips=%zu\n",
-                                                        cand_i + 1, ntry, fl_now);
-                                            if (!have_best || fl_now < best_fl) {
+                                                fprintf(stderr, "fq: P4 attempt %zu/%zu flips=%zu wm=%d\n",
+                                                        cand_i + 1, ntry, fl_now, trial_wm);
+                                            if (!have_best || fl_now < best_fl ||
+                                                (cont_try && fl_now == best_fl && trial_wm < best_wm)) {
                                                 have_best = 1; best_fl = fl_now; best_i = cand_i;
+                                                best_wm = trial_wm;
                                                 if (sav_wx) {
                                                     memcpy(sav_wx, wx, (V ? V : 1) * sizeof(double));
                                                     memcpy(sav_wy, wy, (V ? V : 1) * sizeof(double));
@@ -7910,8 +8630,12 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                                 }
                                             }
                                             done_i = cand_i;
-                                            if (!want_p4 || fl_now == 0) break;
+                                            if (cont_try) {
+                                                if (fl_now == 0 && !trial_wm) break;
+                                                if (cont_max > 0 && cand_i + 1 >= cont_max) break;
+                                            } else if (!want_p4 || fl_now == 0) break;
                                         }
+                                        if (cont_try) winding_mismatch = best_wm;
                                         if (have_best && best_i != done_i && sav_wx) {
                                             memcpy(wx, sav_wx, (V ? V : 1) * sizeof(double));
                                             memcpy(wy, sav_wy, (V ? V : 1) * sizeof(double));
@@ -12145,6 +12869,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     lscm.uvs[si2].y = snapy[si2];
                                 }
                             }
+cont_done:
+                            (void)0;
                         }
                         free(ptx); free(pty); free(sidx); free(sverts);
                         free(parent); free(topar); free(storoot); free(sroot); free(rcnt);
@@ -12280,7 +13006,11 @@ static int fq_field_attempt(const geomlib_trimesh *input,
             }
         }
         /* Interior-only reduced system with the boundary values fixed. */
-        if (hard_seam_applied) {
+        if (penalty_used && pen_u && pen_v) {
+            for (i = 0; i < V; ++i) { u[i] = pen_u[i]; v[i] = pen_v[i]; }
+            free(pen_u); free(pen_v);
+            pen_u = pen_v = NULL;
+        } else if (hard_seam_applied) {
             for (i = 0; i < V; ++i) { u[i] = lscm.uvs[i].x; v[i] = lscm.uvs[i].y; }
         } else {
             uint32_t *iidx = (uint32_t *)malloc((V ? V : 1) * sizeof(uint32_t));
@@ -13122,6 +13852,8 @@ done:
     free(oquads);
     free(seams);
     free(orig);
+    free(pen_u);
+    free(pen_v);
     free(rows);
     free(cols);
     free(vals);
@@ -13167,7 +13899,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         int interior = attempt == 2;
         int passes = attempt == 1 ? 3 : 2;
         geomlib_quadmesh candidate = {0};
-        geomlib_quadmesh_stats st;
+        geomlib_quadmesh_stats st = {0};
         if (getenv("FQ_DEBUG"))
             fprintf(stderr, "fq: retry metric passes=%d interior=%d\n", passes, interior);
         if (fq_field_attempt(input, params, &candidate, passes, interior, NULL) ==

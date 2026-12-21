@@ -81,7 +81,7 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 
 ## 5. Remaining tasks (current goal)
 
-- **R1 Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
+- **R1 (done) Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
   frees on all paths), keep it strictly behind the env switch, confirm default
   and default-P5 output bit-identical (`field_bench --p5 --time`). Commit locally.
 - **R2 Speed the continuation** toward <= 30 s combined field+MIQ on the 0.035
