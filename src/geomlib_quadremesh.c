@@ -7280,7 +7280,8 @@ static int fq_p4_penalty_continue(const geomlib_trimesh *cut,
             rr = hypot(dx, dy);
             if (rr > maxres) maxres = rr;
         }
-        fprintf(stderr, "fq: CONT pen stage=%d lam=%.3g flips=%zu mind=%.4g E=%.5g maxres=%.4g\n",
+        if (verbose)
+            fprintf(stderr, "fq: CONT pen stage=%d lam=%.3g flips=%zu mind=%.4g E=%.5g maxres=%.4g\n",
                 stage, lam, flips, mind, E, maxres);
         if (maxres < 2e-7) {
             conv = 1;
@@ -7330,6 +7331,7 @@ static int fq_p4_penalty_continue(const geomlib_trimesh *cut,
                 dc = hypot(uvx[v] - ctar_x[v], uvy[v] - ctar_y[v]);
                 if (dc > maxcdev) maxcdev = dc;
             }
+            if (verbose)
             fprintf(stderr, "fq: CONT pen2 stage=%d lam=%.3g flips=%zu mind=%.4g E=%.5g maxres=%.4g maxcdev=%.4g\n",
                     stage2, lam2, flips, mind, E, maxres, maxcdev);
             if (maxres < 2e-7 && maxcdev < 1e-6) {
@@ -7390,10 +7392,12 @@ static int fq_p4_penalty_continue(const geomlib_trimesh *cut,
                 sumdev += dd;
                 ++ndev;
             }
-            fprintf(stderr, "fq: CONT pen angle_dev max=%.4g mean=%.4g\n",
-                    maxdev, ndev ? sumdev / (double)ndev : 0.0);
-            fprintf(stderr, "fq: CONT pen converged=%d winding_mismatches=%d\n",
-                    conv, wmcount);
+            if (verbose) {
+                fprintf(stderr, "fq: CONT pen angle_dev max=%.4g mean=%.4g\n",
+                        maxdev, ndev ? sumdev / (double)ndev : 0.0);
+                fprintf(stderr, "fq: CONT pen converged=%d winding_mismatches=%d\n",
+                        conv, wmcount);
+            }
         }
         if (conv && wmcount == 0 && orig && metric_cones) {
             size_t cv;
@@ -7462,7 +7466,8 @@ static int fq_p4_penalty_continue(const geomlib_trimesh *cut,
             size_t pbn = 0, pbqn = 0;
             int prc = fq_pb_extract(cut, wx, wy, pairs, np, -2,
                                     &pbv, &pbn, &pbq, &pbqn);
-            fprintf(stderr, "fq: CONT pen PB rc=%d V=%zu Q=%zu\n", prc, pbn, pbqn);
+            if (verbose)
+                fprintf(stderr, "fq: CONT pen PB rc=%d V=%zu Q=%zu\n", prc, pbn, pbqn);
             free(pbv);
             free(pbq);
             if (prc == GEOMLIB_MESH_SUCCESS) {

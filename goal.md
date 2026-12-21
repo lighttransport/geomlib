@@ -84,9 +84,20 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 - **R1 (done) Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
   frees on all paths), keep it strictly behind the env switch, confirm default
   and default-P5 output bit-identical (`field_bench --p5 --time`). Commit locally.
-- **R2 Speed the continuation** toward <= 30 s combined field+MIQ on the 0.035
-  warp: profile, cheap early rejection of candidates, reuse projection data.
-- **R3** If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
+- **R2 Speed the continuation** (measured 2026-12-21, bound not met): field
+  ~50 s / MIQ ~38 s on the 0.035 warp. Each transition candidate costs
+  18-20 s of L-BFGS (14 penalty + 10 cone-lattice stages, ~450 its each;
+  `atan2` in the angular-defect term ~36% of the profile); the candidate
+  preview is only ~1.5 s. Negatives: per-stage cap 100/200 its makes both
+  modes fall back (field 157-193 s); phase-1 tolerance 1e-3 saves 3-7 s but
+  1e-1 breaks MIQ; deriving the third corner angle from the angle sum (2
+  `atan2` instead of 3) flips MIQ to fallback - the MIQ recovery is sensitive
+  to rounding. Reaching 30 s needs an algorithmic change (second-order /
+  preconditioned solve per stage, or rejecting bad candidates before the
+  continuation), not tuning. Debug prints are now gated on `FQ_DEBUG`.
+  The continuation path does not print the `fq: P4 post flips=0` marker
+  `run_p5_fixture` checks; emit it before adding a test.
+- **R3** (blocked on R2) If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
   chi=-2, irr=8, jacmin>0.2, mean>=pairing) and consider enabling the
   continuation as the final P5 retry; otherwise keep opt-in and document.
 - **R4** Probe 0.04 / 0.045 warps with the continuation; record results.
