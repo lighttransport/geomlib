@@ -84,6 +84,19 @@ static int test_feature_lock() {
                  std::fabs(mesh.vertices[i].z) != 0.5f;
     CHECK(moved, "Vertices move when feature preservation is off");
     geomlib_trimesh_free(&mesh);
+
+    /* A sphere has no sharp edges, so preserving features locks nothing. */
+    mesh = {};
+    geomlib_create_sphere(&mesh, 1.0f, 32, 16);
+    weld_mesh(&mesh);
+    original.assign(mesh.vertices, mesh.vertices + mesh.vertex_count);
+    params.preserve_features = true;
+    CHECK(geomlib_smooth_mesh(&mesh, &params) == GEOMLIB_MESH_SUCCESS, "Sphere smoothing runs");
+    size_t locked = 0;
+    for (size_t i = 0; i < mesh.vertex_count; i++)
+        locked += std::memcmp(&original[i], &mesh.vertices[i], sizeof(geomlib_vec3)) == 0;
+    CHECK(locked < mesh.vertex_count / 10, "Feature preservation does not lock a smooth surface");
+    geomlib_trimesh_free(&mesh);
     return 0;
 }
 

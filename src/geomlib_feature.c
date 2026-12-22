@@ -82,13 +82,28 @@ float geomlib_compute_dihedral_angle(
     float angle_rad = acosf(dot);
     float angle_deg = rad_to_deg(angle_rad);
 
-    /* Return exterior dihedral angle */
+    /* Unfolded faces meet at 180 degrees */
     return 180.0f - angle_deg;
 }
 
 /* ============================================================================
  * Sharp Edge Detection
  * ============================================================================ */
+
+/* Angle in degrees between the normals of two faces: 0 where the surface is
+ * flat, 90 on the edge of a box. A face without area has no normal and folds
+ * nothing. Assumes the faces are wound consistently. */
+static float fold_angle(const geomlib_trimesh *mesh, uint32_t v0, uint32_t v1,
+                        uint32_t face0, uint32_t face1) {
+    uint32_t faces[2] = {face0, face1};
+    for (int i = 0; i < 2; i++) {
+        geomlib_vec3 a, b, c;
+        geomlib_trimesh_get_triangle_vertices(mesh, faces[i], &a, &b, &c);
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a));
+        if (!(geomlib_vec3_length(n) > 0.0f)) return 0.0f;
+    }
+    return 180.0f - geomlib_compute_dihedral_angle(mesh, v0, v1, face0, face1);
+}
 
 bool geomlib_is_edge_sharp(
     const geomlib_trimesh *mesh,
@@ -127,8 +142,8 @@ bool geomlib_is_edge_sharp(
         return false;  /* Edge not found */
     }
 
-    float dihedral = geomlib_compute_dihedral_angle(mesh, v0, v1, face0, face1);
-    return fabsf(dihedral) >= angle_threshold_deg;
+    if (face1 == UINT32_MAX) return true;  /* Boundary edge */
+    return fold_angle(mesh, v0, v1, face0, face1) >= angle_threshold_deg;
 }
 
 geomlib_feature_edge* geomlib_detect_sharp_edges(
@@ -165,13 +180,13 @@ geomlib_feature_edge* geomlib_detect_sharp_edges(
             continue;
         }
 
-        float dihedral = geomlib_compute_dihedral_angle(mesh, v0, v1, face0, face1);
+        float fold = fold_angle(mesh, v0, v1, face0, face1);
 
-        if (fabsf(dihedral) >= angle_threshold_deg) {
+        if (fold >= angle_threshold_deg) {
             feature_edges[feature_count].v0 = v0;
             feature_edges[feature_count].v1 = v1;
             feature_edges[feature_count].type = GEOMLIB_FEATURE_SHARP_EDGE;
-            feature_edges[feature_count].sharpness = fabsf(dihedral);
+            feature_edges[feature_count].sharpness = fold;
             feature_edges[feature_count].face0 = face0;
             feature_edges[feature_count].face1 = face1;
             feature_count++;

@@ -7,6 +7,7 @@
  * same edge twice.
  */
 #include <geomlib/geomlib_feature.h>
+#include <geomlib/geomlib_optimize.h>
 #include <geomlib/geomlib_curvature.h>
 #include <geomlib/geomlib_mesh.h>
 
@@ -69,6 +70,31 @@ int main(void)
         }
         std::free(se);
         geomlib_trimesh_free(&m);
+    }
+
+    /* --- Smooth surfaces have no sharp edges; a box has exactly twelve --- */
+    {
+        geomlib_trimesh shapes[3];
+        geomlib_create_plane(&shapes[0], 1.0f, 1.0f, 6);
+        geomlib_create_sphere(&shapes[1], 1.0f, 48, 24);
+        geomlib_create_box(&shapes[2], 1.0f, 2.0f, 3.0f);
+        const size_t expected[3] = {0, 0, 12};
+        for (int s = 0; s < 3; ++s) {
+            geomlib_weld_result weld = geomlib_weld_vertices(&shapes[s], 1e-5f);
+            geomlib_apply_weld_result(&shapes[s], &weld);
+            geomlib_weld_result_free(&weld);
+            size_t ne = 0, sharp = 0, disagree = 0;
+            geomlib_feature_edge *se = geomlib_detect_sharp_edges(&shapes[s], 30.0f, &ne);
+            for (size_t i = 0; i < ne; ++i) {
+                if (se[i].type == GEOMLIB_FEATURE_SHARP_EDGE) sharp++;
+                if (!geomlib_is_edge_sharp(&shapes[s], se[i].v0, se[i].v1, 30.0f)) disagree++;
+            }
+            std::printf("shape %d: sharp=%zu\n", s, sharp);
+            check(sharp == expected[s], "sharp edges of plane, sphere and box are 0, 0 and 12");
+            check(disagree == 0, "is_edge_sharp agrees with detect_sharp_edges");
+            std::free(se);
+            geomlib_trimesh_free(&shapes[s]);
+        }
     }
 
     /* --- detect_features does not duplicate boundary edges --- */

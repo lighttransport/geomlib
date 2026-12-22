@@ -35,7 +35,7 @@ typedef enum geomlib_feature_type {
 typedef struct geomlib_feature_edge {
     uint32_t v0, v1;                /* Edge vertices */
     geomlib_feature_type type;
-    float sharpness;                /* Dihedral angle (degrees) or curvature */
+    float sharpness;                /* Angle between the face normals (degrees; 180 on a boundary) or curvature */
     uint32_t face0, face1;          /* Adjacent faces (face1 = UINT32_MAX if boundary) */
 } geomlib_feature_edge;
 
@@ -43,7 +43,7 @@ typedef struct geomlib_feature_edge {
 typedef struct geomlib_feature_vertex {
     uint32_t vertex_index;
     geomlib_feature_type type;
-    float sharpness;                /* Maximum dihedral angle at vertex */
+    float sharpness;                /* Largest sharpness of its edges */
     uint32_t edge_count;            /* Number of feature edges meeting here */
 } geomlib_feature_vertex;
 
@@ -64,7 +64,7 @@ typedef struct geomlib_features {
 /* Feature detection parameters */
 typedef struct geomlib_feature_params {
     /* Sharp edge detection */
-    float sharp_angle_threshold;    /* Dihedral angle threshold (degrees, typical: 30-60) */
+    float sharp_angle_threshold;    /* Smallest angle between the normals of adjacent faces (degrees, typical: 30-60) */
 
     /* Ridge/valley detection */
     bool detect_ridges_valleys;
@@ -102,14 +102,17 @@ void geomlib_features_free(geomlib_features *features);
  * Sharp Edge Detection
  * ============================================================================ */
 
-/* Detect sharp edges by dihedral angle */
+/* Detect edges whose faces have normals at least angle_threshold_deg apart (0 on
+ * a flat surface, 90 on the edges of a box). Boundary edges are included, typed
+ * GEOMLIB_FEATURE_BOUNDARY. Faces must be wound consistently. */
 geomlib_feature_edge* geomlib_detect_sharp_edges(
     const geomlib_trimesh *mesh,
     float angle_threshold_deg,
     size_t *edge_count
 );
 
-/* Compute dihedral angle for edge */
+/* Angle in degrees at which two faces meet: 180 where the surface is flat or on a
+ * boundary (face1 = UINT32_MAX), 90 on the edges of a box. */
 float geomlib_compute_dihedral_angle(
     const geomlib_trimesh *mesh,
     uint32_t v0,
@@ -118,7 +121,7 @@ float geomlib_compute_dihedral_angle(
     uint32_t face1
 );
 
-/* Check if edge is sharp */
+/* Check if edge is sharp, as in geomlib_detect_sharp_edges. Boundary edges are. */
 bool geomlib_is_edge_sharp(
     const geomlib_trimesh *mesh,
     uint32_t v0,
