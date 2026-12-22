@@ -31,7 +31,8 @@ typedef struct geomlib_decimation_params {
 
     float max_error;            /* Maximum allowed quadric error (0 = no limit) */
     bool preserve_boundaries;   /* Preserve mesh boundaries */
-    bool preserve_topology;     /* Prevent non-manifold geometry */
+    bool preserve_topology;     /* Keep holes, borders and parts as they are, and manifold meshes
+                                 * manifold. May stop before the target is reached. */
     float boundary_weight;      /* Weight multiplier for boundary edges (default: 1000.0) */
 } geomlib_decimation_params;
 

@@ -196,19 +196,40 @@ static bool qem_on_boundary(qem_state *s, uint32_t v) {
     return s->boundary[v] != 0;
 }
 
-static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
+/* Whether merging a and b keeps the surface as it is connected: no new holes,
+ * no edges with three faces, no pinched vertices and no lost parts. The ends may
+ * have only the vertices opposite the edge as common neighbors, and those may
+ * not be connected. The outside of a border acts like one more vertex that all
+ * border vertices are connected to. */
+static bool qem_keeps_topology(qem_state *s, uint32_t a, uint32_t b, size_t faces,
+                               const uint32_t halves[2]) {
     const uint32_t *indices = s->mesh->indices;
-    uint32_t halves[2], unused[2];
-    size_t faces = geomlib_corners_edge(&s->table, indices, a, b, halves);
+    uint32_t unused[2], x = indices[geomlib_corner_prev(halves[0])], y = x;
+    if (faces == 2) {
+        y = indices[geomlib_corner_prev(halves[1])];
+        if (x == y || geomlib_corners_edge(&s->table, indices, x, y, unused)) return false;
+        if (qem_on_boundary(s, a) && qem_on_boundary(s, b)) return false;
+    } else if (geomlib_corners_edge(&s->table, indices, a, x, unused) == 1 &&
+               geomlib_corners_edge(&s->table, indices, b, x, unused) == 1) {
+        return false;
+    }
+    if (s->table.degree[b] < s->table.degree[a]) { uint32_t swap = a; a = b; b = swap; }
+    for (uint32_t c = s->table.first[a]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+        uint32_t others[2] = {indices[geomlib_corner_next(c)], indices[geomlib_corner_prev(c)]};
+        for (int k = 0; k < 2; k++)
+            if (others[k] != a && others[k] != b && others[k] != x && others[k] != y &&
+                geomlib_corners_edge(&s->table, indices, b, others[k], unused)) return false;
+    }
+    return true;
+}
+
+static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
+    uint32_t halves[2];
+    size_t faces = geomlib_corners_edge(&s->table, s->mesh->indices, a, b, halves);
     if (faces == 0 || faces > 2) return false;
     if (s->params->preserve_boundaries && (qem_on_boundary(s, a) || qem_on_boundary(s, b)))
         return false;
-    if (s->params->preserve_topology && faces == 2) {
-        uint32_t x = indices[geomlib_corner_prev(halves[0])];
-        uint32_t y = indices[geomlib_corner_prev(halves[1])];
-        if (x == y || geomlib_corners_edge(&s->table, indices, x, y, unused)) return false;
-    }
-    return true;
+    return !s->params->preserve_topology || qem_keeps_topology(s, a, b, faces, halves);
 }
 
 /* Cheapest edge that may collapse, lowest indices first among equals. Edges

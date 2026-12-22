@@ -154,8 +154,64 @@ static int test_large_mesh() {
           "Large decimation succeeds");
     CHECK(mesh.triangle_count <= target && mesh.triangle_count + 2 >= target,
           "Large decimation reaches its target");
+    CHECK(edge_manifold(&mesh), "Large decimation stays manifold");
+    CHECK(mesh.triangle_count == 2 * mesh.vertex_count - 4, "A decimated sphere is still a closed sphere");
     CHECK(std::fabs(mesh_volume(&mesh) / volume - 1.0) < 1e-3, "Large decimation keeps the volume");
     geomlib_trimesh_free(&mesh);
+    return 0;
+}
+
+/* Decimate as far as possible: a torus keeps its hole, and a sheet with a hole
+ * keeps both borders even when they may move. */
+static int test_topology_limit() {
+    const int n = 24, m = 12;
+    geomlib_trimesh torus = {}, sheet = {};
+    geomlib_trimesh_init(&torus, n * m, 2 * n * m);
+    for (int i = 0; i < n * m; i++) {
+        float u = 6.2831853f * (float)(i / m) / n, v = 6.2831853f * (float)(i % m) / m;
+        float r = 1.0f + 0.3f * std::cos(v);
+        geomlib_trimesh_add_vertex(&torus, {r * std::cos(u), r * std::sin(u), 0.3f * std::sin(v)},
+                                   nullptr, nullptr);
+    }
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < m; j++) {
+            uint32_t a = i * m + j, b = (i + 1) % n * m + j;
+            uint32_t c = (i + 1) % n * m + (j + 1) % m, d = i * m + (j + 1) % m;
+            geomlib_trimesh_add_triangle(&torus, a, b, c);
+            geomlib_trimesh_add_triangle(&torus, a, c, d);
+        }
+    geomlib_trimesh_init(&sheet, 121, 200);
+    for (int i = 0; i < 121; i++)
+        geomlib_trimesh_add_vertex(&sheet, {(float)(i % 11), (float)(i / 11), 0}, nullptr, nullptr);
+    for (int i = 0; i < 100; i++) {
+        uint32_t a = i / 10 * 11 + i % 10;
+        if (i / 10 >= 4 && i / 10 < 6 && i % 10 >= 4 && i % 10 < 6) continue;
+        geomlib_trimesh_add_triangle(&sheet, a, a + 1, a + 12);
+        geomlib_trimesh_add_triangle(&sheet, a, a + 12, a + 11);
+    }
+    for (geomlib_trimesh *mesh : {&torus, &sheet}) {
+        geomlib_decimation_params params = geomlib_decimation_params_default(1.0f);
+        params.preserve_boundaries = false;
+        CHECK(geomlib_decimate_qem(mesh, &params, nullptr) == GEOMLIB_MESH_SUCCESS,
+              "Decimation to the limit succeeds");
+        CHECK(mesh->triangle_count < 40, "Decimation goes far below the original");
+        CHECK(edge_manifold(mesh), "Decimation to the limit stays manifold");
+        std::map<uint64_t, int> edges;
+        std::set<uint32_t> used;
+        int border = 0;
+        for (size_t i = 0; i < mesh->triangle_count * 3; i++) {
+            uint32_t a = mesh->indices[i], b = mesh->indices[i % 3 == 2 ? i - 2 : i + 1];
+            used.insert(a);
+            if (a > b) std::swap(a, b);
+            edges[((uint64_t)a << 32) | b]++;
+        }
+        for (const auto &e : edges) border += e.second == 1;
+        long euler = (long)used.size() - (long)edges.size() + (long)mesh->triangle_count;
+        CHECK(euler == 0, "The torus and the sheet with a hole keep Euler characteristic 0");
+        CHECK((border == 0) == (mesh == &torus) && (mesh == &torus || border >= 6),
+              "The torus stays closed and the sheet keeps two borders");
+        geomlib_trimesh_free(mesh);
+    }
     return 0;
 }
 
@@ -166,6 +222,7 @@ int main() {
     failures += test_boundary_preservation();
     failures += test_error_limit();
     failures += test_large_mesh();
+    failures += test_topology_limit();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");
     else std::printf("=== %d TESTS FAILED ===\n", failures);
     return failures;
