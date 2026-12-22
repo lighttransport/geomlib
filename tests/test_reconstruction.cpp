@@ -245,6 +245,33 @@ static int test_greedy_topology() {
     return 0;
 }
 
+/* The estimate must match the exact nearest neighbors, also where many are tied. */
+static int test_normal_estimation() {
+    geomlib_pointcloud pc = make_sphere_cloud(5000);
+    std::vector<geomlib_vec3> radial(pc.normals, pc.normals + pc.point_count);
+    CHECK(geomlib_pointcloud_estimate_normals(&pc, 12) == GEOMLIB_MESH_SUCCESS,
+          "Normals of a large sphere cloud can be estimated");
+    float sign = geomlib_vec3_dot(pc.normals[0], radial[0]) < 0.0f ? -1.0f : 1.0f;
+    bool aligned = true;
+    for (size_t i = 0; i < pc.point_count; i++)
+        aligned = aligned && sign * geomlib_vec3_dot(pc.normals[i], radial[i]) > 0.5f;
+    CHECK(aligned, "Estimated sphere normals are radial with one sign");
+    geomlib_pointcloud_free(&pc);
+
+    /* All points coincide except the last three: only small indices are near. */
+    geomlib_pointcloud_init(&pc, 20003);
+    for (int i = 0; i < 20000; i++) geomlib_pointcloud_add_point(&pc, {0, 0, 0}, nullptr, 1.0f);
+    geomlib_pointcloud_add_point(&pc, {1, 0, 0}, nullptr, 1.0f);
+    geomlib_pointcloud_add_point(&pc, {1, 1, 0}, nullptr, 1.0f);
+    geomlib_pointcloud_add_point(&pc, {1, 2, 0}, nullptr, 1.0f);
+    CHECK(geomlib_pointcloud_estimate_normals(&pc, 3) == GEOMLIB_MESH_SUCCESS &&
+          geomlib_vec3_length(pc.normals[0]) == 0.0f &&
+          std::fabs(pc.normals[20001].z) > 0.999f,
+          "Coincident points are handled");
+    geomlib_pointcloud_free(&pc);
+    return 0;
+}
+
 static int test_auto_target() {
     geomlib_pointcloud pc = make_sphere_cloud(200);
     geomlib_trimesh coarse = {}, fine = {};
@@ -282,6 +309,7 @@ int main() {
     failures += test_plane_methods();
     failures += test_sphere_methods();
     failures += test_greedy_topology();
+    failures += test_normal_estimation();
     failures += test_auto_target();
     failures += test_invalid_inputs();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");

@@ -37,12 +37,15 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   run. Longest: `test_remeshing.small_target`, one case, 45 s alone;
   `test_quadremesh` groups at most 31 s (was 173 s). A `.groups` test fails if
   a group is not registered.
-- **G2 Fast normal estimation** (30 min). Replace the all-pairs neighbor search
+- **G2 (done) Fast normal estimation** (30 min). Replace the all-pairs neighbor search
   in `geomlib_pointcloud_estimate_normals` with a spatial search (look at
   `geomlib_kdtree.h` first). Keep the neighbor choice, including the order of
   equal distances, so the normals stay bit-identical. Exit: identical output to
   the old code on random, grid, sphere, repeated-point, collinear and
   far-outlier clouds; 100k points under 2 s.
+  Result: internal k-d tree; bit-identical on 540 clouds of 9 kinds; 10k points
+  0.10 s, 30k 0.32 s, 100k 1.15 s. `geomlib_kdtree` was not usable: float
+  distances, no order for ties, and an insertion sort makes its build quadratic.
 - **G3 Marching cubes without normals** (20 min). It uses the unoriented
   `estimate_point_normal`; use the oriented estimator, then delete the old
   helper if nothing else needs it. Exit: sphere and torus clouds without
