@@ -176,15 +176,15 @@ evaluate the limit surface with the published evaluation and tangent masks.
 Surface reconstruction (`geomlib_reconstruct_surface`) selects:
 - `GEOMLIB_SURFACE_GREEDY_PROJECTION`: tangent-plane Delaunay triangulations
   merged into one oriented manifold through all points, with small holes closed.
-- `GEOMLIB_SURFACE_BALL_PIVOTING`: accepts triangles whose radius-`ball_radius`
-  ball is empty.
+- `GEOMLIB_SURFACE_BALL_PIVOTING`: rolls a ball over the points (advancing
+  front); one given radius, or several automatic ones for uneven clouds.
 - `GEOMLIB_SURFACE_MARCHING_CUBES`: oriented-point implicit field extracted with
   the SDF marching-cubes path.
 - `GEOMLIB_SURFACE_ALPHA_SHAPE`: Delaunay tetrahedra with circumradius below
   `alpha`, emitting their boundary.
 
-Ball pivoting and greedy projection use supplied normals when present and
-estimate local normals otherwise.
+All but alpha shape use supplied normals when present, and otherwise estimate
+outward normals.
 
 `geomlib_decimate_qem` performs quadric-error edge collapses with link-condition
 and manifold checks, optional boundary preservation, and a maximum-error cutoff.

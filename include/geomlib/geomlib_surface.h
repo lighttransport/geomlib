@@ -118,7 +118,7 @@ int geomlib_pointcloud_downsample(
  */
 typedef enum geomlib_surface_method {
     GEOMLIB_SURFACE_GREEDY_PROJECTION,  /* Localized Delaunay triangulation of the points */
-    GEOMLIB_SURFACE_BALL_PIVOTING,      /* Empty radius-ball criterion */
+    GEOMLIB_SURFACE_BALL_PIVOTING,      /* Ball rolling over an advancing front */
     GEOMLIB_SURFACE_MARCHING_CUBES,     /* Oriented-point implicit field, SDF extraction */
     GEOMLIB_SURFACE_ALPHA_SHAPE         /* Delaunay tetrahedra with circumradius < alpha */
 } geomlib_surface_method;
@@ -139,7 +139,7 @@ typedef struct geomlib_surface_params {
                                        normal (degrees); not applied when closing holes */
 
     /* Ball pivoting parameters */
-    float ball_radius;              /* Radius of ball for pivoting */
+    float ball_radius;              /* Radius of ball for pivoting (0 = automatic) */
 
     /* Marching cubes parameters */
     float voxel_size;               /* Size of voxel grid cells */
@@ -167,11 +167,13 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
  * and isolated points stay unused. Supplied normals must be consistently
  * oriented; without normals each connected part is turned outward. Non-finite
  * points are rejected. Ball pivoting
- * accepts triangles whose radius-r ball is empty; marching cubes builds an
+ * rolls a ball over the points and keeps the triangles it rests on, with the same
+ * guarantees; the automatic radius uses several balls, small to large, and
+ * closes small holes, while a given radius does neither. Marching cubes builds an
  * oriented-point implicit field and extracts its zero level set; alpha shape
  * keeps Delaunay tetrahedra with circumradius below alpha and emits their
- * boundary. Ball pivoting and greedy projection use provided normals when
- * present (and estimate local normals otherwise).
+ * boundary. All but alpha shape use provided normals when present, and
+ * otherwise estimate normals and turn each connected part outward.
  *
  * @param pc        Input point cloud
  * @param params    Reconstruction parameters

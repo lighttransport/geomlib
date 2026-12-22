@@ -233,6 +233,7 @@ static int check_closed_clouds(geomlib_surface_method method, bool use_normals) 
 
 static int test_closed_clouds() {
     const geomlib_surface_method methods[] = {GEOMLIB_SURFACE_GREEDY_PROJECTION,
+                                              GEOMLIB_SURFACE_BALL_PIVOTING,
                                               GEOMLIB_SURFACE_MARCHING_CUBES};
     for (geomlib_surface_method method : methods)
         for (int normals = 0; normals < 2; normals++)
@@ -240,8 +241,8 @@ static int test_closed_clouds() {
     return 0;
 }
 
-static int test_greedy_topology() {
-    const geomlib_surface_method method = GEOMLIB_SURFACE_GREEDY_PROJECTION;
+/* Methods that connect the input points directly. */
+static int test_open_and_repeated_clouds(geomlib_surface_method method) {
     for (int normals = 0; normals < 2; normals++) {
         CloudResult r;
         /* Includes 2% radial noise. */
@@ -253,21 +254,21 @@ static int test_greedy_topology() {
         }
         CHECK(reconstruct(pc, method, normals != 0, &r) && r.boundary == 0 && r.chi == 2 &&
               r.unused == 100,
-              "Greedy sphere with repeated points is closed");
+              "Sphere with repeated points is closed");
         geomlib_pointcloud_free(&pc);
 
         /* A regular grid is cocircular everywhere. */
         pc = make_plane_cloud(12);
         CHECK(reconstruct(pc, method, normals != 0, &r),
-              "Greedy plane is an oriented manifold");
-        CHECK(r.boundary == 44 && r.chi == 1 && r.unused == 0, "Greedy plane is one full disk");
+              "Plane is an oriented manifold");
+        CHECK(r.boundary == 44 && r.chi == 1 && r.unused == 0, "Plane is one full disk");
         geomlib_pointcloud_free(&pc);
     }
 
     geomlib_pointcloud pc = make_sphere_cloud(50);
     pc.points[7].y = NAN;
     CloudResult r;
-    CHECK(!reconstruct(pc, method, true, &r), "Greedy projection rejects non-finite points");
+    CHECK(!reconstruct(pc, method, true, &r), "Direct methods reject non-finite points");
     geomlib_pointcloud_free(&pc);
     return 0;
 }
@@ -336,7 +337,8 @@ int main() {
     failures += test_plane_methods();
     failures += test_sphere_methods();
     failures += test_closed_clouds();
-    failures += test_greedy_topology();
+    failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_GREEDY_PROJECTION);
+    failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_BALL_PIVOTING);
     failures += test_normal_estimation();
     failures += test_auto_target();
     failures += test_invalid_inputs();

@@ -422,6 +422,7 @@ static int test_surface_reconstruction() {
     geomlib_trimesh mesh;
     int result = geomlib_reconstruct_surface(&pc, &params, &mesh);
     TEST_ASSERT(result == GEOMLIB_MESH_SUCCESS, "Ball pivoting should succeed");
+    TEST_ASSERT(mesh.triangle_count == 12, "Ball pivoting closes the cube");
     
     printf("  Ball pivoting: %zu triangles\n", mesh.triangle_count);
     geomlib_trimesh_free(&mesh);

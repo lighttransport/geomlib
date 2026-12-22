@@ -55,12 +55,15 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   which the implicit field needs. Sphere, torus, genus-2 and cube clouds match
   the results with normals within 2% of area; 17 clouds with normals are
   bit-identical to before. A flat open cloud still becomes a closed slab.
-- **G4 Ball pivoting** (60 min). Accepting every empty-ball triangle and then
+- **G4 (done) Ball pivoting** (60 min). Accepting every empty-ball triangle and then
   deleting faces on over-used edges tears holes. Pivot from a seed triangle
   over an advancing front (Bernardini et al. 1999), orient by the normals, and
   choose the automatic radius deterministically. Exit: sphere, torus and
   genus-2 clouds are closed with the right chi, with and without normals; the
   plane grid is one disk; all output is an oriented manifold.
+  Result: met. The automatic mode uses five radii, because one ball either
+  misses dense spots (genus-2: 66 unused points) or leaves gaps in sparse ones.
+  50,000 points take 1.0 s with normals, 2.4 s without; 9,000 fuzz cases clean.
 - **G5 Alpha shape** (40 min). Find out why the default alpha gives an empty
   mesh. Fix the automatic alpha, and return an error instead of success when
   nothing is built. Exit: sphere clouds of 200, 500 and 5,000 points give a
