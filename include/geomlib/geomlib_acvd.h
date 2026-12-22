@@ -1,9 +1,9 @@
 /*
  * geomlib - ACVD-style remeshing
  *
- * Approximated Centroidal Voronoi Diagram remeshing: relax a set of surface
- * sites toward the centroids of their restricted Voronoi cells (Lloyd
- * iterations) and triangulate the relaxed sites in local tangent planes.
+ * Approximated Centroidal Voronoi Diagram remeshing: cluster a dense copy of
+ * the surface into cells of minimal CVT energy and contract each cell to one
+ * vertex, keeping the topology of the input.
  */
 
 #ifndef GEOMLIB_ACVD_H
@@ -16,16 +16,19 @@ extern "C" {
 #endif
 
 typedef struct {
-    uint32_t target_vertices;  /* Target number of vertices (sites) */
-    int lloyd_iterations;      /* Default 5 */
+    uint32_t target_vertices;  /* Target number of vertices, in [10, 4000] */
+    int lloyd_iterations;      /* Relaxation rounds in [0, 20]. Default 5 */
     uint32_t seed;             /* RNG seed (0 = deterministic default) */
 } geomlib_acvd_params;
 
 geomlib_acvd_params geomlib_acvd_params_default(uint32_t target_vertices);
 
 /*
- * Remesh a closed surface with approximately `target_vertices` vertices.
- * The output topology is rebuilt; geometry is kept on the input surface.
+ * Remesh a surface with approximately `target_vertices` vertices. Coincident
+ * input vertices are welded first. The output has the Euler characteristic and
+ * boundary loops of the welded input, using more vertices than requested when
+ * the topology needs them. Vertices lie on the input surface; sharp features
+ * are not preserved. Rejects non-finite coordinates and out-of-range indices.
  */
 int geomlib_remesh_acvd(const geomlib_trimesh *input,
                         const geomlib_acvd_params *params,

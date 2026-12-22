@@ -1,5 +1,6 @@
 /*
- * geomlib - Internal isotropic pre-remesh for the quad pairing pipeline.
+ * geomlib - Internal whole-mesh split / collapse / flip sweeps, used by the
+ * quad pairing pipeline's pre-remesh and by ACVD remeshing.
  *
  * Not part of the public API. Unlike geomlib_refine_edges() and
  * geomlib_coarsen_edges(), which perform one operation per pass, every sweep
@@ -24,5 +25,21 @@ typedef struct geomlib_premesh_params {
  * but its contents are unspecified. */
 int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
                               const geomlib_premesh_params *params);
+
+/* The three functions below need every face to have three distinct, in-range
+ * vertices, and expect no normals or texture coordinates. */
+
+/* Split edges longer than max_len; original vertices keep their indices.
+ * Fails with ERROR_MEMORY rather than exceeding max_tris. */
+int geomlib_premesh_split(geomlib_trimesh *mesh, float max_len, size_t max_tris);
+
+/* Collapse edges whose ends have the same label, as far as the link condition
+ * allows, so topology is always kept. Vertices do not move; root[v] receives
+ * the surviving vertex that v was merged into (itself if it survives). */
+int geomlib_premesh_contract(geomlib_trimesh *mesh, const uint32_t *label,
+                             uint32_t *root);
+
+/* Flip interior edges while that increases the smallest angle. */
+int geomlib_premesh_flip(geomlib_trimesh *mesh);
 
 #endif /* GEOMLIB_PREMESH_H */

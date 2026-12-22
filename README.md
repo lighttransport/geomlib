@@ -268,8 +268,9 @@ point query instead of scanning the first 100 original vertices.
   area-weighted triangle selection and deterministic RNG support.
 - `geomlib_reconstruct_poisson` reconstructs a surface from oriented points by
   solving the discrete Poisson equation for an indicator field.
-- `geomlib_remesh_acvd` performs CVT/Lloyd relaxation of surface sites and
-  retriangulates them, producing a near-uniform mesh with a target vertex count.
+- `geomlib_remesh_acvd` clusters the surface into centroidal Voronoi cells and
+  contracts them, producing a near-uniform mesh with a target vertex count and
+  the topology of the input.
 - `geomlib_deform_arap` deforms a surface with position handles using the local/
   global as-rigid-as-possible solver.
 - `geomlib_compute_manifold_harmonics` returns the lowest Laplace-Beltrami

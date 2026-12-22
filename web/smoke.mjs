@@ -964,8 +964,9 @@ check(deformed && deformed.getVertexCount() > 0,
 
 // ACVD remeshing
 const acvdMesh = m.remeshACVD(m.createSphere(1, 16, 8), 300);
-check(acvdMesh && acvdMesh.getVertexCount() > 100 && acvdMesh.getTriangleCount() > 100,
-      'ACVD remeshing produces a mesh in WASM');
+check(acvdMesh && acvdMesh.getVertexCount() === 300 &&
+      acvdMesh.getTriangleCount() === 2 * acvdMesh.getVertexCount() - 4,
+      'ACVD remeshing produces a closed sphere in WASM');
 
 // Poisson surface reconstruction from oriented points
 const poissonCloud = new m.PointCloud();
