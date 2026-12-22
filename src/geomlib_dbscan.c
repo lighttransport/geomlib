@@ -45,9 +45,10 @@ int geomlib_pointcloud_dbscan(const geomlib_pointcloud *cloud,
         tree=geomlib_kdtree_build(cloud->points,n);
         if (!tree) return GEOMLIB_MESH_ERROR_MEMORY;
         for (i=0;i<n;++i) {
-            uint32_t id=0; float d=0.0f;
-            if (geomlib_kdtree_knn(tree,cloud->points[i],2,&id,&d)>=2)
-                sum+=d;
+            /* The nearest point is the query itself; the second is its neighbour. */
+            uint32_t id[2]={0,0}; float d[2]={0.0f,0.0f};
+            if (geomlib_kdtree_knn(tree,cloud->points[i],2,id,d)>=2)
+                sum+=d[1];
         }
         p.eps=(float)(2.0*sum/n);
         geomlib_kdtree_free(tree);
@@ -68,24 +69,24 @@ int geomlib_pointcloud_dbscan(const geomlib_pointcloud *cloud,
         if (found<(size_t)p.min_points) continue;
         labels[i]=(uint32_t)clusters;
         {
+            /* Points are labelled when queued, so each enters at most once. */
             size_t head=0,tail=0;
-            queue[tail++]=nbrs[0];
-            for (k=1;k<found;++k) {
-                if (nbrs[k]==i) continue;
-                queue[tail++]=nbrs[k];
+            for (k=0;k<found;++k) {
+                uint32_t r=nbrs[k];
+                if (labels[r]!=GEOMLIB_DBSCAN_NOISE) continue;
+                labels[r]=(uint32_t)clusters;
+                queue[tail++]=r;
             }
             while (head<tail) {
                 uint32_t q=queue[head++];
                 size_t cnt,f;
-                if (labels[q]==GEOMLIB_DBSCAN_NOISE) labels[q]=(uint32_t)clusters;
-                if (labels[q]!=(uint32_t)clusters) continue;
                 cnt=geomlib_kdtree_radius(tree,cloud->points[q],p.eps,nbrs,dst,n);
                 if (cnt<(size_t)p.min_points) continue;
                 for (f=0;f<cnt;++f) {
                     uint32_t r=nbrs[f];
                     if (labels[r]==GEOMLIB_DBSCAN_NOISE) {
                         labels[r]=(uint32_t)clusters;
-                        if (tail<n) queue[tail++]=r;
+                        queue[tail++]=r;
                     }
                 }
             }

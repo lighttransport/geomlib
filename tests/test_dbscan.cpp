@@ -48,6 +48,23 @@ int main(void)
             if(labels[i]==GEOMLIB_DBSCAN_NOISE) inner=false;
         check(inner,"blob points are clustered");
     }
+    /* Automatic eps: twice the spacing of a grid, so each of two grids 9 apart
+     * is one cluster. This used to write past a stack variable. */
+    geomlib_pointcloud grids;
+    geomlib_pointcloud_init(&grids,200);
+    for(int g=0;g<2;++g)
+        for(int i=0;i<100;++i)
+            geomlib_pointcloud_add_point(&grids,
+                geomlib_vec3_create((float)(i%10)+18.0f*(float)g,(float)(i/10),0),nullptr,1.0f);
+    std::vector<uint32_t> grid_labels(grids.point_count);
+    clusters=0;
+    rc=geomlib_pointcloud_dbscan(&grids,nullptr,grid_labels.data(),&clusters);
+    check(rc==GEOMLIB_MESH_SUCCESS && clusters==2,"automatic eps separates two grids");
+    bool separate=true;
+    for(size_t i=0;i<200;++i) separate=separate && grid_labels[i]==(i<100?0u:1u);
+    check(separate,"every grid point is labelled with its grid");
+    geomlib_pointcloud_free(&grids);
+
     geomlib_pointcloud_free(&cloud);
     if(failures!=0){std::printf("%d DBSCAN test(s) failed\n",failures);return 1;}
     std::printf("All DBSCAN tests passed\n");
