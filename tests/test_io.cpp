@@ -126,6 +126,45 @@ int main(void)
         }
     }
 
+    /* Faces may only refer to vertices that exist. */
+    {
+        const char *vertex[] = {"3", "4294967296", "18446744073709551616", "-1", "abc", "1x", "2"};
+        for (int i = 0; i < 7; ++i)
+            for (int f = 0; f < 3; ++f) {
+                char text[256];
+                const char *points = "0 0 0\n1 0 0\n0 1 0\n";
+                if (f == 0)
+                    std::snprintf(text, sizeof(text), "OFF\n3 1 0\n%s3 0 1 %s\n", points, vertex[i]);
+                else if (f == 1)
+                    std::snprintf(text, sizeof(text), "ply\nformat ascii 1.0\nelement vertex 3\n"
+                                  "element face 1\nend_header\n%s3 0 1 %s\n", points, vertex[i]);
+                else
+                    std::snprintf(text, sizeof(text), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 %s\n",
+                                  i == 6 ? "3" : i == 0 ? "4" : "0");
+                geomlib_trimesh m;
+                std::memset(&m, 0xff, sizeof(m));
+                int rc = geomlib_mesh_load_mem(&m, f == 0 ? "off" : f == 1 ? "ply" : "obj",
+                                               text, std::strlen(text));
+                check((rc == GEOMLIB_IO_SUCCESS) == (i == 6), "only existing vertices are accepted");
+                check(rc == GEOMLIB_IO_SUCCESS || (!m.vertices && !m.indices && !m.triangle_count),
+                      "a failed load leaves the mesh empty");
+                geomlib_trimesh_free(&m);
+            }
+        geomlib_trimesh bad, loaded;
+        geomlib_trimesh_init(&bad, 3, 1);
+        for (int i = 0; i < 3; ++i)
+            geomlib_trimesh_add_vertex(&bad, geomlib_vec3_create((float)i, (float)(i == 2), 0), NULL, NULL);
+        geomlib_trimesh_add_triangle(&bad, 0, 1, 3);
+        void *buf = NULL;
+        size_t size = 0;
+        check(geomlib_mesh_save_mem(&bad, "plyb", &buf, &size) == GEOMLIB_IO_SUCCESS, "save plyb");
+        check(geomlib_mesh_load_mem(&loaded, "plyb", buf, size) == GEOMLIB_IO_ERROR_INVALID,
+              "binary ply with a missing vertex is refused");
+        geomlib_trimesh_free(&loaded);
+        geomlib_trimesh_free(&bad);
+        free(buf);
+    }
+
     geomlib_trimesh_free(&mesh);
     if (failures != 0) {
         std::printf("%d I/O test(s) failed\n", failures);

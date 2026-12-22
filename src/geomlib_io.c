@@ -165,6 +165,20 @@ static double token_double(const char *tok, const char *end)
     return strtod(tmp, NULL);
 }
 
+/* A 0-based vertex number: digits only, and small enough not to wrap around.
+ * Returns UINT32_MAX, which no mesh can have, for anything else. */
+static uint32_t token_vertex(const char *tok, const char *end)
+{
+    uint32_t value = 0;
+    const char *p = tok;
+    for (; p < end && !isspace((unsigned char)*p); ++p) {
+        uint32_t digit = (uint32_t)(*p - '0');
+        if (*p < '0' || *p > '9' || value > (UINT32_MAX - digit) / 10) return UINT32_MAX;
+        value = value * 10 + digit;
+    }
+    return p > tok ? value : UINT32_MAX;
+}
+
 static long token_index(const char *tok, const char *line_end, long vertex_count)
 {
     /* OBJ indices may be "i", "i/vt/vn", "i//vn" and may be negative. */
@@ -216,11 +230,15 @@ static int append_triangle(uint32_t **idx, size_t *icount, size_t *icap,
     return GEOMLIB_IO_SUCCESS;
 }
 
+/* Refuses faces that refer to vertices the file does not have. */
 static int build_from_lists(geomlib_trimesh *mesh, const vertex_list *vl,
                             const uint32_t *idx, size_t icount)
 {
     size_t i;
-    int rc = geomlib_trimesh_init(mesh, vl->count, icount / 3);
+    int rc;
+    for (i = 0; i < icount; ++i)
+        if (idx[i] >= vl->count) return GEOMLIB_IO_ERROR_INVALID;
+    rc = geomlib_trimesh_init(mesh, vl->count, icount / 3);
     if (rc != GEOMLIB_MESH_SUCCESS) return GEOMLIB_IO_ERROR_INVALID;
     for (i = 0; i < vl->count; ++i) {
         if (geomlib_trimesh_add_vertex(mesh, vl->v[i], NULL, NULL) < 0) {
@@ -336,10 +354,10 @@ static int load_off(geomlib_trimesh *mesh, const char *text, size_t size)
                 break;
             }
             {
-                uint32_t first = (uint32_t)strtoul(tok[1], NULL, 10);
+                uint32_t first = token_vertex(tok[1], e);
                 for (k = 2; k < count; ++k) {
-                    uint32_t a = (uint32_t)strtoul(tok[k], NULL, 10);
-                    uint32_t c = (uint32_t)strtoul(tok[k + 1], NULL, 10);
+                    uint32_t a = token_vertex(tok[k], e);
+                    uint32_t c = token_vertex(tok[k + 1], e);
                     rc = append_triangle(&idx, &icount, &icap, first, a, c);
                     if (rc != GEOMLIB_IO_SUCCESS) break;
                 }
@@ -400,10 +418,10 @@ static int load_ply(geomlib_trimesh *mesh, const char *text, size_t size)
                 break;
             }
             {
-                uint32_t first = (uint32_t)strtoul(tok[1], NULL, 10);
+                uint32_t first = token_vertex(tok[1], e);
                 for (k = 2; k < count; ++k) {
-                    uint32_t a = (uint32_t)strtoul(tok[k], NULL, 10);
-                    uint32_t c = (uint32_t)strtoul(tok[k + 1], NULL, 10);
+                    uint32_t a = token_vertex(tok[k], e);
+                    uint32_t c = token_vertex(tok[k + 1], e);
                     rc = append_triangle(&idx, &icount, &icap, first, a, c);
                     if (rc != GEOMLIB_IO_SUCCESS) break;
                 }
@@ -570,7 +588,9 @@ int geomlib_mesh_load_mem(geomlib_trimesh *mesh, const char *format,
 {
     char *text;
     int rc;
-    if (!mesh || !data || size == 0) return GEOMLIB_IO_ERROR_INVALID;
+    if (!mesh) return GEOMLIB_IO_ERROR_INVALID;
+    memset(mesh, 0, sizeof(*mesh));
+    if (!data || size == 0) return GEOMLIB_IO_ERROR_INVALID;
     if (!format) format = geomlib_mesh_detect_format(data, size);
     if (!format) return GEOMLIB_IO_ERROR_INVALID;
 

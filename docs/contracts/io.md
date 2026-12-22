@@ -10,6 +10,9 @@ and STL format specifications. No library source consulted.
   fan-triangulated. OFF: standard header and face records. PLY: ASCII vertex
   and face elements. STL: ASCII and binary (little-endian).
 - Auto-detection from buffer contents.
+- A face that refers to a vertex the file does not have, or whose vertex number
+  is not a plain number, makes the load fail with `GEOMLIB_IO_ERROR_INVALID`. A
+  failed load leaves the mesh empty.
 
 ## Derivation
 

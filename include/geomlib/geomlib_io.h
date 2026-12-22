@@ -29,7 +29,9 @@ extern "C" {
 const char *geomlib_mesh_detect_format(const void *data, size_t size);
 
 /* Load a mesh from a memory buffer. format may be NULL for auto-detection.
- * On success the mesh is initialized and filled; on failure it is left empty. */
+ * On success the mesh is initialized and filled; on failure it is left empty.
+ * Faces that refer to vertices the file does not have are an error, so the
+ * indices of a loaded mesh are always valid. */
 int geomlib_mesh_load_mem(geomlib_trimesh *mesh, const char *format,
                           const void *data, size_t size);
 
