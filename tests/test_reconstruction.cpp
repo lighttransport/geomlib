@@ -162,85 +162,112 @@ static int test_sphere_methods() {
     return 0;
 }
 
-struct GreedyResult {
+struct CloudResult {
     long chi = 0;
     size_t boundary = 0, unused = 0;
     double area = 0.0, volume = 0.0;
 };
 
 /* Reconstruct, and check what must hold for any cloud. */
-static bool greedy(const geomlib_pointcloud &pc, bool use_normals, GreedyResult *r) {
+static bool reconstruct(const geomlib_pointcloud &pc, geomlib_surface_method method,
+                        bool use_normals, CloudResult *r) {
     geomlib_pointcloud input = pc;
     if (!use_normals) input.normals = nullptr;
-    geomlib_surface_params params =
-        geomlib_surface_params_default(GEOMLIB_SURFACE_GREEDY_PROJECTION);
+    geomlib_surface_params params = geomlib_surface_params_default(method);
     geomlib_trimesh mesh = {};
     if (geomlib_reconstruct_surface(&input, &params, &mesh) != GEOMLIB_MESH_SUCCESS) return false;
     std::map<std::pair<uint32_t, uint32_t>, int> directed;
     std::vector<char> used(mesh.vertex_count, 0);
-    bool ok = mesh.vertex_count == pc.point_count;
+    bool ok = method == GEOMLIB_SURFACE_MARCHING_CUBES || mesh.vertex_count == pc.point_count;
     for (size_t i = 0; i < 3 * mesh.triangle_count; i++) {
         uint32_t a = mesh.indices[i], b = mesh.indices[i / 3 * 3 + (i % 3 + 1) % 3];
         used[a] = 1;
         ok = ok && ++directed[{a, b}] == 1;
     }
-    *r = GreedyResult();
+    *r = CloudResult();
     for (const auto &e : directed) r->boundary += !directed.count({e.first.second, e.first.first});
     for (char u : used) r->unused += !u;
     r->chi = (long)(mesh.vertex_count - r->unused) -
              (long)((directed.size() + r->boundary) / 2) + (long)mesh.triangle_count;
     r->area = geomlib_trimesh_surface_area(&mesh);
     r->volume = mesh_volume(&mesh);
-    std::printf("  greedy: %zu points, F=%zu chi=%ld boundary=%zu unused=%zu area=%.3f\n",
-                pc.point_count, mesh.triangle_count, r->chi, r->boundary, r->unused, r->area);
+    std::printf("  method %d: %zu points, F=%zu chi=%ld boundary=%zu unused=%zu area=%.3f\n",
+                (int)method, pc.point_count, mesh.triangle_count, r->chi, r->boundary,
+                r->unused, r->area);
     geomlib_trimesh_free(&mesh);
     return ok;
 }
 
+static geomlib_pointcloud make_torus_cloud(int nu, int nv) {
+    geomlib_pointcloud pc;
+    geomlib_pointcloud_init(&pc, (size_t)(nu * nv));
+    for (int i = 0; i < nu; i++)
+        for (int j = 0; j < nv; j++) {
+            double a = 2.0 * M_PI * i / nu, b = 2.0 * M_PI * j / nv;
+            geomlib_vec3 n = {(float)(std::cos(b) * std::cos(a)),
+                              (float)(std::cos(b) * std::sin(a)), (float)std::sin(b)};
+            geomlib_vec3 p = {(float)std::cos(a) + 0.4f * n.x, (float)std::sin(a) + 0.4f * n.y,
+                              0.4f * n.z};
+            geomlib_pointcloud_add_point(&pc, p, &n, 1.0f);
+        }
+    return pc;
+}
+
+/* Closed clouds must give closed, outward surfaces with default parameters. */
+static int check_closed_clouds(geomlib_surface_method method, bool use_normals) {
+    CloudResult r;
+    geomlib_pointcloud pc = make_sphere_cloud(500);
+    CHECK(reconstruct(pc, method, use_normals, &r), "Sphere is an oriented manifold");
+    CHECK(r.boundary == 0 && r.chi == 2 && r.unused == 0, "Sphere is closed");
+    CHECK(std::fabs(r.area - 12.566) < 0.6 && r.volume > 3.9 && r.volume < 4.4,
+          "Sphere has the right area and volume, facing outward");
+    geomlib_pointcloud_free(&pc);
+    pc = make_torus_cloud(48, 20);
+    CHECK(reconstruct(pc, method, use_normals, &r), "Torus is an oriented manifold");
+    CHECK(r.boundary == 0 && r.chi == 0 && r.unused == 0, "Torus is closed with one hole");
+    CHECK(std::fabs(r.area - 15.791) < 0.8 && r.volume > 2.9 && r.volume < 3.3,
+          "Torus has the right area and volume, facing outward");
+    geomlib_pointcloud_free(&pc);
+    return 0;
+}
+
+static int test_closed_clouds() {
+    const geomlib_surface_method methods[] = {GEOMLIB_SURFACE_GREEDY_PROJECTION,
+                                              GEOMLIB_SURFACE_MARCHING_CUBES};
+    for (geomlib_surface_method method : methods)
+        for (int normals = 0; normals < 2; normals++)
+            if (check_closed_clouds(method, normals != 0)) return 1;
+    return 0;
+}
+
 static int test_greedy_topology() {
+    const geomlib_surface_method method = GEOMLIB_SURFACE_GREEDY_PROJECTION;
     for (int normals = 0; normals < 2; normals++) {
-        GreedyResult r;
+        CloudResult r;
         /* Includes 2% radial noise. */
         geomlib_pointcloud pc = make_sphere_cloud(500);
-        CHECK(greedy(pc, normals != 0, &r), "Greedy sphere is an oriented manifold");
-        CHECK(r.boundary == 0 && r.chi == 2 && r.unused == 0, "Greedy sphere is closed");
-        CHECK(std::fabs(r.area - 12.566) < 0.4 && r.volume > 3.9 && r.volume < 4.4,
-              "Greedy sphere has the area and volume of a sphere, facing outward");
         /* Repeated points are left out without tearing the surface. */
         for (int i = 0; i < 100; i++) {
             geomlib_vec3 p = pc.points[3 * i], n = pc.normals[3 * i];
             geomlib_pointcloud_add_point(&pc, p, &n, 1.0f);
         }
-        CHECK(greedy(pc, normals != 0, &r) && r.boundary == 0 && r.chi == 2 && r.unused == 100,
+        CHECK(reconstruct(pc, method, normals != 0, &r) && r.boundary == 0 && r.chi == 2 &&
+              r.unused == 100,
               "Greedy sphere with repeated points is closed");
         geomlib_pointcloud_free(&pc);
 
         /* A regular grid is cocircular everywhere. */
         pc = make_plane_cloud(12);
-        CHECK(greedy(pc, normals != 0, &r), "Greedy plane is an oriented manifold");
+        CHECK(reconstruct(pc, method, normals != 0, &r),
+              "Greedy plane is an oriented manifold");
         CHECK(r.boundary == 44 && r.chi == 1 && r.unused == 0, "Greedy plane is one full disk");
-        geomlib_pointcloud_free(&pc);
-
-        geomlib_pointcloud_init(&pc, 1024);
-        for (int i = 0; i < 48; i++)
-            for (int j = 0; j < 20; j++) {
-                double a = 2.0 * M_PI * i / 48, b = 2.0 * M_PI * j / 20;
-                geomlib_vec3 n = {(float)(std::cos(b) * std::cos(a)),
-                                  (float)(std::cos(b) * std::sin(a)), (float)std::sin(b)};
-                geomlib_vec3 p = {(float)std::cos(a) + 0.4f * n.x,
-                                  (float)std::sin(a) + 0.4f * n.y, 0.4f * n.z};
-                geomlib_pointcloud_add_point(&pc, p, &n, 1.0f);
-            }
-        CHECK(greedy(pc, normals != 0, &r), "Greedy torus is an oriented manifold");
-        CHECK(r.boundary == 0 && r.chi == 0 && r.unused == 0 && r.volume > 0.0,
-              "Greedy torus is closed");
         geomlib_pointcloud_free(&pc);
     }
 
     geomlib_pointcloud pc = make_sphere_cloud(50);
     pc.points[7].y = NAN;
-    GreedyResult r;
-    CHECK(!greedy(pc, true, &r), "Greedy projection rejects non-finite points");
+    CloudResult r;
+    CHECK(!reconstruct(pc, method, true, &r), "Greedy projection rejects non-finite points");
     geomlib_pointcloud_free(&pc);
     return 0;
 }
@@ -308,6 +335,7 @@ int main() {
     int failures = 0;
     failures += test_plane_methods();
     failures += test_sphere_methods();
+    failures += test_closed_clouds();
     failures += test_greedy_topology();
     failures += test_normal_estimation();
     failures += test_auto_target();

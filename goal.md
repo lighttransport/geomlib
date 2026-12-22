@@ -46,11 +46,15 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   Result: internal k-d tree; bit-identical on 540 clouds of 9 kinds; 10k points
   0.10 s, 30k 0.32 s, 100k 1.15 s. `geomlib_kdtree` was not usable: float
   distances, no order for ties, and an insertion sort makes its build quadratic.
-- **G3 Marching cubes without normals** (20 min). It uses the unoriented
+- **G3 (done) Marching cubes without normals** (20 min). It uses the unoriented
   `estimate_point_normal`; use the oriented estimator, then delete the old
   helper if nothing else needs it. Exit: sphere and torus clouds without
   normals give the right chi and an area within 5%; results with supplied
   normals unchanged.
+  Result: the estimate is also turned outward (at each group's extreme point),
+  which the implicit field needs. Sphere, torus, genus-2 and cube clouds match
+  the results with normals within 2% of area; 17 clouds with normals are
+  bit-identical to before. A flat open cloud still becomes a closed slab.
 - **G4 Ball pivoting** (60 min). Accepting every empty-ball triangle and then
   deleting faces on over-used edges tears holes. Pivot from a seed triangle
   over an advancing front (Bernardini et al. 1999), orient by the normals, and

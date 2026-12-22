@@ -504,7 +504,48 @@ static int compare_normal_edges(const void *left, const void *right) {
     return (a->to > b->to) - (a->to < b->to);
 }
 
-int geomlib_pointcloud_estimate_normals(geomlib_pointcloud *pc, int k) {
+/* Turn each connected group of normals outward: at the group's extreme point
+ * along an axis, the outward normal of a closed surface points along that axis.
+ * Of the six extremes the one whose normal is most nearly parallel decides. */
+static int orient_normals_outward(const geomlib_pointcloud *pc, geomlib_vec3 *normals,
+                                  const normal_set *sets) {
+    size_t count = pc->point_count;
+    uint32_t (*extreme)[6] = malloc(count * sizeof(*extreme));
+    int8_t *flip = calloc(count, sizeof(*flip));
+    if (!extreme || !flip) {
+        free(extreme);
+        free(flip);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t i = 0; i < count; i++)
+        for (int d = 0; d < 6; d++) extreme[i][d] = UINT32_MAX;
+    for (size_t i = 0; i < count; i++) {
+        if (geomlib_vec3_dot(normals[i], normals[i]) == 0) continue;
+        uint32_t *best = extreme[sets[i].root];
+        for (int d = 0; d < 6; d++) {
+            float value = (&pc->points[i].x)[d / 2];
+            float current = best[d] == UINT32_MAX ? 0.0f : (&pc->points[best[d]].x)[d / 2];
+            if (best[d] == UINT32_MAX || (d % 2 ? value < current : value > current))
+                best[d] = (uint32_t)i;
+        }
+    }
+    for (size_t root = 0; root < count; root++) {
+        float strongest = 0.0f;
+        for (int d = 0; d < 6 && extreme[root][d] != UINT32_MAX; d++) {
+            float along = (&normals[extreme[root][d]].x)[d / 2] * (d % 2 ? -1.0f : 1.0f);
+            if (fabsf(along) <= strongest) continue;
+            strongest = fabsf(along);
+            flip[root] = along < 0.0f;
+        }
+    }
+    for (size_t i = 0; i < count; i++)
+        if (flip[sets[i].root]) normals[i] = geomlib_vec3_mul(normals[i], -1);
+    free(extreme);
+    free(flip);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static int estimate_normals(geomlib_pointcloud *pc, int k, bool outward) {
     if (!pc || !pc->points || pc->point_count < 3 || pc->point_count > UINT32_MAX || k < 2 ||
         pc->point_capacity < pc->point_count) return GEOMLIB_MESH_ERROR_INVALID;
     size_t count = pc->point_count;
@@ -568,6 +609,10 @@ int geomlib_pointcloud_estimate_normals(geomlib_pointcloud *pc, int k) {
         normal_root(sets, (uint32_t)i);
         if (sets[i].flip) normals[i] = geomlib_vec3_mul(normals[i], -1);
     }
+    if (outward) {
+        status = orient_normals_outward(pc, normals, sets);
+        if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+    }
     free(pc->normals);
     pc->normals = normals;
     normals = NULL;
@@ -582,6 +627,35 @@ finish:
     free(tree.axes);
     free(tree.smallest);
     return status;
+}
+
+int geomlib_pointcloud_estimate_normals(geomlib_pointcloud *pc, int k) {
+    return estimate_normals(pc, k, false);
+}
+
+/* Unit normals for reconstruction: the supplied ones, or an outward estimate.
+ * Unusable normals become zero. The caller frees *out. */
+static int reconstruction_normals(const geomlib_pointcloud *pc, geomlib_vec3 **out) {
+    size_t count = pc->point_count;
+    geomlib_pointcloud copy = {0};
+    if (pc->normals) {
+        if (count > SIZE_MAX / sizeof(**out)) return GEOMLIB_MESH_ERROR_MEMORY;
+        copy.normals = malloc(count * sizeof(*copy.normals));
+        if (!copy.normals) return GEOMLIB_MESH_ERROR_MEMORY;
+        memcpy(copy.normals, pc->normals, count * sizeof(*copy.normals));
+    } else {
+        copy.points = pc->points;
+        copy.point_count = copy.point_capacity = count;
+        int status = estimate_normals(&copy, 12, true);
+        if (status != GEOMLIB_MESH_SUCCESS) return status;
+    }
+    for (size_t i = 0; i < count; i++) {
+        float length = geomlib_vec3_length(copy.normals[i]);
+        copy.normals[i] = length > 1e-12f && isfinite(length)
+            ? geomlib_vec3_mul(copy.normals[i], 1.0f / length) : geomlib_vec3_create(0, 0, 0);
+    }
+    *out = copy.normals;
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 /* ============================================================================
@@ -908,30 +982,6 @@ static bool recon_grid_has_inside(const recon_grid *grid, const geomlib_pointclo
         }
     }
     return false;
-}
-
-static geomlib_vec3 estimate_point_normal(const geomlib_pointcloud *pc, size_t index,
-                                          float radius) {
-    geomlib_vec3 sum = {0, 0, 0};
-    int pairs = 0;
-    for (size_t j = 0; j < pc->point_count && pairs < 6; j++) {
-        if (j == index) continue;
-        geomlib_vec3 dj = geomlib_vec3_sub(pc->points[j], pc->points[index]);
-        if (geomlib_vec3_length(dj) > radius) continue;
-        for (size_t k = j + 1; k < pc->point_count && pairs < 6; k++) {
-            if (k == index) continue;
-            geomlib_vec3 dk = geomlib_vec3_sub(pc->points[k], pc->points[index]);
-            if (geomlib_vec3_length(dk) > radius) continue;
-            geomlib_vec3 n = geomlib_vec3_cross(dj, dk);
-            if (geomlib_vec3_length(n) > 1e-12f) {
-                sum = geomlib_vec3_add(sum, n);
-                pairs++;
-            }
-        }
-    }
-    float length = geomlib_vec3_length(sum);
-    return length > 1e-12f ? geomlib_vec3_mul(sum, 1.0f / length)
-                           : geomlib_vec3_create(0, 0, 1);
 }
 
 /* Circumcenter/radius of a triangle in 3D (relative to p0). */
@@ -1316,61 +1366,6 @@ static int gp_remove_pinches(gp_surface *s, size_t point_count) {
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Estimated normals have an arbitrary sign: make each part enclose a positive
- * volume as seen from its centroid. */
-static int gp_orient_outward(gp_surface *s, size_t point_count) {
-    recon_face *faces = s->faces.faces;
-    size_t count = s->faces.count, end = 0;
-    uint32_t *stack = malloc((count ? count : 1) * sizeof(*stack));
-    bool *seen = calloc(point_count, sizeof(*seen));
-    bool *queued = calloc(count ? count : 1, sizeof(*queued));
-    if (!stack || !seen || !queued) {
-        free(stack);
-        free(seen);
-        free(queued);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    for (size_t first = 0; first < count; first++) {
-        if (queued[first] || faces[first].v[0] == GP_NONE) continue;
-        size_t begin = 0;
-        double volume = 0.0;
-        geomlib_vec3d origin = {0, 0, 0};
-        end = 0;
-        stack[end++] = (uint32_t)first;
-        queued[first] = true;
-        while (begin < end) {
-            const uint32_t *v = faces[stack[begin++]].v;
-            for (int k = 0; k < 3; k++) {
-                origin = geomlib_vec3d_add(origin, point_as_double(s->points[v[k]]));
-                if (seen[v[k]]) continue;
-                seen[v[k]] = true;
-                for (uint32_t c = s->head[v[k]]; c != GP_NONE; c = s->next[c])
-                    if (gp_alive(s, c) && !queued[c / 3]) {
-                        queued[c / 3] = true;
-                        stack[end++] = c / 3;
-                    }
-            }
-        }
-        origin = geomlib_vec3d_mul(origin, 1.0 / (3.0 * (double)end));
-        for (size_t i = 0; i < end; i++) {
-            const uint32_t *v = faces[stack[i]].v;
-            geomlib_vec3d a = geomlib_vec3d_sub(point_as_double(s->points[v[0]]), origin);
-            geomlib_vec3d b = geomlib_vec3d_sub(point_as_double(s->points[v[1]]), origin);
-            geomlib_vec3d c = geomlib_vec3d_sub(point_as_double(s->points[v[2]]), origin);
-            volume += geomlib_vec3d_dot(a, geomlib_vec3d_cross(b, c));
-        }
-        for (size_t i = 0; volume < 0.0 && i < end; i++) {
-            uint32_t *v = faces[stack[i]].v, t = v[1];
-            v[1] = v[2];
-            v[2] = t;
-        }
-    }
-    free(stack);
-    free(seen);
-    free(queued);
-    return GEOMLIB_MESH_SUCCESS;
-}
-
 static int gp_add_star(const gp_surface *s, uint32_t i, const gp_neighbor *neighbors,
                        size_t count, float radius, gp_corner *cell, gp_corner *scratch,
                        gp_candidate **list, size_t *used, size_t *capacity) {
@@ -1437,7 +1432,6 @@ static int reconstruct_greedy_projection(
     if (limit < 3) limit = 3;
     if (limit > count) limit = count;
 
-    geomlib_pointcloud oriented = {0};
     recon_grid grid = {0};
     gp_surface surface = {0};
     gp_candidate *candidates = NULL;
@@ -1447,25 +1441,15 @@ static int reconstruct_greedy_projection(
     gp_neighbor *neighbors = malloc(count * sizeof(*neighbors));
     gp_corner *cell = malloc((limit + 8) * sizeof(*cell));
     gp_corner *scratch = malloc((limit + 8) * sizeof(*scratch));
-    geomlib_vec3 *normals = malloc(count * sizeof(*normals));
+    geomlib_vec3 *normals = NULL;
     bool *duplicate = calloc(count, sizeof(*duplicate));
     surface.head = malloc(count * sizeof(*surface.head));
-    if (!found || !neighbors || !cell || !scratch || !normals || !duplicate || !surface.head)
+    if (!found || !neighbors || !cell || !scratch || !duplicate || !surface.head)
         goto finish;
 
-    if (!pc->normals) {
-        oriented.points = pc->points;
-        oriented.point_count = oriented.point_capacity = count;
-        status = geomlib_pointcloud_estimate_normals(&oriented, 12);
-        if (status != GEOMLIB_MESH_SUCCESS) goto finish;
-    }
-    for (size_t i = 0; i < count; i++) {
-        geomlib_vec3 n = pc->normals ? pc->normals[i] : oriented.normals[i];
-        float length = geomlib_vec3_length(n);
-        normals[i] = length > 1e-12f && isfinite(length) ? geomlib_vec3_mul(n, 1.0f / length)
-                                                         : geomlib_vec3_create(0, 0, 0);
-        surface.head[i] = GP_NONE;
-    }
+    status = reconstruction_normals(pc, &normals);
+    if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+    for (size_t i = 0; i < count; i++) surface.head[i] = GP_NONE;
     surface.points = pc->points;
     surface.normals = normals;
     surface.max_edge = max_edge;
@@ -1520,8 +1504,6 @@ static int reconstruct_greedy_projection(
     }
     status = gp_fill_holes(&surface);
     if (status == GEOMLIB_MESH_SUCCESS) status = gp_remove_pinches(&surface, count);
-    if (status == GEOMLIB_MESH_SUCCESS && !pc->normals)
-        status = gp_orient_outward(&surface, count);
     if (status != GEOMLIB_MESH_SUCCESS) goto finish;
 
     status = geomlib_trimesh_init(output, count, surface.faces.count);
@@ -1541,7 +1523,6 @@ finish:
     free(scratch);
     free(normals);
     free(duplicate);
-    free(oriented.normals);
     free(candidates);
     free(surface.faces.faces);
     free(surface.head);
@@ -1560,6 +1541,8 @@ static int reconstruct_marching_cubes(
     geomlib_trimesh *output
 ) {
     if (!pc || pc->point_count < 3) return GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < pc->point_count; i++)
+        if (!finite_point(pc->points[i])) return GEOMLIB_MESH_ERROR_INVALID;
     geomlib_aabb bounds = geomlib_pointcloud_bounds(pc);
     geomlib_vec3 extent = geomlib_vec3_sub(bounds.max, bounds.min);
     float spacing = 1.0f;
@@ -1596,7 +1579,10 @@ static int reconstruct_marching_cubes(
     recon_grid grid;
     int status = recon_grid_build(&grid, pc, fmaxf(2.0f * spacing, voxel));
     uint32_t *near = malloc(pc->point_count * sizeof(*near));
+    geomlib_vec3 *normals = NULL;
+    if (status == GEOMLIB_MESH_SUCCESS) status = reconstruction_normals(pc, &normals);
     if (status != GEOMLIB_MESH_SUCCESS || !near) {
+        free(normals);
         free(near);
         free(values);
         recon_grid_free(&grid);
@@ -1628,18 +1614,14 @@ static int reconstruct_marching_cubes(
                         float distance = vec3_distance(center, pc->points[near[i]]);
                         if (distance < best) { best = distance; nearest = near[i]; }
                     }
-                    geomlib_vec3 normal = pc->normals ? pc->normals[nearest]
-                        : estimate_point_normal(pc, nearest, fmaxf(2.0f * spacing, voxel));
-                    float length = geomlib_vec3_length(normal);
-                    if (length > 1e-12f)
-                        normal = geomlib_vec3_mul(normal, 1.0f / length);
                     value = geomlib_vec3_dot(geomlib_vec3_sub(center, pc->points[nearest]),
-                                             normal);
+                                             normals[nearest]);
                 }
                 values[((size_t)z * resolution[1] + y) * resolution[0] + x] = value;
             }
         }
     }
+    free(normals);
     free(near);
     recon_grid_free(&grid);
 
