@@ -13,6 +13,7 @@
 #include <geomlib/geomlib_distance.h>
 #include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
+#include <geomlib/geomlib_random.h>
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_sdf.h>
 #include <geomlib/geomlib_topology.h>
@@ -564,6 +565,39 @@ static void test_torus(void)
         check(st.euler_characteristic == 0, "torus: Euler characteristic is zero");
         geomlib_quadmesh_free(&out);
     }
+    geomlib_trimesh_free(&torus);
+}
+
+/* Meshes above the former 20,000-triangle cap still get augmenting paths by
+ * default; without them the greedy pass strands many pairable triangles. */
+static void test_matching_cap(void)
+{
+    geomlib_trimesh torus = make_torus(1.0f, 0.35f, 128, 84);
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 42u, 54u);
+    for (size_t i = 0; i < torus.vertex_count; ++i) {
+        torus.vertices[i].x += 0.012f * (geomlib_pcg32_nextf(&rng) - 0.5f);
+        torus.vertices[i].y += 0.012f * (geomlib_pcg32_nextf(&rng) - 0.5f);
+        torus.vertices[i].z += 0.012f * (geomlib_pcg32_nextf(&rng) - 0.5f);
+    }
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    size_t left[3] = {0, 0, 0};
+    const size_t caps[3] = {p.max_matching_triangles, 0, 1};
+    check(torus.triangle_count > 20000, "matching cap: fixture exceeds the old cap");
+    for (int k = 0; k < 3; ++k) {
+        geomlib_quadmesh out = {};
+        p.max_matching_triangles = caps[k];
+        check(geomlib_remesh_to_quads(&torus, &p, &out) == GEOMLIB_MESH_SUCCESS,
+              "matching cap: remesh succeeds");
+        check(2 * out.quad_count + out.triangle_count == torus.triangle_count,
+              "matching cap: every triangle is used once");
+        left[k] = out.triangle_count;
+        geomlib_quadmesh_free(&out);
+    }
+    std::printf("matching cap: T=%zu unpaired default=%zu zero=%zu greedy=%zu\n",
+                torus.triangle_count, left[0], left[1], left[2]);
+    check(left[1] == left[0], "matching cap: 0 selects the default");
+    check(2 * left[0] < left[2], "matching cap: default augments large meshes");
     geomlib_trimesh_free(&torus);
 }
 
@@ -1759,6 +1793,7 @@ int main(void)
     test_cube();
     test_sphere();
     test_torus();
+    test_matching_cap();
     test_odd_fan();
     test_cylinder_and_premesh();
     test_field_quadrangulation();

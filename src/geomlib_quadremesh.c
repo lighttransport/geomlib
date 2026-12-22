@@ -571,11 +571,11 @@ static uint32_t qm_cand_other(const qm_cand *c, uint32_t f)
 
 static bool qm_try_augment(qm_match *mt, const qm_graph *g, const qm_cand *cands, uint32_t root,
                            uint32_t *parent, uint32_t *parent_cand,
-                           uint32_t *queue, uint8_t *seen)
+                           uint32_t *queue, uint32_t *seen, uint32_t stamp)
 {
     size_t head = 0, tail = 0;
     uint32_t w;
-    seen[root] = 1;
+    seen[root] = stamp;
     parent[root] = QM_INVALID;
     queue[tail++] = root;
 
@@ -586,8 +586,8 @@ static bool qm_try_augment(qm_match *mt, const qm_graph *g, const qm_cand *cands
             {
                 uint32_t ci = g->adj_cand[j];
                 w = qm_cand_other(&cands[ci], u);
-                if (seen[w]) continue;
-                seen[w] = 1;
+                if (seen[w] == stamp) continue;
+                seen[w] = stamp;
                 parent[w] = u;
                 parent_cand[w] = ci;
             }
@@ -605,8 +605,8 @@ static bool qm_try_augment(qm_match *mt, const qm_graph *g, const qm_cand *cands
             }
             {
                 uint32_t mw = mt->match[w];
-                if (!seen[mw]) {
-                    seen[mw] = 1;
+                if (seen[mw] != stamp) {
+                    seen[mw] = stamp;
                     parent[mw] = w;
                     queue[tail++] = mw;
                     /* parent_cand[mw] is unused: the matched edge keeps its
@@ -624,7 +624,10 @@ static int qm_refine_matching(qm_match *mt, const qm_graph *g, const qm_cand *ca
     uint32_t *parent = (uint32_t *)malloc(T * sizeof(uint32_t));
     uint32_t *parent_cand = (uint32_t *)malloc(T * sizeof(uint32_t));
     uint32_t *queue = (uint32_t *)malloc(T * sizeof(uint32_t));
-    uint8_t *seen = (uint8_t *)malloc(T);
+    /* A triangle is visited when it holds the current search's stamp, so
+     * starting a search does not clear the whole array. */
+    uint32_t *seen = (uint32_t *)calloc(T, sizeof(uint32_t));
+    uint32_t stamp = 0;
     size_t round;
     if (!parent || !parent_cand || !queue || !seen) {
         free(parent); free(parent_cand); free(queue); free(seen);
@@ -635,9 +638,12 @@ static int qm_refine_matching(qm_match *mt, const qm_graph *g, const qm_cand *ca
         bool changed = false;
         for (i = 0; i < T; ++i) {
             if (mt->match[i] != QM_INVALID) continue;
-            memset(seen, 0, T);
+            if (++stamp == 0) {
+                memset(seen, 0, T * sizeof(uint32_t));
+                stamp = 1;
+            }
             if (qm_try_augment(mt, g, cands, (uint32_t)i, parent, parent_cand,
-                               queue, seen)) {
+                               queue, seen, stamp)) {
                 changed = true;
             }
         }
@@ -1902,6 +1908,9 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
  * Remeshing entry point
  * ============================================================================ */
 
+/* Default for max_matching_triangles. */
+#define QM_DEFAULT_MATCHING_TRIANGLES 200000
+
 /* Conservative upper bound on the peak working set per input triangle,
  * measured with massif on the sphere fixtures (input copy + edge set +
  * candidates + cost map + matching graph + BVH + output). */
@@ -1923,7 +1932,7 @@ geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
     p.planarize_iterations = 2;
     p.target_edge_length = 0.0f;
     p.pre_remesh_passes = 4;
-    p.max_matching_triangles = 20000;
+    p.max_matching_triangles = QM_DEFAULT_MATCHING_TRIANGLES;
     p.max_memory_bytes = 0;
     p.use_miq = 0;
     p.field_p5 = 0;
@@ -2086,7 +2095,8 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
 
     qm_match_greedy(&mt, cands, cand_count);
     if (p->match_mode == GEOMLIB_QUAD_MATCH_MAX_CARDINALITY &&
-        T <= (p->max_matching_triangles ? p->max_matching_triangles : 20000)) {
+        T <= (p->max_matching_triangles ? p->max_matching_triangles
+                                        : QM_DEFAULT_MATCHING_TRIANGLES)) {
         /* Alternate augmentation and 2-opt: a 2-opt swap can expose an
          * augmenting path that the previous BFS did not see, so repeat a
          * bounded number of rounds. */

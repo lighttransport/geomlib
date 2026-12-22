@@ -78,6 +78,7 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
 - Dropping duplicate-corner pullback cells: closed but 10-14 irregulars, jacmin ~0.05.
 - Seam-pair ordering, cut roots, random spanning trees, lattice rotation/scale:
   winding defect persists on 0.03+ fixed-cone maps.
+- Exact blossom matching for the default pairing path (2026-12-22): see R8.
 
 ## 5. Remaining tasks (current goal)
 
@@ -138,6 +139,32 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   dominated by the x1000 pin rows) and later stages rely on that map.
   Closest-point hints and fused L-BFGS sweeps gave no measurable gain, paired
   SpMV rows about 5%; all dropped. CGLS in LSCM is now the largest torus cost.
+- **R8 (done)** Exact matching for the default pairing path (2026-12-22),
+  measured with a scratch exact solver (max cardinality, then min cost;
+  60,000 small graphs match brute force, dual certificate on every mesh).
+  Not adopted:
+  - 9 `field_bench` meshes: same number of unpaired triangles; cost equal on
+    8, 1.3% lower on genus-2, where 664 of the 1,112 unpaired triangles have
+    no acceptable partner at all.
+  - 5 smoothed isotropic meshes (1.1k-9.7k triangles): 1-7 more quads, cost
+    1-3% lower, mean Jacobian -0.002..+0.007, matching 7-12x slower; 3.8 s vs
+    0.11 s at 99k triangles.
+  - Paying for fewer pairs (unpaired-triangle penalty 1.0) raises the mean
+    Jacobian by 0.03-0.05 but about doubles the unpaired triangles; all-quad
+    output gains at most 0.01.
+- **R9 (done)** Default `max_matching_triangles` raised from 20,000 to 200,000
+  (2026-12-22). Above the cap only greedy + 2-opt runs. Irregular 99k mesh,
+  greedy vs augmented: unpaired 16.2% vs 1.6%, all-quad irregular vertices
+  37,151 vs 22,995, matching 0.01 vs 0.11 s. Mixed-output mean Jacobian drops
+  0.695 -> 0.555 (harder pairs are accepted), all-quad 0.745 -> 0.740.
+  Searches now use a visit stamp instead of clearing an array per root, with
+  identical output: worst case at 200k triangles 3.0 -> 0.45 s.
+- **R10 (open)** `target_edge_length` is nearly a no-op in the pairing path:
+  `geomlib_refine_edges` splits one edge per pass, `pre_remesh_passes` is 4
+  (unit cube, target 0.05: 12 -> 20 triangles). Needs a full split per pass.
+- **R11 (open)** `geomlib_remesh_acvd` output was mostly unpairable (99.5%+ of
+  triangles) and failed quad-mesh validation on 4 of 5 trials. Cause not
+  investigated.
 
 Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
 full ctest, `field_bench --p5 --time` gates, `FQ_CONT_PEN=1` probe reproduces

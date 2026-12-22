@@ -53,7 +53,7 @@ typedef struct {
     int pre_remesh_passes;
 
     /* Matching is O(V^3) in the worst case. Meshes above this triangle count
-     * use greedy matching plus 2-opt. 0 selects an internal default. */
+     * use greedy matching plus 2-opt. 0 selects the default (200000). */
     size_t max_matching_triangles;
 
     /* Hard cap on the remeshing working set in bytes. 0 = 10 GiB (capped at

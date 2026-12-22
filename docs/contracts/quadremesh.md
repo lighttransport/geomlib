@@ -43,7 +43,8 @@ resulting meshes numerically.
    result is therefore *maximum-cardinality in practice*, not a proof of
    global optimality. A bounded 2-opt pass then swaps pairs when the total
    geometric cost decreases without changing cardinality. Meshes above
-   `max_matching_triangles` use greedy + 2-opt only.
+   `max_matching_triangles` (default 200,000) use greedy + 2-opt only, which
+   leaves far more triangles unpaired (16% vs 2% on irregular meshes).
 5. **Emission.** Matched pairs become quads in the orientation of the first
    triangle; unpaired triangles are kept. Mixed mode satisfies
    `2Q + T = T_input`.
@@ -171,7 +172,11 @@ for large inputs.
 
 - Odd blossoms are not contracted, so the matching is heuristic on non-bipartite
   dual graphs; 2-opt reduces but does not eliminate suboptimal pairings.
-- A full minimum-cost perfect matching (Blossom-Quad) is future work.
+- Exact minimum-cost matching (Blossom-Quad) was measured and not adopted: on
+  irregular meshes it lowers the pairing cost by 1-3% and pairs 1-7 more quads
+  for 7-12x the matching time (see `goal.md`).
+- `target_edge_length` has almost no effect here: `geomlib_refine_edges`
+  splits one edge per pass and `pre_remesh_passes` defaults to 4.
 - Field-aligned resampling (Instant Meshes / QuadriFlow-style) is a separate
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
