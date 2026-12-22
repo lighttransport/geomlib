@@ -161,6 +161,31 @@ int main(void)
         }
     }
 
+    /* Splitting the 90 degree edges of a box must not turn triangles over. */
+    {
+        geomlib_trimesh box={};
+        const float xyz[8][3]={{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1}};
+        const uint32_t tri[12][3]={{0,2,1},{0,3,2},{4,5,6},{4,6,7},{0,1,5},{0,5,4},
+                                   {1,2,6},{1,6,5},{2,3,7},{2,7,6},{3,0,4},{3,4,7}};
+        geomlib_trimesh_init(&box,8,12);
+        for(int i=0;i<8;++i)
+            geomlib_trimesh_add_vertex(&box,geomlib_vec3_create(xyz[i][0],xyz[i][1],xyz[i][2]),NULL,NULL);
+        for(int i=0;i<12;++i) geomlib_trimesh_add_triangle(&box,tri[i][0],tri[i][1],tri[i][2]);
+        geomlib_refine_edges(&box,0.3f,100000);
+        std::map<std::pair<uint32_t,uint32_t>,int> half;
+        double volume=0;
+        bool consistent=true;
+        for(size_t t=0;t<box.triangle_count;++t){
+            const uint32_t *v=box.indices+t*3;
+            for(int k=0;k<3;++k) consistent=consistent && ++half[std::make_pair(v[k],v[(k+1)%3])]==1;
+            volume+=geomlib_vec3_dot(box.vertices[v[0]],
+                geomlib_vec3_cross(box.vertices[v[1]],box.vertices[v[2]]))/6.0;
+        }
+        check(box.triangle_count>100 && consistent && std::fabs(volume-1.0)<1e-5,
+              "refining a box keeps its triangles facing outward");
+        geomlib_trimesh_free(&box);
+    }
+
     if(failures!=0){std::printf("%d refine test(s) failed\n",failures);return 1;}
     std::printf("All refine tests passed\n");
     return 0;

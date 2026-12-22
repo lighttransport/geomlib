@@ -156,7 +156,7 @@ int geomlib_refine_edges(geomlib_trimesh *mesh, float max_edge_length,
                              mesh->vertices[mesh->indices[t1*3+1]],
                              mesh->vertices[mesh->indices[t1*3+2]]);
             set_oriented(mesh->indices+t1*3,b,m,d,ref2,mesh->vertices);
-            set_oriented(mesh->indices+(old_count+1)*3,m,a,d,ref,mesh->vertices);
+            set_oriented(mesh->indices+(old_count+1)*3,m,a,d,ref2,mesh->vertices);
         }
         splits++;
         for (k=0;k<count;++k) {
