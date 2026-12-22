@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -79,6 +80,53 @@ int main(void)
         check(max_disp <= 4.0f * 0.5f + 1e-2f, "miter clamp bounds offset vertices");
         geomlib_offset_result_free(&o2);
         geomlib_polygon2d_free(&thin);
+    }
+
+    /* Round corners: the grown square is the square plus four strips plus the
+     * polygon with that many sides in place of a full circle. */
+    {
+        geomlib_polygon2d sq = square();
+        for (int segments : {4, 16, 64}) {
+            geomlib_offset_result o = geomlib_offset_result_create();
+            check(geomlib_offset_polygon(&sq, 0.5f, segments, &o) == GEOMLIB_MESH_SUCCESS &&
+                  o.count == 1, "round offset succeeds");
+            if (o.count == 1) {
+                double disc = 0.5 * segments * std::sin(2.0 * 3.14159265358979 / segments) * 0.25;
+                check(o.polygons[0].vertex_count == (size_t)segments + 4, "round offset vertex count");
+                check(std::fabs(std::fabs(geomlib_polygon2d_area(&o.polygons[0])) - (3.0 + disc)) < 1e-4,
+                      "round offset area");
+                for (size_t k = 0; k < o.polygons[0].vertex_count; ++k) {
+                    geomlib_vec2 v = o.polygons[0].vertices[k];
+                    float x = std::fmax(std::fmax(-v.x, v.x - 1), 0.0f);
+                    float y = std::fmax(std::fmax(-v.y, v.y - 1), 0.0f);
+                    check(std::fabs(std::sqrt(x*x + y*y) - 0.5f) < 1e-5f, "round offset keeps the distance");
+                }
+            }
+            geomlib_offset_result_free(&o);
+        }
+        /* Shrinking a convex shape opens no corner. */
+        geomlib_offset_result o = geomlib_offset_result_create();
+        geomlib_offset_polygon(&sq, -0.1f, 16, &o);
+        check(o.count == 1 && o.polygons[0].vertex_count == 4 &&
+              std::fabs(std::fabs(geomlib_polygon2d_area(&o.polygons[0])) - 0.64f) < 1e-4f,
+              "shrinking keeps convex corners sharp");
+        geomlib_offset_result_free(&o);
+        geomlib_polygon2d_free(&sq);
+
+        /* An L shape has one inner corner, which opens up when it shrinks. */
+        geomlib_polygon2d ell;
+        geomlib_polygon2d_init(&ell, 6);
+        const float xy[6][2] = {{0,0},{2,0},{2,1},{1,1},{1,2},{0,2}};
+        for (const auto &q : xy) geomlib_polygon2d_add_vertex(&ell, geomlib_vec2_create(q[0], q[1]));
+        o = geomlib_offset_result_create();
+        geomlib_offset_polygon(&ell, -0.2f, 32, &o);
+        /* The sharp result has area 1.56; the arc keeps the corner's missing bit. */
+        double kept = 0.04 - 0.25 * 0.5 * 32 * std::sin(2.0 * 3.14159265358979 / 32) * 0.04;
+        check(o.count == 1 && o.polygons[0].vertex_count == 14 &&
+              std::fabs(std::fabs(geomlib_polygon2d_area(&o.polygons[0])) - (1.56 + kept)) < 1e-4,
+              "shrinking rounds inner corners");
+        geomlib_offset_result_free(&o);
+        geomlib_polygon2d_free(&ell);
     }
 
     if (failures != 0) {

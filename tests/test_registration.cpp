@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -78,6 +79,34 @@ int main(void)
         geomlib_trimesh_free(&bt);
         geomlib_trimesh_free(&bs);
     }
+    /* A box at the wrong size only fits once the scale is estimated too. */
+    for (float size : {0.8f, 1.3f}) {
+        geomlib_trimesh target_box, source_box;
+        geomlib_create_box(&target_box, 2.0f, 0.5f, 1.0f);
+        geomlib_create_box(&source_box, 2.0f, 0.5f, 1.0f);
+        geomlib_mat4 change = geomlib_mat4_identity();
+        float a = 0.1f;
+        change.m[0] = size * cosf(a); change.m[2] = -size * sinf(a);
+        change.m[5] = size;
+        change.m[8] = size * sinf(a); change.m[10] = size * cosf(a);
+        change.m[12] = 0.05f; change.m[13] = -0.03f; change.m[14] = 0.02f;
+        geomlib_transform_mesh(&source_box, &change);
+        geomlib_icp_params ip = geomlib_icp_params_default();
+        ip.max_iterations = 2000;
+        ip.tolerance = 0.0f;
+        geomlib_mat4 found;
+        geomlib_icp_rigid(&source_box, &target_box, &ip, &found);
+        float rigid = sqrtf(found.m[0]*found.m[0] + found.m[1]*found.m[1] + found.m[2]*found.m[2]);
+        check(std::fabs(rigid - 1.0f) < 1e-3f, "without estimate_scale the size stays");
+        ip.estimate_scale = true;
+        float error = geomlib_icp_rigid(&source_box, &target_box, &ip, &found);
+        float scale = sqrtf(found.m[0]*found.m[0] + found.m[1]*found.m[1] + found.m[2]*found.m[2]);
+        std::printf("scaled box %.2f: RMS=%.6f scale=%.4f\n", size, error, scale);
+        check(error < 1e-3f && std::fabs(scale * size - 1.0f) < 1e-2f, "estimate_scale finds the size");
+        geomlib_trimesh_free(&target_box);
+        geomlib_trimesh_free(&source_box);
+    }
+
     if (failures != 0) {
         std::printf("%d registration test(s) failed\n", failures);
         return 1;

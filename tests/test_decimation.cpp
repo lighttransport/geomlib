@@ -215,6 +215,51 @@ static int test_topology_limit() {
     return 0;
 }
 
+/* With movable borders, boundary_weight decides how well the outline survives. */
+static int test_boundary_weight() {
+    const float pi = 3.14159265f;
+    float area[2], total = 0;
+    for (int k = 0; k < 2; k++) {
+        geomlib_trimesh disk = {};
+        geomlib_trimesh_init(&disk, 1 + 8 * 48, 15 * 48);
+        geomlib_trimesh_add_vertex(&disk, {0, 0, 0}, nullptr, nullptr);
+        for (int r = 1; r <= 8; r++)
+            for (int i = 0; i < 48; i++) {
+                float t = 2 * pi * i / 48;
+                geomlib_trimesh_add_vertex(&disk, {r / 8.0f * std::cos(t), r / 8.0f * std::sin(t), 0},
+                                           nullptr, nullptr);
+            }
+        for (uint32_t i = 0; i < 48; i++) {
+            uint32_t j = (i + 1) % 48;
+            geomlib_trimesh_add_triangle(&disk, 0, 1 + i, 1 + j);
+            for (uint32_t r = 0; r < 7; r++) {
+                uint32_t a = 1 + r * 48 + i, b = 1 + r * 48 + j;
+                geomlib_trimesh_add_triangle(&disk, a, a + 48, b + 48);
+                geomlib_trimesh_add_triangle(&disk, a, b + 48, b);
+            }
+        }
+        geomlib_decimation_params params = geomlib_decimation_params_default(0.0f);
+        params.target_triangle_count = 60;
+        params.preserve_boundaries = false;
+        params.boundary_weight = k ? 1000.0f : 0.0f;
+        CHECK(geomlib_decimate_qem(&disk, &params, nullptr) == GEOMLIB_MESH_SUCCESS, "Disk decimation succeeds");
+        /* Signed, so this is the area inside the outline. */
+        area[k] = 0;
+        for (size_t t = 0; t < disk.triangle_count; t++) {
+            geomlib_vec3 a, b, c;
+            geomlib_trimesh_get_triangle_vertices(&disk, t, &a, &b, &c);
+            area[k] += 0.5f * geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a)).z;
+        }
+        total = geomlib_trimesh_surface_area(&disk);
+        geomlib_trimesh_free(&disk);
+    }
+    std::printf("disk area: weight 0 %.4f, weight 1000 %.4f\n", area[0], area[1]);
+    CHECK(area[1] > 0.99f * pi && area[1] < pi, "A weighted border keeps the outline");
+    CHECK(std::fabs(total - area[1]) < 1e-4f, "No triangle folds over");
+    CHECK(area[0] < 0.95f * pi, "Without the weight the outline shrinks");
+    return 0;
+}
+
 int main() {
     std::printf("=== Decimation Test Suite ===\n\n");
     int failures = 0;
@@ -223,6 +268,7 @@ int main() {
     failures += test_error_limit();
     failures += test_large_mesh();
     failures += test_topology_limit();
+    failures += test_boundary_weight();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");
     else std::printf("=== %d TESTS FAILED ===\n", failures);
     return failures;

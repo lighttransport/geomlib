@@ -27,6 +27,10 @@ void geomlib_offset_result_free(geomlib_offset_result *r);
 /*
  * Offset a simple 2D polygon. Positive distance offsets outward, negative
  * inward. The input is given in CCW order.
+ *
+ * With arc_segments > 0, corners that open up are rounded, using that many
+ * segments for a full circle (at most 4096). With 0 they stay sharp, up to four
+ * times the distance away from the original corner.
  */
 int geomlib_offset_polygon(const geomlib_polygon2d *polygon,
                            float distance,

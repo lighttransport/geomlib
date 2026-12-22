@@ -573,6 +573,20 @@ int geomlib_gaussians_to_pointcloud(
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Columns of the rotation matrix of a quaternion w, x, y, z of any length. */
+static void quaternion_axes(const float *q, geomlib_vec3 axis[3]) {
+    double w = q[0], x = q[1], y = q[2], z = q[3];
+    double norm = w * w + x * x + y * y + z * z;
+    if (!isfinite(norm) || !(norm > 0.0)) return;
+    double s = 2.0 / norm;
+    axis[0] = geomlib_vec3_create((float)(1 - s * (y * y + z * z)), (float)(s * (x * y + w * z)),
+                                  (float)(s * (x * z - w * y)));
+    axis[1] = geomlib_vec3_create((float)(s * (x * y - w * z)), (float)(1 - s * (x * x + z * z)),
+                                  (float)(s * (y * z + w * x)));
+    axis[2] = geomlib_vec3_create((float)(s * (x * z + w * y)), (float)(s * (y * z - w * x)),
+                                  (float)(1 - s * (x * x + y * y)));
+}
+
 int geomlib_gaussians_sample_points(
     const float *positions,
     const float *scales,
@@ -581,7 +595,6 @@ int geomlib_gaussians_sample_points(
     int samples_per,
     geomlib_pointcloud *output
 ) {
-    (void)rotations;
     if (!positions || !output || samples_per < 1) {
         return GEOMLIB_MESH_ERROR_INVALID;
     }
@@ -599,11 +612,10 @@ int geomlib_gaussians_sample_points(
             positions[i * 3 + 2]
         );
 
-        // Use scale or default radius
-        float radius = 0.1f;
-        if (scales) {
-            radius = (scales[i * 3 + 0] + scales[i * 3 + 1] + scales[i * 3 + 2]) / 3.0f;
-        }
+        geomlib_vec3 scale = {0.1f, 0.1f, 0.1f};
+        if (scales) scale = geomlib_vec3_create(scales[i * 3], scales[i * 3 + 1], scales[i * 3 + 2]);
+        geomlib_vec3 axis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        if (rotations) quaternion_axes(rotations + i * 4, axis);
 
         // Sample points around Gaussian center
         for (int s = 0; s < samples_per; s++) {
@@ -615,10 +627,10 @@ int geomlib_gaussians_sample_points(
             float y = sinf(phi) * sinf(theta);
             float z = cosf(phi);
 
-            // Scale by Gaussian radius (use smaller radius for surface points)
-            float r = radius * 0.5f;
-
-            geomlib_vec3 offset = geomlib_vec3_create(x * r, y * r, z * r);
+            // Half the scale, to stay close to the surface
+            geomlib_vec3 offset = geomlib_vec3_mul(axis[0], x * scale.x * 0.5f);
+            offset = geomlib_vec3_add(offset, geomlib_vec3_mul(axis[1], y * scale.y * 0.5f));
+            offset = geomlib_vec3_add(offset, geomlib_vec3_mul(axis[2], z * scale.z * 0.5f));
             geomlib_vec3 point = geomlib_vec3_add(center, offset);
 
             geomlib_pointcloud_add_point(output, point, NULL, 1.0f);

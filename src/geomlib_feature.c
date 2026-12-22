@@ -31,7 +31,7 @@ static float rad_to_deg(float rad) {
 geomlib_feature_params geomlib_feature_params_default(void) {
     geomlib_feature_params params;
     params.sharp_angle_threshold = 30.0f;       /* 30 degrees */
-    params.detect_ridges_valleys = true;
+    params.detect_ridges_valleys = false;
     params.curvature_threshold = 0.1f;
     params.detect_corners = true;
     params.min_corner_edges = 3;
@@ -602,6 +602,52 @@ finish:
  * Main Feature Detection
  * ============================================================================ */
 
+static bool long_enough(const geomlib_trimesh *mesh, const geomlib_feature_edge *edge,
+                        float min_length) {
+    return !(min_length > 0.0f) || geomlib_vec3_length(geomlib_vec3_sub(
+        mesh->vertices[edge->v0], mesh->vertices[edge->v1])) >= min_length;
+}
+
+static uint64_t feature_edge_key(const geomlib_feature_edge *edge) {
+    uint32_t a = edge->v0 < edge->v1 ? edge->v0 : edge->v1;
+    uint32_t b = edge->v0 < edge->v1 ? edge->v1 : edge->v0;
+    return (uint64_t)a << 32 | b;
+}
+
+static int compare_edge_keys(const void *left, const void *right) {
+    uint64_t a = *(const uint64_t*)left, b = *(const uint64_t*)right;
+    return (a > b) - (a < b);
+}
+
+/* Add the interior ridges and valleys that are not in the list yet. Leaves the
+ * list alone if memory runs out. */
+static void append_ridges_valleys(const geomlib_trimesh *mesh, const geomlib_feature_params *params,
+                                  geomlib_features *features) {
+    geomlib_mesh_curvature curvature = geomlib_curvature_create(mesh->vertex_count);
+    geomlib_feature_edge *found = NULL, *all = NULL;
+    size_t count = 0, known = features->edge_count;
+    uint64_t *keys = malloc((known ? known : 1) * sizeof(*keys));
+    if (!keys || !curvature.curvatures ||
+        geomlib_compute_curvature(mesh, &curvature) != GEOMLIB_MESH_SUCCESS) goto done;
+    found = geomlib_detect_ridges_valleys(mesh, &curvature, params->curvature_threshold, &count);
+    if (!found || !count) goto done;
+    all = realloc(features->edges, (known + count) * sizeof(*all));
+    if (!all) goto done;
+    features->edges = all;
+    for (size_t i = 0; i < known; i++) keys[i] = feature_edge_key(&all[i]);
+    qsort(keys, known, sizeof(*keys), compare_edge_keys);
+    for (size_t i = 0; i < count; i++) {
+        uint64_t key = feature_edge_key(&found[i]);
+        if (found[i].face1 == UINT32_MAX || !long_enough(mesh, &found[i], params->min_edge_length) ||
+            (known && bsearch(&key, keys, known, sizeof(*keys), compare_edge_keys))) continue;
+        all[features->edge_count++] = found[i];
+    }
+done:
+    free(keys);
+    free(found);
+    geomlib_curvature_free(&curvature);
+}
+
 geomlib_features geomlib_detect_features(
     const geomlib_trimesh *mesh,
     const geomlib_feature_params *params
@@ -623,6 +669,7 @@ geomlib_features geomlib_detect_features(
     for (size_t i = 0; i < sharp_count; ++i) {
         if (!params->mark_boundaries &&
             sharp_edges[i].type == GEOMLIB_FEATURE_BOUNDARY) continue;
+        if (!long_enough(mesh, &sharp_edges[i], params->min_edge_length)) continue;
         sharp_edges[kept++] = sharp_edges[i];
     }
 
@@ -635,6 +682,8 @@ geomlib_features geomlib_detect_features(
             mesh, features.edges, features.edge_count,
             params->min_corner_edges, &features.vertex_count);
     }
+
+    if (params->detect_ridges_valleys) append_ridges_valleys(mesh, params, &features);
 
     /* Extract feature curves */
     geomlib_extract_feature_curves(

@@ -33,7 +33,9 @@ typedef struct geomlib_decimation_params {
     bool preserve_boundaries;   /* Preserve mesh boundaries */
     bool preserve_topology;     /* Keep holes, borders and parts as they are, and manifold meshes
                                  * manifold. May stop before the target is reached. */
-    float boundary_weight;      /* Weight multiplier for boundary edges (default: 1000.0) */
+    float boundary_weight;      /* How strongly borders keep their shape when preserve_boundaries
+                                 * is off (default: 1000, 0 = not at all). Multiplies the error
+                                 * of moving a border, also where max_error is checked. */
 } geomlib_decimation_params;
 
 /* Decimation statistics */

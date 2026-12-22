@@ -17,7 +17,8 @@ loops at their intersections into simple output loops.
 ## API / constraints
 
 `geomlib_offset_polygon(polygon, distance, arc_segments, out)`; `arc_segments`
-is reserved for future round joins. C11, wasm32 safe.
+rounds the corners that open up (outer corners when growing, inner ones when
+shrinking), using that many segments per full circle; 0 keeps them sharp. C11, wasm32 safe.
 
 ## Acceptance
 

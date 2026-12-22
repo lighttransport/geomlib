@@ -145,6 +145,7 @@ typedef struct qem_state {
     uint8_t *parked;            /* per vertex: has edges that could not collapse */
     uint8_t *boundary;          /* per vertex: 0, 1 or QEM_UNKNOWN */
     size_t live_triangles;
+    bool weighted_borders;      /* flat faces could fold over the fixed outline */
 } qem_state;
 
 enum { QEM_UNKNOWN = 2 };
@@ -223,6 +224,43 @@ static bool qem_keeps_topology(qem_state *s, uint32_t a, uint32_t b, size_t face
     return true;
 }
 
+/* Whether moving a and b to `target` turns one of the remaining faces over. */
+static bool qem_turns_face(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 target) {
+    uint32_t ends[2] = {a, b};
+    for (int k = 0; k < 2; k++)
+        for (uint32_t c = s->table.first[ends[k]]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+            uint32_t v = s->mesh->indices[geomlib_corner_next(c)];
+            uint32_t w = s->mesh->indices[geomlib_corner_prev(c)];
+            if (v == ends[1 - k] || w == ends[1 - k]) continue;
+            geomlib_vec3 p = s->mesh->vertices[v], side = geomlib_vec3_sub(s->mesh->vertices[w], p);
+            geomlib_vec3 before = geomlib_vec3_cross(
+                side, geomlib_vec3_sub(s->mesh->vertices[ends[k]], p));
+            geomlib_vec3 after = geomlib_vec3_cross(side, geomlib_vec3_sub(target, p));
+            if (geomlib_vec3_length(before) > 0.0f && !(geomlib_vec3_dot(before, after) > 0.0f))
+                return true;
+        }
+    return false;
+}
+
+/* If collapsing to `target` would turn a face over, look for another position
+ * that is as good: on flat ground many are. */
+static bool qem_avoid_folds(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 *target,
+                            double *cost) {
+    if (!qem_turns_face(s, a, b, *target)) return true;
+    geomlib_vec3 p = s->mesh->vertices[a], q = s->mesh->vertices[b], side = geomlib_vec3_sub(p, q);
+    geomlib_vec3 candidates[3] = {p, q, geomlib_vec3_mul(geomlib_vec3_add(p, q), 0.5f)};
+    geomlib_quadric sum = geomlib_quadric_add(s->quadrics[a], s->quadrics[b]);
+    double limit = *cost + 1e-6 * geomlib_vec3_dot(side, side);
+    for (int i = 0; i < 3; i++) {
+        double value = geomlib_quadric_error(sum, candidates[i]);
+        if (!(value <= limit) || qem_turns_face(s, a, b, candidates[i])) continue;
+        *target = candidates[i];
+        *cost = value > 0.0 ? value : 0.0;
+        return true;
+    }
+    return false;
+}
+
 static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
     uint32_t halves[2];
     size_t faces = geomlib_corners_edge(&s->table, s->mesh->indices, a, b, halves);
@@ -243,7 +281,8 @@ static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *
         *b = entry.data[1];
         if (!geomlib_corners_edge(&s->table, s->mesh->indices, *a, *b, halves)) continue;
         if (!qem_edge_cost(s, *a, *b, target, cost) || *cost != entry.key) continue;
-        if (qem_can_collapse(s, *a, *b)) return true;
+        if (qem_can_collapse(s, *a, *b) &&
+            (!s->weighted_borders || qem_avoid_folds(s, *a, *b, target, cost))) return true;
         s->parked[*a] = s->parked[*b] = 1;
     }
     return false;
@@ -352,6 +391,33 @@ static void qem_free(qem_state *s) {
     memset(s, 0, sizeof(*s));
 }
 
+/* Give every border edge a plane through it at a right angle to its face, so that
+ * pulling the border inward costs weight times the squared distance. */
+static bool qem_add_border_planes(const geomlib_trimesh *mesh, float weight,
+                                  geomlib_quadric *quadrics) {
+    const uint32_t *indices = mesh->indices;
+    geomlib_corners table = {0};
+    float scale = sqrtf(weight);
+    if (!geomlib_corners_build(&table, indices, mesh->triangle_count, mesh->vertex_count)) {
+        geomlib_corners_free(&table);
+        return false;
+    }
+    for (uint32_t c = 0; c < mesh->triangle_count * 3; c++) {
+        uint32_t a = indices[c], b = indices[geomlib_corner_next(c)], halves[2];
+        if (a == b || geomlib_corners_edge(&table, indices, a, b, halves) != 1) continue;
+        geomlib_vec3 p = mesh->vertices[a], along = geomlib_vec3_sub(mesh->vertices[b], p);
+        geomlib_vec3 face = geomlib_vec3_cross(
+            along, geomlib_vec3_sub(mesh->vertices[indices[geomlib_corner_prev(c)]], p));
+        geomlib_vec3 n = geomlib_vec3_mul(
+            geomlib_vec3_normalize(geomlib_vec3_cross(along, geomlib_vec3_normalize(face))), scale);
+        geomlib_quadric plane = geomlib_quadric_from_plane(n.x, n.y, n.z, -geomlib_vec3_dot(n, p));
+        quadrics[a] = geomlib_quadric_add(quadrics[a], plane);
+        quadrics[b] = geomlib_quadric_add(quadrics[b], plane);
+    }
+    geomlib_corners_free(&table);
+    return true;
+}
+
 int geomlib_decimate_qem(
     geomlib_trimesh *mesh,
     const geomlib_decimation_params *params,
@@ -412,11 +478,19 @@ int geomlib_decimate_qem(
         quadrics[i2] = geomlib_quadric_add(quadrics[i2], plane);
     }
 
+    bool weighted_borders = !params->preserve_boundaries && params->boundary_weight > 0.0f &&
+                            isfinite(params->boundary_weight);
+    if (weighted_borders && !qem_add_border_planes(mesh, params->boundary_weight, quadrics)) {
+        free(quadrics); free(removed);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+
     size_t collapsed = 0;
     double error_sum = 0.0;
     qem_state state = {0};
     state.mesh = mesh;
     state.params = params;
+    state.weighted_borders = weighted_borders;
     state.quadrics = quadrics;
     state.mark = calloc(mesh->vertex_count, sizeof(*state.mark));
     state.ring = malloc(mesh->vertex_count * sizeof(*state.ring));

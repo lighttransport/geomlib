@@ -589,6 +589,24 @@ static int test_hole_planarity() {
     return 0;
 }
 
+static int test_gaussian_samples() {
+    /* Turned 90 degrees around z, so the long axis points along y. */
+    const float position[3] = {1, 2, 3}, scale[3] = {0.4f, 0.2f, 0.1f}, turn[4] = {3, 0, 0, 3};
+    geomlib_pointcloud cloud = {};
+    int bad = geomlib_gaussians_sample_points(position, scale, turn, 1, 500, &cloud) != GEOMLIB_MESH_SUCCESS;
+    float reach = 0;
+    for (size_t i = 0; i < cloud.point_count; i++) {
+        geomlib_vec3 p = geomlib_vec3_sub(cloud.points[i], geomlib_vec3{1, 2, 3});
+        float r = p.y * p.y / 0.04f + p.x * p.x / 0.01f + p.z * p.z / 0.0025f;
+        if (fabsf(r - 1.0f) > 1e-3f) bad = 1;
+        reach = fmaxf(reach, fabsf(p.y));
+    }
+    if (cloud.point_count != 500 || reach < 0.18f) bad = 1;
+    printf("%s: Gaussian samples lie on the rotated ellipsoid\n", bad ? "FAIL" : "PASS");
+    geomlib_pointcloud_free(&cloud);
+    return bad;
+}
+
 int main() {
     printf("=== Advanced Features Test Suite ===\n\n");
 
@@ -604,6 +622,7 @@ int main() {
     failures += test_surface_reconstruction();
     failures += test_pointcloud_preprocessing();
     failures += test_sdf_operations();
+    failures += test_gaussian_samples();
     
     printf("\n");
     if (failures == 0) {

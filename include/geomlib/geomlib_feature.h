@@ -67,12 +67,13 @@ typedef struct geomlib_feature_params {
     float sharp_angle_threshold;    /* Smallest angle between the normals of adjacent faces (degrees, typical: 30-60) */
 
     /* Ridge/valley detection */
-    bool detect_ridges_valleys;
-    float curvature_threshold;       /* Minimum curvature for ridge/valley */
+    bool detect_ridges_valleys;      /* Also list strongly curved interior edges that are not sharp
+                                      * (default false) */
+    float curvature_threshold;       /* Smallest curvature of a ridge or valley, in 1 / length */
 
     /* Corner detection */
     bool detect_corners;
-    uint32_t min_corner_edges;       /* Minimum sharp edges for corner (typical: 3) */
+    uint32_t min_corner_edges;       /* Minimum sharp or boundary edges for corner (typical: 3) */
 
     /* Boundary handling */
     bool mark_boundaries;            /* Mark boundary edges as features */

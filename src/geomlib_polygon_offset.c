@@ -13,6 +13,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -131,23 +132,54 @@ static int split_loops(geomlib_vec2 *v, size_t n, geomlib_offset_result *out)
     return rc;
 }
 
+enum { MAX_ARC_SEGMENTS = 4096 };
+
+/* Where the offset edges leave a gap, fill it with an arc around the corner. The
+ * unit vectors `in` and `out_dir` run along the edges before and after it.
+ * Returns the number of points written, 0 if there is no gap. */
+static size_t round_corner(geomlib_vec2 corner, geomlib_vec2 in, geomlib_vec2 out_dir,
+                           float distance, int segments, geomlib_vec2 *points)
+{
+    double turn = atan2((double)in.x*out_dir.y - (double)in.y*out_dir.x,
+                        (double)in.x*out_dir.x + (double)in.y*out_dir.y);
+    double steps;
+    size_t k, count;
+    if (turn*distance <= 0.0 || fabs(turn) < 1e-6) return 0;
+    steps = ceil(fabs(turn)/(2.0*3.14159265358979323846)*segments - 1e-6);
+    count = steps > 1.0 ? (size_t)steps : 1;
+    for (k = 0; k <= count; ++k) {
+        double angle = turn*(double)k/(double)count, c = cos(angle), s = sin(angle);
+        /* The normal of `in` that points outward, turned by the angle. */
+        points[k].x = (float)(corner.x + distance*(c*in.y + s*in.x));
+        points[k].y = (float)(corner.y + distance*(s*in.y - c*in.x));
+    }
+    return count + 1;
+}
+
 int geomlib_offset_polygon(const geomlib_polygon2d *polygon,
                            float distance,
                            int arc_segments,
                            geomlib_offset_result *out)
 {
-    size_t n, i;
+    size_t n, i, count = 0, capacity;
     line *lines;
     geomlib_vec2 *result;
     float signed_dist;
-    (void)arc_segments;
+    int degenerate = 0;
 
     if (!polygon || !out || !polygon->vertices || polygon->vertex_count < 3 ||
         !isfinite(distance))
         return GEOMLIB_MESH_ERROR_INVALID;
     n = polygon->vertex_count;
     lines = (line *)malloc(n*sizeof(line));
-    result = (geomlib_vec2 *)malloc(n*sizeof(geomlib_vec2));
+    /* A corner turns by at most half a circle. */
+    if (arc_segments > MAX_ARC_SEGMENTS) arc_segments = MAX_ARC_SEGMENTS;
+    capacity = arc_segments > 0 ? n*((size_t)arc_segments/2 + 3) : n;
+    if (arc_segments > 0 && n > SIZE_MAX/sizeof(line)/(MAX_ARC_SEGMENTS/2 + 3)) {
+        free(lines);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    result = (geomlib_vec2 *)malloc(capacity*sizeof(geomlib_vec2));
     if (!lines || !result) {
         free(lines); free(result);
         return GEOMLIB_MESH_ERROR_MEMORY;
@@ -165,6 +197,7 @@ int geomlib_offset_polygon(const geomlib_polygon2d *polygon,
         if (len < 1e-9f) {
             lines[i].p = p;
             lines[i].d = geomlib_vec2_create(1,0);
+            degenerate = 1;
             continue;
         }
         inward = geomlib_vec2_create(-e.y/len, e.x/len);
@@ -172,26 +205,26 @@ int geomlib_offset_polygon(const geomlib_polygon2d *polygon,
         lines[i].d = geomlib_vec2_create(e.x/len, e.y/len);
     }
     for (i = 0; i < n; ++i) {
-        geomlib_vec2 fallback = geomlib_vec2_mul(
-            geomlib_vec2_add(lines[i].p, lines[(i+1)%n].p), 0.5f);
-        result[i] = line_intersection(lines[(i+n-1)%n], lines[i], fallback);
-    }
-
-    /* Clamp long miters so spikes cannot grow unbounded. */
-    {
-        float max_miter = fabsf(distance)*4.0f + 1e-3f;
-        for (i = 0; i < n; ++i) {
-            geomlib_vec2 d = geomlib_vec2_sub(result[i], polygon->vertices[i]);
-            float m = sqrtf(d.x*d.x + d.y*d.y);
-            if (m > max_miter) {
-                result[i] = geomlib_vec2_add(polygon->vertices[i],
-                    geomlib_vec2_mul(d, max_miter/m));
-            }
+        const line *before = &lines[(i+n-1)%n], *after = &lines[i];
+        geomlib_vec2 corner = polygon->vertices[i], v, d;
+        /* Clamp long miters so spikes cannot grow unbounded. */
+        float max_miter = fabsf(distance)*4.0f + 1e-3f, m;
+        if (arc_segments > 0 && !degenerate) {
+            size_t added = round_corner(corner, before->d, after->d, distance, arc_segments,
+                                        result + count);
+            count += added;
+            if (added) continue;
         }
+        v = line_intersection(*before, *after, geomlib_vec2_mul(
+            geomlib_vec2_add(lines[i].p, lines[(i+1)%n].p), 0.5f));
+        d = geomlib_vec2_sub(v, corner);
+        m = sqrtf(d.x*d.x + d.y*d.y);
+        if (m > max_miter) v = geomlib_vec2_add(corner, geomlib_vec2_mul(d, max_miter/m));
+        result[count++] = v;
     }
 
     {
-        int rc = split_loops(result, n, out);
+        int rc = split_loops(result, count, out);
         free(lines); free(result);
         return rc;
     }

@@ -81,6 +81,21 @@ static geomlib_mat3 fit_rotation(const geomlib_vec3 *a, const geomlib_vec3 *b, s
     return r;
 }
 
+/* Horn's symmetric scale: the ratio of the spreads of the two centered sets.
+ * Unlike the least-squares scale it is not biased toward shrinking when the
+ * pairs are inexact. */
+static float fit_scale(const geomlib_vec3 *a, const geomlib_vec3 *b, size_t n)
+{
+    double aa = 0.0, bb = 0.0, scale;
+    size_t i;
+    for (i = 0; i < n; ++i) {
+        aa += (double)a[i].x*a[i].x + (double)a[i].y*a[i].y + (double)a[i].z*a[i].z;
+        bb += (double)b[i].x*b[i].x + (double)b[i].y*b[i].y + (double)b[i].z*b[i].z;
+    }
+    scale = aa > 0.0 && bb > 0.0 ? sqrt(bb/aa) : 1.0;
+    return isfinite(scale) ? (float)scale : 1.0f;
+}
+
 float geomlib_icp_rigid(const geomlib_trimesh *source,
                         const geomlib_trimesh *target,
                         const geomlib_icp_params *params,
@@ -109,6 +124,7 @@ float geomlib_icp_rigid(const geomlib_trimesh *source,
         geomlib_vec3 *a = NULL, *b = NULL;
         size_t count = 0, i;
         geomlib_mat3 r;
+        float scale = 1.0f;
         geomlib_vec3 ca = {0,0,0}, cb = {0,0,0};
         a = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
         b = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
@@ -136,11 +152,13 @@ float geomlib_icp_rigid(const geomlib_trimesh *source,
             b[i] = geomlib_vec3_sub(b[i], cb);
         }
         r = fit_rotation(a, b, count);
+        if (params && params->estimate_scale) scale = fit_scale(a, b, count);
         free(a); free(b);
 
-        /* Compose total = Translate(cb) * R * Translate(-ca) * total. */
+        /* step = Translate(cb) * scale * R * Translate(-ca) */
         {
             geomlib_mat4 step = geomlib_mat4_identity();
+            for (i = 0; i < 9; ++i) r.m[i] *= scale;
             step.m[0]=r.m[0]; step.m[1]=r.m[1]; step.m[2]=r.m[2];
             step.m[4]=r.m[3]; step.m[5]=r.m[4]; step.m[6]=r.m[5];
             step.m[8]=r.m[6]; step.m[9]=r.m[7]; step.m[10]=r.m[8];
@@ -148,17 +166,7 @@ float geomlib_icp_rigid(const geomlib_trimesh *source,
             step.m[13]=cb.y - (r.m[1]*ca.x + r.m[4]*ca.y + r.m[7]*ca.z);
             step.m[14]=cb.z - (r.m[2]*ca.x + r.m[5]*ca.y + r.m[8]*ca.z);
             total = geomlib_mat4_mul(step, total);
-        }
-        /* Apply step to the working source. */
-        {
-            geomlib_mat4 step = geomlib_mat4_identity();
-            step.m[0]=r.m[0]; step.m[1]=r.m[1]; step.m[2]=r.m[2];
-            step.m[4]=r.m[3]; step.m[5]=r.m[4]; step.m[6]=r.m[5];
-            step.m[8]=r.m[6]; step.m[9]=r.m[7]; step.m[10]=r.m[8];
-            step.m[12]=cb.x - (r.m[0]*ca.x + r.m[3]*ca.y + r.m[6]*ca.z);
-            step.m[13]=cb.y - (r.m[1]*ca.x + r.m[4]*ca.y + r.m[7]*ca.z);
-            step.m[14]=cb.z - (r.m[2]*ca.x + r.m[5]*ca.y + r.m[8]*ca.z);
-            for (size_t i = 0; i < n; ++i) {
+            for (i = 0; i < n; ++i) {
                 geomlib_vec4 p = geomlib_mat4_mul_vec4(step,
                     geomlib_vec4_create(src[i].x, src[i].y, src[i].z, 1.0f));
                 src[i] = geomlib_vec3_create(p.x, p.y, p.z);

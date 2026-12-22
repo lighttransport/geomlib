@@ -791,7 +791,7 @@ add_test(NAME test_tangent COMMAND test_tangent)
 
 add_executable(test_remeshing test_remeshing.cpp)
 target_link_libraries(test_remeshing PRIVATE geomlib)
-geomlib_add_grouped_test(test_remeshing coarsen refine adaptive small_target)
+geomlib_add_grouped_test(test_remeshing coarsen refine adaptive small_target options)
 
 add_executable(test_healing test_healing.cpp)
 target_link_libraries(test_healing PRIVATE geomlib)

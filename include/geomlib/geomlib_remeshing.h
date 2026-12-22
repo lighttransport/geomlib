@@ -60,16 +60,20 @@ typedef struct geomlib_remeshing_params {
     int iterations;
 
     /* Feature preservation */
-    float feature_angle;         /* Dihedral angle threshold in degrees */
+    float feature_angle;         /* Smoothing keeps edges in place where the face normals differ by
+                                  * more than this (degrees, <= 0 = none). Splitting and
+                                  * collapsing ignore it. */
     bool preserve_boundaries;    /* Preserve mesh boundaries */
 
     /* Projection */
-    bool project_to_surface;     /* Project vertices back to original surface */
+    bool project_to_surface;     /* Put vertices back on the original surface (default false) */
 
     /* Advanced parameters */
-    float split_threshold;       /* Edge split if length > split_threshold * target */
-    float collapse_threshold;    /* Edge collapse if length < collapse_threshold * target */
-    int smoothing_iterations;    /* Tangential smoothing iterations per remesh iteration */
+    float split_threshold;       /* Edge split if length > split_threshold * target (<= 0 = 4/3) */
+    float collapse_threshold;    /* Edge collapse if length < collapse_threshold * target
+                                  * (<= 0 = 4/5); must be below split_threshold */
+    int smoothing_iterations;    /* Rounds of smoothing within the surface after splitting and
+                                  * collapsing (default 0) */
 } geomlib_remeshing_params;
 
 /* Default parameters */

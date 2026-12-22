@@ -231,12 +231,12 @@ int geomlib_gaussians_to_pointcloud(
 /**
  * Sample surface points from Gaussian splats
  *
- * Generates additional points by sampling from Gaussian distributions.
+ * Generates additional points on the ellipsoid at half the scale of each Gaussian.
  * Useful for denser reconstruction.
  *
  * @param positions     Gaussian centers (xyz)
- * @param scales        Gaussian scales (3 per Gaussian, can be NULL for uniform)
- * @param rotations     Gaussian rotations (4 quaternion components, can be NULL)
+ * @param scales        Scales along the Gaussian's own axes (3 per Gaussian, NULL for 0.1)
+ * @param rotations     Rotations of those axes (quaternions w, x, y, z of any length, can be NULL)
  * @param count         Number of Gaussians
  * @param samples_per   Number of samples per Gaussian
  * @param output        Output point cloud

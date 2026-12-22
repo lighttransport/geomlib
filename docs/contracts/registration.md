@@ -14,7 +14,8 @@ Iterated closest point: for each source vertex find the closest target surface
 point with the BVH, fit a rigid transform via Horn's symmetric 4x4 quaternion
 matrix and the existing symmetric eigensolver, and iterate until the RMS
 change is below tolerance. Parameters: max iterations, RMS tolerance, optional
-correspondence-distance cutoff. Returns the final RMS and a column-major 4x4
+correspondence-distance cutoff, and optionally a uniform scale (Horn's
+symmetric form). Returns the final RMS and a column-major 4x4
 transform.
 
 ## API / constraints

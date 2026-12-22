@@ -20,7 +20,10 @@
 #include "geomlib/geomlib_remesh_split.h"
 #include "geomlib/geomlib_remesh_collapse.h"
 #include "geomlib/geomlib_healing.h"
+#include "geomlib/geomlib_bvh.h"
+#include "geomlib_corners.h"
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <float.h>
@@ -87,7 +90,7 @@ geomlib_remeshing_params geomlib_remeshing_params_default(
     params.project_to_surface = false;
     params.split_threshold = 4.0f / 3.0f;
     params.collapse_threshold = 4.0f / 5.0f;
-    params.smoothing_iterations = 1;
+    params.smoothing_iterations = 0;
     return params;
 }
 
@@ -107,10 +110,125 @@ static float max_edge_length(const geomlib_trimesh *mesh) {
     return mx;
 }
 
+static geomlib_vec3 face_normal(const geomlib_trimesh *mesh, uint32_t t, uint32_t moved,
+                                geomlib_vec3 position)
+{
+    geomlib_vec3 p[3];
+    int k;
+    for (k = 0; k < 3; k++) {
+        uint32_t v = mesh->indices[t * 3 + k];
+        p[k] = v == moved ? position : mesh->vertices[v];
+    }
+    return geomlib_vec3_cross(geomlib_vec3_sub(p[1], p[0]), geomlib_vec3_sub(p[2], p[0]));
+}
+
+/* Move v to `position`, unless that would turn one of its triangles over. */
+static void move_vertex(geomlib_trimesh *mesh, const geomlib_corners *table, uint32_t v,
+                        geomlib_vec3 position)
+{
+    uint32_t c;
+    for (c = table->first[v]; c != GEOMLIB_NO_CORNER; c = table->next[c]) {
+        geomlib_vec3 before = face_normal(mesh, c / 3, v, mesh->vertices[v]);
+        geomlib_vec3 after = face_normal(mesh, c / 3, v, position);
+        if (geomlib_vec3_length(before) > 0.0f && !(geomlib_vec3_dot(before, after) > 0.0f)) return;
+    }
+    mesh->vertices[v] = position;
+}
+
+/* Where the average of the neighbors pulls v within its tangent plane. */
+static geomlib_vec3 smoothed_position(const geomlib_trimesh *mesh, const geomlib_corners *table,
+                                      uint32_t v)
+{
+    geomlib_vec3 p = mesh->vertices[v], sum = {0, 0, 0}, normal = {0, 0, 0}, pull;
+    uint32_t c, count = 0;
+    for (c = table->first[v]; c != GEOMLIB_NO_CORNER; c = table->next[c]) {
+        sum = geomlib_vec3_add(sum, mesh->vertices[mesh->indices[geomlib_corner_next(c)]]);
+        sum = geomlib_vec3_add(sum, mesh->vertices[mesh->indices[geomlib_corner_prev(c)]]);
+        normal = geomlib_vec3_add(normal, face_normal(mesh, c / 3, v, p));
+        count += 2;
+    }
+    if (!count || !(geomlib_vec3_length(normal) > 0.0f)) return p;
+    normal = geomlib_vec3_normalize(normal);
+    pull = geomlib_vec3_sub(geomlib_vec3_mul(sum, 1.0f / (float)count), p);
+    pull = geomlib_vec3_sub(pull, geomlib_vec3_mul(normal, geomlib_vec3_dot(pull, normal)));
+    return geomlib_vec3_add(p, geomlib_vec3_mul(pull, 0.5f));
+}
+
+enum { ON_BORDER = 1, ON_FEATURE = 2 };
+
+/* Smooth within the surface, keeping borders and sharp edges in place, and put
+ * the vertices back on the original surface if bvh is given. */
+static int relax_vertices(geomlib_trimesh *mesh, const geomlib_remeshing_params *params,
+                          const geomlib_bvh *bvh)
+{
+    geomlib_corners table;
+    unsigned char *kind;
+    float limit = params->feature_angle > 0.0f
+        ? cosf(params->feature_angle * (float)M_PI / 180.0f) : -2.0f;
+    uint32_t c, v;
+    int i;
+
+    if (mesh->triangle_count == 0) return GEOMLIB_MESH_SUCCESS;
+    memset(&table, 0, sizeof(table));
+    kind = (unsigned char*)calloc(mesh->vertex_count, 1);
+    if (!kind || !geomlib_corners_build(&table, mesh->indices, mesh->triangle_count,
+                                        mesh->vertex_count)) {
+        free(kind);
+        geomlib_corners_free(&table);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (c = 0; c < mesh->triangle_count * 3; c++) {
+        uint32_t a = mesh->indices[c], b = mesh->indices[geomlib_corner_next(c)], halves[2];
+        unsigned char edge = 0;
+        if (a == b) continue;
+        if (geomlib_corners_edge(&table, mesh->indices, a, b, halves) != 2) {
+            edge = ON_BORDER;
+        } else {
+            geomlib_vec3 n0 = face_normal(mesh, halves[0] / 3, a, mesh->vertices[a]);
+            geomlib_vec3 n1 = face_normal(mesh, halves[1] / 3, a, mesh->vertices[a]);
+            if (geomlib_vec3_dot(geomlib_vec3_normalize(n0), geomlib_vec3_normalize(n1)) < limit)
+                edge = ON_FEATURE;
+        }
+        kind[a] |= edge;
+        kind[b] |= edge;
+    }
+    /* One more round than asked for only projects. */
+    for (i = 0; i < params->smoothing_iterations || (bvh && i <= params->smoothing_iterations); i++) {
+        int smooth = i < params->smoothing_iterations;
+        for (v = 0; v < mesh->vertex_count; v++) {
+            geomlib_vec3 position = mesh->vertices[v], closest;
+            float distance;
+            if (smooth && kind[v]) continue;
+            if ((kind[v] & ON_BORDER) && params->preserve_boundaries) continue;
+            if (smooth) position = smoothed_position(mesh, &table, v);
+            if (bvh && geomlib_bvh_closest_point(bvh, position, &closest, &distance, NULL))
+                position = closest;
+            move_vertex(mesh, &table, v, position);
+        }
+        if (!smooth) break;
+    }
+    free(kind);
+    geomlib_corners_free(&table);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Positions and triangles only. */
+static int copy_surface(const geomlib_trimesh *mesh, geomlib_trimesh *copy)
+{
+    int rc = geomlib_trimesh_init(copy, mesh->vertex_count, mesh->triangle_count);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    memcpy(copy->vertices, mesh->vertices, mesh->vertex_count * sizeof(*mesh->vertices));
+    memcpy(copy->indices, mesh->indices, mesh->triangle_count * 3 * sizeof(*mesh->indices));
+    copy->vertex_count = mesh->vertex_count;
+    copy->triangle_count = mesh->triangle_count;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 /* Adapter: uniform-or-adaptive remesh via the split/coarsen primitives.
  *
- * Splits edges longer than 4/3 * target and collapses edges shorter than
- * 4/5 * target, the standard incremental-remeshing band. For
+ * Splits edges longer than split_threshold * target (4/3 by default) and
+ * collapses edges shorter than collapse_threshold * target (4/5), the standard
+ * incremental-remeshing band. For
  * GEOMLIB_REMESH_ADAPTIVE the target is approximated by the midpoint of the
  * requested [min, max] range; the primitives have no per-region sizing, so the
  * result is uniform. Both primitives bound their work by a pass budget and
@@ -123,8 +241,8 @@ static float max_edge_length(const geomlib_trimesh *mesh) {
  * that estimate (plus a floor and a hard cap), and refine_edges() stops early
  * once no edge exceeds its threshold, so overshooting is harmless.
  *
- * The former feature_angle / project_to_surface parameters are ignored;
- * geometry is only modified locally by split/collapse. */
+ * Smoothing and projection follow at the end, if asked for. Splitting and
+ * collapsing do not look at feature_angle. */
 int geomlib_remesh(
     geomlib_trimesh *mesh,
     const geomlib_remeshing_params *params
@@ -133,6 +251,10 @@ int geomlib_remesh(
     double ratio, need;
     double budget;
     int passes;
+    float split, collapse;
+    geomlib_trimesh original;
+    geomlib_bvh bvh;
+    int project, rc = GEOMLIB_MESH_SUCCESS;
 
     if (!mesh || !params) return GEOMLIB_MESH_ERROR_INVALID;
     if (mesh->vertex_count == 0 || mesh->triangle_count == 0) return GEOMLIB_MESH_ERROR_INVALID;
@@ -144,7 +266,11 @@ int geomlib_remesh(
     }
     if (!(target > 0.0f)) return GEOMLIB_MESH_ERROR_INVALID;
 
-    refine_target = target * (4.0f / 3.0f);
+    split = params->split_threshold > 0.0f ? params->split_threshold : 4.0f / 3.0f;
+    collapse = params->collapse_threshold > 0.0f ? params->collapse_threshold : 4.0f / 5.0f;
+    if (!(collapse < split)) return GEOMLIB_MESH_ERROR_INVALID;
+
+    refine_target = target * split;
     l0 = max_edge_length(mesh);
     ratio = (l0 > refine_target) ? (double)l0 / (double)refine_target : 1.0;
     need = (ratio * ratio - 1.0) * (double)mesh->triangle_count;
@@ -157,9 +283,27 @@ int geomlib_remesh(
     passes = (int)budget;
     if (passes < 1) passes = 1;
 
-    geomlib_refine_edges(mesh, refine_target, passes);
-    geomlib_coarsen_edges(mesh, target * (4.0f / 5.0f), passes,
-                          params->preserve_boundaries ? 1 : 0);
+    project = params->project_to_surface;
+    memset(&original, 0, sizeof(original));
+    memset(&bvh, 0, sizeof(bvh));
+    if (project) {
+        rc = copy_surface(mesh, &original);
+        if (rc == GEOMLIB_MESH_SUCCESS &&
+            geomlib_bvh_build(&bvh, &original, GEOMLIB_BVH_QUALITY_MEDIUM) != GEOMLIB_MESH_SUCCESS)
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_refine_edges(mesh, refine_target, passes);
+        geomlib_coarsen_edges(mesh, target * collapse, passes,
+                              params->preserve_boundaries ? 1 : 0);
+        if (project || params->smoothing_iterations > 0)
+            rc = relax_vertices(mesh, params, project ? &bvh : NULL);
+    }
+    if (project) {
+        geomlib_bvh_free(&bvh);
+        geomlib_trimesh_free(&original);
+    }
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     geomlib_trimesh_compute_normals(mesh);
 
     return GEOMLIB_MESH_SUCCESS;

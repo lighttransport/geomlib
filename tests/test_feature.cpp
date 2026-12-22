@@ -10,6 +10,7 @@
 #include <geomlib/geomlib_optimize.h>
 #include <geomlib/geomlib_curvature.h>
 #include <geomlib/geomlib_mesh.h>
+#include <geomlib/geomlib_healing.h>
 
 #include <cmath>
 #include <cstdio>
@@ -233,6 +234,56 @@ int main(void)
             geomlib_regions_free(&reg);
             geomlib_trimesh_free(&p);
         }
+    }
+
+    /* --- Ridges and short edges in geomlib_detect_features --- */
+    {
+        geomlib_trimesh ball;
+        geomlib_create_sphere(&ball, 1.0f, 32, 16);
+        geomlib_remove_duplicate_vertices(&ball, 1e-6f);
+        geomlib_remove_degenerate_triangles(&ball, 1e-12f);
+        geomlib_feature_params p = geomlib_feature_params_default();
+        geomlib_features f = geomlib_detect_features(&ball, &p);
+        check(f.edge_count == 0, "ridges are off by default");
+        geomlib_features_free(&f);
+        p.detect_ridges_valleys = true;
+        p.curvature_threshold = 0.5f;
+        f = geomlib_detect_features(&ball, &p);
+        size_t ridges = 0;
+        for (size_t i = 0; i < f.edge_count; ++i) ridges += f.edges[i].type == GEOMLIB_FEATURE_RIDGE;
+        std::printf("unit sphere: %zu ridges of %zu edges\n", ridges, ball.triangle_count * 3 / 2);
+        check(ridges == f.edge_count && ridges * 10 > ball.triangle_count * 3 / 2 * 9,
+              "a unit sphere is curved more than 0.5 nearly everywhere");
+        geomlib_features_free(&f);
+        p.curvature_threshold = 20.0f;
+        f = geomlib_detect_features(&ball, &p);
+        check(f.edge_count == 0, "curvature_threshold is applied");
+        geomlib_features_free(&f);
+        geomlib_trimesh_free(&ball);
+
+        geomlib_trimesh box;
+        geomlib_create_box(&box, 4.0f, 1.0f, 1.0f);
+        geomlib_remove_duplicate_vertices(&box, 1e-6f);
+        p = geomlib_feature_params_default();
+        p.detect_ridges_valleys = true;
+        f = geomlib_detect_features(&box, &p);
+        std::map<std::pair<uint32_t, uint32_t>, int> seen;
+        size_t sharp = 0;
+        bool once = true;
+        for (size_t i = 0; i < f.edge_count; ++i) {
+            uint32_t a = f.edges[i].v0, b = f.edges[i].v1;
+            if (a > b) std::swap(a, b);
+            once = once && ++seen[std::make_pair(a, b)] == 1;
+            sharp += f.edges[i].type == GEOMLIB_FEATURE_SHARP_EDGE;
+        }
+        check(sharp == 12 && once, "ridges do not repeat sharp edges");
+        geomlib_features_free(&f);
+        p.detect_ridges_valleys = false;
+        p.min_edge_length = 2.0f;
+        f = geomlib_detect_features(&box, &p);
+        check(f.edge_count == 4, "min_edge_length keeps only the long edges");
+        geomlib_features_free(&f);
+        geomlib_trimesh_free(&box);
     }
 
     if (failures != 0) {

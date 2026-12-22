@@ -20,13 +20,15 @@ typedef struct {
     int max_iterations;     /* default 50 */
     float tolerance;        /* RMS improvement tolerance, default 1e-6 */
     float max_correspondence_distance; /* 0 = unlimited */
-    bool estimate_scale;    /* uniform scale (default false) */
+    bool estimate_scale;    /* Also fit a uniform scale (default false). Only the shape near
+                             * the start is searched, so begin with roughly the right size. */
 } geomlib_icp_params;
 
 geomlib_icp_params geomlib_icp_params_default(void);
 
 /*
- * Align `source` onto `target`, writing the rigid transform as a 4x4
+ * Align `source` onto `target`, writing the transform (rigid, or rigid with a
+ * uniform scale if estimate_scale is set) as a 4x4
  * column-major matrix (applied to source points). Returns the final RMS error.
  */
 float geomlib_icp_rigid(const geomlib_trimesh *source,
