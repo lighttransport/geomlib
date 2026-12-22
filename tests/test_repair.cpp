@@ -8,6 +8,7 @@
 #include <geomlib/geomlib_mesh.h>
 
 #include <cstdio>
+#include <vector>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -40,6 +41,34 @@ int main(void)
             geomlib_manifold_analysis_free(&a);
             geomlib_trimesh_free(&mesh);
         }
+    }
+
+    /* A 200 x 200 grid as separate, slightly jittered triangles. */
+    {
+        const int n = 200;
+        std::vector<geomlib_vec3> p;
+        std::vector<uint32_t> idx;
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x)
+                for (int k = 0; k < 6; ++k) {
+                    static const int dx[] = {0, 1, 1, 0, 1, 0}, dy[] = {0, 0, 1, 0, 1, 1};
+                    float jitter = 1e-4f * (float)((x + y + k) % 3 - 1);
+                    idx.push_back((uint32_t)p.size());
+                    p.push_back({(float)(x + dx[k]) + jitter, (float)(y + dy[k]), jitter});
+                }
+        geomlib_trimesh mesh;
+        int rc = geomlib_soup_to_mesh(p.data(), p.size(), idx.data(), idx.size(), 1e-3f, &mesh);
+        check(rc == GEOMLIB_MESH_SUCCESS, "large soup rc");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            check(mesh.vertex_count == (n + 1) * (n + 1) && mesh.triangle_count == 2 * n * n,
+                  "large soup is welded across cell borders");
+            check(mesh.vertices[0].x == p[0].x && mesh.vertices[0].z == p[0].z,
+                  "the first point of a group is kept");
+            geomlib_trimesh_free(&mesh);
+        }
+        idx[0] = (uint32_t)p.size();
+        check(geomlib_soup_to_mesh(p.data(), p.size(), idx.data(), idx.size(), 1e-3f, &mesh) ==
+                  GEOMLIB_MESH_ERROR_INVALID, "out-of-range soup index is rejected");
     }
 
     /* Two tetrahedra sharing an edge: that edge has four incident faces. */

@@ -27,8 +27,8 @@ int geomlib_repair_nonmanifold_edges(geomlib_trimesh *mesh,
                                      size_t *detached_out);
 
 /*
- * Build a triangle mesh from a polygon soup. Points closer than `weld_eps`
- * are merged, degenerate and duplicate triangles are removed, and winding
+ * Build a triangle mesh from a polygon soup. Each point within `weld_eps` of an
+ * earlier kept point is merged into the first such point, degenerate and duplicate triangles are removed, and winding
  * is made consistent across shared edges.
  */
 int geomlib_soup_to_mesh(const geomlib_vec3 *points, size_t point_count,
