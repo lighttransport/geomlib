@@ -174,8 +174,8 @@ subdivision. `geomlib_loop_limit_position` and `geomlib_loop_limit_normal`
 evaluate the limit surface with the published evaluation and tangent masks.
 
 Surface reconstruction (`geomlib_reconstruct_surface`) selects:
-- `GEOMLIB_SURFACE_GREEDY_PROJECTION`: tangent-plane one-ring fan with edge and
-  normal-angle checks.
+- `GEOMLIB_SURFACE_GREEDY_PROJECTION`: tangent-plane Delaunay triangulations
+  merged into one oriented manifold through all points, with small holes closed.
 - `GEOMLIB_SURFACE_BALL_PIVOTING`: accepts triangles whose radius-`ball_radius`
   ball is empty.
 - `GEOMLIB_SURFACE_MARCHING_CUBES`: oriented-point implicit field extracted with

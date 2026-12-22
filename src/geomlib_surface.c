@@ -851,118 +851,600 @@ static geomlib_vec3 triangle_circumcenter_3d(geomlib_vec3 p0, geomlib_vec3 p1, g
                           (float)(p0.z + offset.z)};
 }
 
+/*
+ * Localized Delaunay triangulation, after Gopi, Krishnan, Silva, "Surface
+ * reconstruction based on lower dimensional localized Delaunay triangulation"
+ * (2000): every point triangulates its neighbors in its own tangent plane, the
+ * triangles that most corners agree on are accepted first, and a triangle is
+ * only accepted if the surface stays an oriented manifold. Small holes left by
+ * disagreeing corners are closed by ear clipping under the same tests.
+ */
+#define GP_NONE UINT32_MAX
+#define GP_MAX_HOLE 24
+
+typedef struct gp_candidate {
+    uint32_t v[3];
+    uint32_t support; /* Corners whose star has this triangle */
+    float circumradius;
+} gp_candidate;
+
+typedef struct gp_neighbor {
+    uint32_t index;
+    float distance;
+} gp_neighbor;
+
+/* Vertex of a Voronoi cell; `site` made the cell edge that starts here. */
+typedef struct gp_corner {
+    double x, y;
+    uint32_t site;
+} gp_corner;
+
+typedef struct gp_surface {
+    const geomlib_vec3 *points;
+    const geomlib_vec3 *normals; /* Unit length, or zero when unknown */
+    float max_edge, max_circumradius, cosine;
+    recon_face_list faces; /* v[0] == GP_NONE marks a removed face */
+    uint32_t *head;        /* First face corner (3 * face + k) at each point */
+    uint32_t *next;        /* Next corner at the same point */
+    size_t next_capacity;
+} gp_surface;
+
+static int gp_compare_neighbors(const void *left, const void *right) {
+    const gp_neighbor *a = left, *b = right;
+    if (a->distance != b->distance) return a->distance < b->distance ? -1 : 1;
+    return (a->index > b->index) - (a->index < b->index);
+}
+
+static int gp_compare_floats(const void *left, const void *right) {
+    float a = *(const float *)left, b = *(const float *)right;
+    return (a > b) - (a < b);
+}
+
+static int gp_compare_vertices(const gp_candidate *a, const gp_candidate *b) {
+    for (int i = 0; i < 3; i++)
+        if (a->v[i] != b->v[i]) return a->v[i] < b->v[i] ? -1 : 1;
+    return 0;
+}
+
+static int gp_compare_faces(const void *left, const void *right) {
+    return gp_compare_vertices(left, right);
+}
+
+static int gp_compare_priority(const void *left, const void *right) {
+    const gp_candidate *a = left, *b = right;
+    if (a->support != b->support) return a->support > b->support ? -1 : 1;
+    if (a->circumradius != b->circumradius) return a->circumradius < b->circumradius ? -1 : 1;
+    return gp_compare_vertices(a, b);
+}
+
+/* Default neighborhood radius: twice the distance to the 6th neighbor at the
+ * 90th percentile of an evenly spread, deterministic sample of the points. */
+static float gp_auto_radius(const geomlib_pointcloud *pc) {
+    float radii[200];
+    size_t samples = pc->point_count < 200 ? pc->point_count : 200, used = 0;
+    for (size_t s = 0; s < samples; s++) {
+        double fraction = (double)s * 0.6180339887498949;
+        size_t i = samples == pc->point_count
+            ? s : (size_t)((fraction - floor(fraction)) * (double)pc->point_count);
+        float nearest[6];
+        int found = 0;
+        for (size_t j = 0; j < pc->point_count; j++) {
+            float distance = vec3_distance(pc->points[i], pc->points[j]);
+            if (!(distance > 0.0f)) continue;
+            if (found == 6 && distance >= nearest[5]) continue;
+            int at = found < 6 ? found++ : 5;
+            while (at > 0 && distance < nearest[at - 1]) {
+                nearest[at] = nearest[at - 1];
+                at--;
+            }
+            nearest[at] = distance;
+        }
+        if (found) radii[used++] = nearest[found - 1];
+    }
+    if (!used) return 0.0f;
+    qsort(radii, used, sizeof(*radii), gp_compare_floats);
+    return 2.0f * radii[(used - 1) * 9 / 10];
+}
+
+static void gp_tangent_frame(geomlib_vec3 normal, geomlib_vec3 *u, geomlib_vec3 *w) {
+    geomlib_vec3 axis = fabsf(normal.x) < 0.9f ? geomlib_vec3_create(1, 0, 0)
+                                               : geomlib_vec3_create(0, 1, 0);
+    *u = geomlib_vec3_normalize(
+        geomlib_vec3_sub(axis, geomlib_vec3_mul(normal, geomlib_vec3_dot(axis, normal))));
+    *w = geomlib_vec3_cross(normal, *u);
+}
+
+/* Cut away the part of the cell nearer to (dx, dy) than to the origin. A cut
+ * that only touches a vertex, as for cocircular points, is ignored. */
+static size_t gp_clip(const gp_corner *in, size_t count, double dx, double dy, uint32_t site,
+                      gp_corner *out) {
+    double half = 0.5 * (dx * dx + dy * dy), eps = 1e-5 * half;
+    size_t n = 0;
+    for (size_t k = 0; k < count; k++) {
+        const gp_corner *a = &in[k], *b = &in[(k + 1) % count];
+        double sa = a->x * dx + a->y * dy - half, sb = b->x * dx + b->y * dy - half;
+        if (sa <= eps) out[n++] = *a;
+        if ((sa <= eps) != (sb <= eps)) {
+            double t = sa / (sa - sb);
+            t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+            out[n].x = a->x + t * (b->x - a->x);
+            out[n].y = a->y + t * (b->y - a->y);
+            out[n++].site = sa <= eps ? site : a->site;
+        }
+    }
+    return n;
+}
+
+static bool gp_shape_ok(const gp_surface *s, uint32_t a, uint32_t b, uint32_t c,
+                        float *circumradius) {
+    geomlib_vec3 pa = s->points[a], pb = s->points[b], pc = s->points[c];
+    if (a == b || b == c || c == a) return false;
+    if (vec3_distance(pa, pb) > s->max_edge || vec3_distance(pb, pc) > s->max_edge ||
+        vec3_distance(pc, pa) > s->max_edge) return false;
+    triangle_circumcenter_3d(pa, pb, pc, circumradius);
+    if (!(*circumradius <= s->max_circumradius)) return false;
+    geomlib_vec3 normal = geomlib_vec3_cross(geomlib_vec3_sub(pb, pa), geomlib_vec3_sub(pc, pa));
+    float length = geomlib_vec3_length(normal);
+    if (!(length > 0.0f)) return false;
+    normal = geomlib_vec3_mul(normal, 1.0f / length);
+    const uint32_t v[3] = {a, b, c};
+    geomlib_vec3 average = {0, 0, 0};
+    for (int k = 0; k < 3; k++) {
+        geomlib_vec3 n = s->normals[v[k]];
+        if (geomlib_vec3_dot(n, n) > 0.0f && !(geomlib_vec3_dot(normal, n) > 0.0f)) return false;
+        average = geomlib_vec3_add(average, n);
+    }
+    length = geomlib_vec3_length(average);
+    return length > 0.0f && geomlib_vec3_dot(normal, average) >= (s->cosine - 1e-4f) * length;
+}
+
+/* Counterclockwise angle from p to q around v, in [0, 2 pi). */
+static double gp_turn(const gp_surface *s, uint32_t v, uint32_t p, uint32_t q) {
+    geomlib_vec3 n = s->normals[v];
+    geomlib_vec3 a = geomlib_vec3_sub(s->points[p], s->points[v]);
+    geomlib_vec3 b = geomlib_vec3_sub(s->points[q], s->points[v]);
+    a = geomlib_vec3_sub(a, geomlib_vec3_mul(n, geomlib_vec3_dot(a, n)));
+    b = geomlib_vec3_sub(b, geomlib_vec3_mul(n, geomlib_vec3_dot(b, n)));
+    double angle = atan2(geomlib_vec3_dot(n, geomlib_vec3_cross(a, b)), geomlib_vec3_dot(a, b));
+    return angle < 0.0 ? angle + 2.0 * M_PI : angle;
+}
+
+/* The other two vertices of the face at a corner, in face order. */
+static void gp_corner_ends(const gp_surface *s, uint32_t corner, uint32_t *after,
+                           uint32_t *before) {
+    const uint32_t *v = s->faces.faces[corner / 3].v;
+    *after = v[(corner % 3 + 1) % 3];
+    *before = v[(corner % 3 + 2) % 3];
+}
+
+static bool gp_alive(const gp_surface *s, uint32_t corner) {
+    return s->faces.faces[corner / 3].v[0] != GP_NONE;
+}
+
+/* Would face (v, after, before) overlap or fold onto a face already at v? */
+static bool gp_fits_at(const gp_surface *s, uint32_t v, uint32_t after, uint32_t before) {
+    const double two_pi = 2.0 * M_PI, eps = 1e-3;
+    bool known = geomlib_vec3_dot(s->normals[v], s->normals[v]) > 0.0f;
+    double width = known ? gp_turn(s, v, after, before) : 0.0;
+    if (known && !(width > 0.0 && width < M_PI)) return false;
+    for (uint32_t c = s->head[v]; c != GP_NONE; c = s->next[c]) {
+        uint32_t other_after, other_before;
+        if (!gp_alive(s, c)) continue;
+        gp_corner_ends(s, c, &other_after, &other_before);
+        if (other_after == after || other_before == before ||
+            (other_after == before && other_before == after)) return false;
+        if (!known) continue;
+        double offset = gp_turn(s, v, after, other_after);
+        if (other_after != before && offset < width - eps) return false;
+        if (other_before != after &&
+            two_pi - offset < gp_turn(s, v, other_after, other_before) - eps) return false;
+    }
+    return true;
+}
+
+/* Add the face if it keeps the surface valid. Returns a mesh status. */
+static int gp_add(gp_surface *s, uint32_t a, uint32_t b, uint32_t c, bool *added) {
+    *added = false;
+    if (!gp_fits_at(s, a, b, c) || !gp_fits_at(s, b, c, a) || !gp_fits_at(s, c, a, b))
+        return GEOMLIB_MESH_SUCCESS;
+    uint32_t face = (uint32_t)s->faces.count;
+    if (s->faces.count >= GP_NONE / 3) return GEOMLIB_MESH_ERROR_MEMORY;
+    int status = face_list_push(&s->faces, a, b, c);
+    if (status != GEOMLIB_MESH_SUCCESS) return status;
+    if (s->faces.capacity > s->next_capacity) {
+        if (s->faces.capacity > SIZE_MAX / 3 / sizeof(*s->next)) return GEOMLIB_MESH_ERROR_MEMORY;
+        uint32_t *next = realloc(s->next, 3 * s->faces.capacity * sizeof(*next));
+        if (!next) return GEOMLIB_MESH_ERROR_MEMORY;
+        s->next = next;
+        s->next_capacity = s->faces.capacity;
+    }
+    const uint32_t v[3] = {a, b, c};
+    for (uint32_t k = 0; k < 3; k++) {
+        s->next[3 * face + k] = s->head[v[k]];
+        s->head[v[k]] = 3 * face + k;
+    }
+    *added = true;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Does a face run along the directed edge a -> b? */
+static bool gp_has_edge(const gp_surface *s, uint32_t a, uint32_t b) {
+    for (uint32_t c = s->head[a]; c != GP_NONE; c = s->next[c]) {
+        uint32_t after, before;
+        if (!gp_alive(s, c)) continue;
+        gp_corner_ends(s, c, &after, &before);
+        if (after == b) return true;
+    }
+    return false;
+}
+
+/* Walk the hole to the left of the open edge from -> to. Returns the number of
+ * vertices, or 0 for a hole with more than GP_MAX_HOLE. */
+static size_t gp_trace_hole(const gp_surface *s, uint32_t from, uint32_t to, uint32_t *loop) {
+    size_t n = 0;
+    uint32_t previous = from, current = to;
+    loop[n++] = from;
+    for (;;) {
+        uint32_t best = GP_NONE;
+        double best_turn = 0.0;
+        for (uint32_t c = s->head[current]; c != GP_NONE; c = s->next[c]) {
+            uint32_t after, before;
+            if (!gp_alive(s, c)) continue;
+            gp_corner_ends(s, c, &after, &before);
+            if (gp_has_edge(s, current, before)) continue;
+            double turn = gp_turn(s, current, before, previous);
+            if (best == GP_NONE || turn < best_turn) {
+                best = before;
+                best_turn = turn;
+            }
+        }
+        if (best == GP_NONE) return 0;
+        if (current == from && best == to) return n;
+        if (n == GP_MAX_HOLE) return 0;
+        loop[n++] = current;
+        previous = current;
+        current = best;
+    }
+}
+
+static int gp_fill_hole(gp_surface *s, uint32_t *loop, size_t n) {
+    while (n >= 3) {
+        bool rejected[GP_MAX_HOLE] = {false}, added = false;
+        while (!added) {
+            size_t best = n;
+            float best_radius = FLT_MAX;
+            for (size_t k = 0; k < n; k++) {
+                float r;
+                if (rejected[k]) continue;
+                if (!gp_shape_ok(s, loop[k], loop[(k + 1) % n], loop[(k + 2) % n], &r)) {
+                    rejected[k] = true;
+                } else if (r < best_radius) {
+                    best_radius = r;
+                    best = k;
+                }
+            }
+            if (best == n) return GEOMLIB_MESH_SUCCESS;
+            rejected[best] = true;
+            int status = gp_add(s, loop[best], loop[(best + 1) % n], loop[(best + 2) % n], &added);
+            if (status != GEOMLIB_MESH_SUCCESS) return status;
+            if (added) {
+                size_t ear = (best + 1) % n;
+                memmove(&loop[ear], &loop[ear + 1], (n - ear - 1) * sizeof(*loop));
+            }
+        }
+        if (n-- == 3) break;
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Small gaps are better closed by a sharp or thin triangle than left open, so
+ * only the edge length limit and the vertex normals restrict filling. */
+static int gp_fill_holes(gp_surface *s) {
+    size_t count = s->faces.count;
+    s->max_circumradius = FLT_MAX;
+    s->cosine = 0.0f;
+    for (size_t i = 0; i < 3 * count; i++) {
+        const uint32_t *v = s->faces.faces[i / 3].v;
+        uint32_t a = v[i % 3], b = v[(i % 3 + 1) % 3], loop[GP_MAX_HOLE];
+        if (gp_has_edge(s, b, a)) continue;
+        int status = gp_fill_hole(s, loop, gp_trace_hole(s, b, a, loop));
+        if (status != GEOMLIB_MESH_SUCCESS) return status;
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Where separate fans of faces meet in one point, keep only the largest fan. */
+static int gp_remove_pinches(gp_surface *s, size_t point_count) {
+    size_t capacity = 0;
+    uint32_t *corners = NULL, *fan = NULL;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t v = 0; v < point_count; v++) {
+            size_t n = 0, best = 0, best_size = 0;
+            for (uint32_t c = s->head[v]; c != GP_NONE; c = s->next[c]) n += gp_alive(s, c);
+            if (n < 2) continue;
+            if (n > capacity) {
+                free(corners);
+                free(fan);
+                capacity = 2 * n;
+                corners = malloc(capacity * sizeof(*corners));
+                fan = malloc(capacity * sizeof(*fan));
+                if (!corners || !fan) {
+                    free(corners);
+                    free(fan);
+                    return GEOMLIB_MESH_ERROR_MEMORY;
+                }
+            }
+            n = 0;
+            for (uint32_t c = s->head[v]; c != GP_NONE; c = s->next[c])
+                if (gp_alive(s, c)) {
+                    corners[n] = c;
+                    fan[n] = (uint32_t)n;
+                    n++;
+                }
+            for (size_t i = 0; i < n; i++)
+                for (size_t j = 0; j < n; j++) {
+                    uint32_t ai, bi, aj, bj;
+                    gp_corner_ends(s, corners[i], &ai, &bi);
+                    gp_corner_ends(s, corners[j], &aj, &bj);
+                    if (bi != aj || fan[i] == fan[j]) continue;
+                    uint32_t old = fan[j], label = fan[i];
+                    for (size_t k = 0; k < n; k++)
+                        if (fan[k] == old) fan[k] = label;
+                }
+            for (size_t i = 0; i < n; i++) {
+                size_t size = 0;
+                for (size_t j = 0; j < n; j++) size += fan[j] == fan[i];
+                if (size > best_size) {
+                    best_size = size;
+                    best = fan[i];
+                }
+            }
+            for (size_t i = 0; i < n && best_size < n; i++)
+                if (fan[i] != best) {
+                    s->faces.faces[corners[i] / 3].v[0] = GP_NONE;
+                    changed = true;
+                }
+        }
+    }
+    free(corners);
+    free(fan);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Estimated normals have an arbitrary sign: make each part enclose a positive
+ * volume as seen from its centroid. */
+static int gp_orient_outward(gp_surface *s, size_t point_count) {
+    recon_face *faces = s->faces.faces;
+    size_t count = s->faces.count, end = 0;
+    uint32_t *stack = malloc((count ? count : 1) * sizeof(*stack));
+    bool *seen = calloc(point_count, sizeof(*seen));
+    bool *queued = calloc(count ? count : 1, sizeof(*queued));
+    if (!stack || !seen || !queued) {
+        free(stack);
+        free(seen);
+        free(queued);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t first = 0; first < count; first++) {
+        if (queued[first] || faces[first].v[0] == GP_NONE) continue;
+        size_t begin = 0;
+        double volume = 0.0;
+        geomlib_vec3d origin = {0, 0, 0};
+        end = 0;
+        stack[end++] = (uint32_t)first;
+        queued[first] = true;
+        while (begin < end) {
+            const uint32_t *v = faces[stack[begin++]].v;
+            for (int k = 0; k < 3; k++) {
+                origin = geomlib_vec3d_add(origin, point_as_double(s->points[v[k]]));
+                if (seen[v[k]]) continue;
+                seen[v[k]] = true;
+                for (uint32_t c = s->head[v[k]]; c != GP_NONE; c = s->next[c])
+                    if (gp_alive(s, c) && !queued[c / 3]) {
+                        queued[c / 3] = true;
+                        stack[end++] = c / 3;
+                    }
+            }
+        }
+        origin = geomlib_vec3d_mul(origin, 1.0 / (3.0 * (double)end));
+        for (size_t i = 0; i < end; i++) {
+            const uint32_t *v = faces[stack[i]].v;
+            geomlib_vec3d a = geomlib_vec3d_sub(point_as_double(s->points[v[0]]), origin);
+            geomlib_vec3d b = geomlib_vec3d_sub(point_as_double(s->points[v[1]]), origin);
+            geomlib_vec3d c = geomlib_vec3d_sub(point_as_double(s->points[v[2]]), origin);
+            volume += geomlib_vec3d_dot(a, geomlib_vec3d_cross(b, c));
+        }
+        for (size_t i = 0; volume < 0.0 && i < end; i++) {
+            uint32_t *v = faces[stack[i]].v, t = v[1];
+            v[1] = v[2];
+            v[2] = t;
+        }
+    }
+    free(stack);
+    free(seen);
+    free(queued);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static int gp_add_star(const gp_surface *s, uint32_t i, const gp_neighbor *neighbors,
+                       size_t count, float radius, gp_corner *cell, gp_corner *scratch,
+                       gp_candidate **list, size_t *used, size_t *capacity) {
+    geomlib_vec3 normal = s->normals[i], u, w;
+    gp_tangent_frame(normal, &u, &w);
+    size_t n = 4;
+    for (int k = 0; k < 4; k++) {
+        cell[k].x = k == 0 || k == 3 ? -radius : radius;
+        cell[k].y = k < 2 ? -radius : radius;
+        cell[k].site = GP_NONE;
+    }
+    for (size_t j = 0; j < count && n >= 3; j++) {
+        geomlib_vec3 delta = geomlib_vec3_sub(s->points[neighbors[j].index], s->points[i]);
+        double x = geomlib_vec3_dot(delta, u), y = geomlib_vec3_dot(delta, w);
+        double flat = sqrt(x * x + y * y), length = neighbors[j].distance, reach = 0.0;
+        if (!(flat > 0.25 * length)) continue;
+        for (size_t k = 0; k < n; k++)
+            reach = fmax(reach, cell[k].x * cell[k].x + cell[k].y * cell[k].y);
+        if (length * length > 4.0 * reach) break;
+        /* Unroll onto the tangent plane, keeping the distance to i. */
+        n = gp_clip(cell, n, x * length / flat, y * length / flat, neighbors[j].index, scratch);
+        gp_corner *swap = cell;
+        cell = scratch;
+        scratch = swap;
+    }
+    for (size_t k = 0; k < n && n >= 3; k++) {
+        uint32_t v[3] = {i, cell[k].site, cell[(k + 1) % n].site};
+        gp_candidate face;
+        if (v[1] == GP_NONE || v[2] == GP_NONE ||
+            !gp_shape_ok(s, v[0], v[1], v[2], &face.circumradius)) continue;
+        int low = v[0] < v[1] ? (v[0] < v[2] ? 0 : 2) : (v[1] < v[2] ? 1 : 2);
+        for (int m = 0; m < 3; m++) face.v[m] = v[(low + m) % 3];
+        face.support = 1;
+        if (*used == *capacity) {
+            size_t grown = *capacity ? *capacity * 2 : 256;
+            if (grown > SIZE_MAX / sizeof(**list)) return GEOMLIB_MESH_ERROR_MEMORY;
+            gp_candidate *moved = realloc(*list, grown * sizeof(*moved));
+            if (!moved) return GEOMLIB_MESH_ERROR_MEMORY;
+            *list = moved;
+            *capacity = grown;
+        }
+        (*list)[(*used)++] = face;
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
 
 static int reconstruct_greedy_projection(
     const geomlib_pointcloud *pc,
     const geomlib_surface_params *params,
     geomlib_trimesh *output
 ) {
-    if (!pc || pc->point_count < 3) return GEOMLIB_MESH_ERROR_INVALID;
-    float spacing = 1.0f;
-    geomlib_pointcloud_get_stats(pc, &spacing, NULL);
-    if (!(spacing > 0.0f)) spacing = 1.0f;
-    float radius = params->search_radius > 0.0f ? params->search_radius : spacing * 3.0f;
-    float max_edge = params->max_edge_length > 0.0f ? params->max_edge_length : spacing * 3.0f;
+    size_t count = pc ? pc->point_count : 0;
+    if (count < 3 || !pc->points || count >= GP_NONE) return GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < count; i++)
+        if (!finite_point(pc->points[i])) return GEOMLIB_MESH_ERROR_INVALID;
+
+    float automatic = params->search_radius > 0.0f && params->max_edge_length > 0.0f
+        ? 0.0f : gp_auto_radius(pc);
+    float radius = params->search_radius > 0.0f ? params->search_radius : automatic;
+    float max_edge = params->max_edge_length > 0.0f ? params->max_edge_length : automatic;
     float max_angle = params->max_surface_angle > 0.0f ? params->max_surface_angle : 45.0f;
-    float cosine = cosf(max_angle * (float)M_PI / 180.0f);
+    if (!(radius > 0.0f) || !isfinite(radius)) return GEOMLIB_MESH_ERROR_DEGENERATE;
+    size_t limit = params->max_neighbors > 0 ? (size_t)params->max_neighbors : count;
+    if (limit < 3) limit = 3;
+    if (limit > count) limit = count;
 
-    recon_grid grid;
-    int status = recon_grid_build(&grid, pc, radius);
-    if (status != GEOMLIB_MESH_SUCCESS) return status;
+    geomlib_pointcloud oriented = {0};
+    recon_grid grid = {0};
+    gp_surface surface = {0};
+    gp_candidate *candidates = NULL;
+    size_t used = 0, capacity = 0;
+    int status = GEOMLIB_MESH_ERROR_MEMORY;
+    uint32_t *found = malloc(count * sizeof(*found));
+    gp_neighbor *neighbors = malloc(count * sizeof(*neighbors));
+    gp_corner *cell = malloc((limit + 8) * sizeof(*cell));
+    gp_corner *scratch = malloc((limit + 8) * sizeof(*scratch));
+    geomlib_vec3 *normals = malloc(count * sizeof(*normals));
+    bool *duplicate = calloc(count, sizeof(*duplicate));
+    surface.head = malloc(count * sizeof(*surface.head));
+    if (!found || !neighbors || !cell || !scratch || !normals || !duplicate || !surface.head)
+        goto finish;
 
-    recon_face_list faces = {0};
-    uint32_t *ring = malloc(pc->point_count * sizeof(*ring));
-    float *angles = malloc(pc->point_count * sizeof(*angles));
-    if (!ring || !angles) {
-        free(ring);
-        free(angles);
-        recon_grid_free(&grid);
-        return GEOMLIB_MESH_ERROR_MEMORY;
+    if (!pc->normals) {
+        oriented.points = pc->points;
+        oriented.point_count = oriented.point_capacity = count;
+        status = geomlib_pointcloud_estimate_normals(&oriented, 12);
+        if (status != GEOMLIB_MESH_SUCCESS) goto finish;
     }
-    for (size_t i = 0; i < pc->point_count && status == GEOMLIB_MESH_SUCCESS; i++) {
-        geomlib_vec3 normal = pc->normals ? pc->normals[i]
-                                          : estimate_point_normal(pc, i, radius);
-        float length = geomlib_vec3_length(normal);
-        normal = length > 1e-12f ? geomlib_vec3_mul(normal, 1.0f / length)
-                                 : geomlib_vec3_create(0, 0, 1);
-        geomlib_vec3 axis = fabsf(normal.x) < 0.9f ? geomlib_vec3_create(1, 0, 0)
-                                                   : geomlib_vec3_create(0, 1, 0);
-        geomlib_vec3 u = geomlib_vec3_normalize(
-            geomlib_vec3_sub(axis, geomlib_vec3_mul(normal, geomlib_vec3_dot(axis, normal))));
-        geomlib_vec3 w = geomlib_vec3_cross(normal, u);
+    for (size_t i = 0; i < count; i++) {
+        geomlib_vec3 n = pc->normals ? pc->normals[i] : oriented.normals[i];
+        float length = geomlib_vec3_length(n);
+        normals[i] = length > 1e-12f && isfinite(length) ? geomlib_vec3_mul(n, 1.0f / length)
+                                                         : geomlib_vec3_create(0, 0, 0);
+        surface.head[i] = GP_NONE;
+    }
+    surface.points = pc->points;
+    surface.normals = normals;
+    surface.max_edge = max_edge;
+    surface.max_circumradius = radius;
+    surface.cosine = cosf(max_angle * (float)M_PI / 180.0f);
 
-        size_t count = recon_grid_collect(&grid, pc, pc->points[i], radius, ring,
-                                          pc->point_count);
-        if (count > pc->point_count) count = pc->point_count;
-        size_t filtered = 0;
-        for (size_t j = 0; j < count && filtered < pc->point_count; j++) {
-            if (ring[j] == i) continue;
-            geomlib_vec3 delta = geomlib_vec3_sub(pc->points[ring[j]], pc->points[i]);
-            angles[filtered] = atan2f(geomlib_vec3_dot(delta, w), geomlib_vec3_dot(delta, u));
-            ring[filtered++] = ring[j];
+    /* Bound the grid to 128 cells per axis. */
+    geomlib_aabb bounds = geomlib_pointcloud_bounds(pc);
+    geomlib_vec3 extent = geomlib_vec3_sub(bounds.max, bounds.min);
+    float longest = fmaxf(extent.x, fmaxf(extent.y, extent.z));
+    status = recon_grid_build(&grid, pc, fmaxf(radius, longest / 128.0f));
+    if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+
+    /* Of points at the same place only the first takes part. */
+    for (size_t i = 0; i < count; i++) {
+        size_t n = recon_grid_collect(&grid, pc, pc->points[i], radius * 1e-5f, found, count);
+        for (size_t j = 0; j < n; j++) duplicate[i] |= found[j] < i && !duplicate[found[j]];
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (duplicate[i] || !(geomlib_vec3_dot(normals[i], normals[i]) > 0.0f)) continue;
+        size_t n = recon_grid_collect(&grid, pc, pc->points[i], radius, found, count), kept = 0;
+        for (size_t j = 0; j < n; j++) {
+            uint32_t k = found[j];
+            /* Opposed normals belong to the other side of a thin sheet. */
+            if (k == i || duplicate[k] || geomlib_vec3_dot(normals[i], normals[k]) < -0.5f)
+                continue;
+            neighbors[kept].index = k;
+            neighbors[kept++].distance = vec3_distance(pc->points[i], pc->points[k]);
         }
-        for (size_t a = 1; a < filtered; a++) {
-            uint32_t key = ring[a];
-            float angle = angles[a];
-            size_t b = a;
-            while (b > 0 && angles[b - 1] > angle) {
-                angles[b] = angles[b - 1];
-                ring[b] = ring[b - 1];
-                b--;
-            }
-            angles[b] = angle;
-            ring[b] = key;
+        qsort(neighbors, kept, sizeof(*neighbors), gp_compare_neighbors);
+        status = gp_add_star(&surface, (uint32_t)i, neighbors, kept < limit ? kept : limit,
+                             radius, cell, scratch, &candidates, &used, &capacity);
+        if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+    }
+
+    if (used) {
+        size_t unique = 0;
+        qsort(candidates, used, sizeof(*candidates), gp_compare_faces);
+        for (size_t i = 0; i < used; i++) {
+            if (unique && gp_compare_vertices(&candidates[i], &candidates[unique - 1]) == 0)
+                candidates[unique - 1].support++;
+            else
+                candidates[unique++] = candidates[i];
         }
-        for (size_t a = 0; a < filtered; a++) {
-            uint32_t j = ring[a], k = ring[(a + 1) % filtered];
-            if (j == k) continue;
-            if (vec3_distance(pc->points[i], pc->points[j]) > max_edge ||
-                vec3_distance(pc->points[i], pc->points[k]) > max_edge ||
-                vec3_distance(pc->points[j], pc->points[k]) > max_edge) continue;
-            geomlib_vec3 tri = geomlib_vec3_cross(
-                geomlib_vec3_sub(pc->points[j], pc->points[i]),
-                geomlib_vec3_sub(pc->points[k], pc->points[i]));
-            float tri_length = geomlib_vec3_length(tri);
-            if (!(tri_length > 1e-12f)) continue;
-            tri = geomlib_vec3_mul(tri, 1.0f / tri_length);
-            if (geomlib_vec3_dot(tri, normal) < cosine) continue;
-            status = face_list_push(&faces, (uint32_t)i, j, k);
-            if (status != GEOMLIB_MESH_SUCCESS) break;
+        qsort(candidates, unique, sizeof(*candidates), gp_compare_priority);
+        for (size_t i = 0; i < unique; i++) {
+            bool added;
+            const uint32_t *v = candidates[i].v;
+            status = gp_add(&surface, v[0], v[1], v[2], &added);
+            if (status != GEOMLIB_MESH_SUCCESS) goto finish;
         }
     }
-    free(ring);
-    free(angles);
+    status = gp_fill_holes(&surface);
+    if (status == GEOMLIB_MESH_SUCCESS) status = gp_remove_pinches(&surface, count);
+    if (status == GEOMLIB_MESH_SUCCESS && !pc->normals)
+        status = gp_orient_outward(&surface, count);
+    if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+
+    status = geomlib_trimesh_init(output, count, surface.faces.count);
+    for (size_t i = 0; i < count && status == GEOMLIB_MESH_SUCCESS; i++)
+        status = geomlib_trimesh_add_vertex(output, pc->points[i],
+                                            pc->normals ? &pc->normals[i] : NULL, NULL);
+    for (size_t i = 0; i < surface.faces.count && status == GEOMLIB_MESH_SUCCESS; i++) {
+        const uint32_t *v = surface.faces.faces[i].v;
+        if (v[0] != GP_NONE) status = geomlib_trimesh_add_triangle(output, v[0], v[1], v[2]);
+    }
+    if (status != GEOMLIB_MESH_SUCCESS) geomlib_trimesh_free(output);
+
+finish:
+    free(found);
+    free(neighbors);
+    free(cell);
+    free(scratch);
+    free(normals);
+    free(duplicate);
+    free(oriented.normals);
+    free(candidates);
+    free(surface.faces.faces);
+    free(surface.head);
+    free(surface.next);
     recon_grid_free(&grid);
-    if (status != GEOMLIB_MESH_SUCCESS) {
-        free(faces.faces);
-        return status;
-    }
-
-    cleanup_faces(faces.faces, &faces.count);
-    geomlib_trimesh_init(output, pc->point_count, faces.count);
-    if ((pc->point_count && !output->vertices) || (faces.count && !output->indices)) {
-        geomlib_trimesh_free(output);
-        free(faces.faces);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    for (size_t i = 0; i < pc->point_count; i++) {
-        if (geomlib_trimesh_add_vertex(output, pc->points[i],
-                pc->normals ? &pc->normals[i] : NULL, NULL) != GEOMLIB_MESH_SUCCESS) {
-            geomlib_trimesh_free(output);
-            free(faces.faces);
-            return GEOMLIB_MESH_ERROR_MEMORY;
-        }
-    }
-    for (size_t i = 0; i < faces.count; i++) {
-        if (geomlib_trimesh_add_triangle(output, faces.faces[i].v[0], faces.faces[i].v[1],
-                faces.faces[i].v[2]) != GEOMLIB_MESH_SUCCESS) {
-            geomlib_trimesh_free(output);
-            free(faces.faces);
-            return GEOMLIB_MESH_ERROR_MEMORY;
-        }
-    }
-    free(faces.faces);
-    return GEOMLIB_MESH_SUCCESS;
+    return status;
 }
 
 /* ============================================================================
@@ -1325,6 +1807,7 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
         case GEOMLIB_SURFACE_GREEDY_PROJECTION:
             params.max_edge_length = 0.0f;  // Auto
             params.max_surface_angle = 45.0f;
+            params.max_neighbors = 100;
             break;
 
         case GEOMLIB_SURFACE_BALL_PIVOTING:

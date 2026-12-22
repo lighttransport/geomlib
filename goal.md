@@ -176,9 +176,14 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   always kept, no open or misoriented edges on closed input, exact vertex count
   unless the topology needs more; 80-100% of triangles pair into quads for
   targets of 100 vertices and up. 4,000 vertices take about 3 s.
-- **R12 (open)** `GEOMLIB_SURFACE_GREEDY_PROJECTION` (`geomlib_surface.h`)
-  itself is broken: 500 evenly spaced sphere points with exact normals give
-  1,678 open edges and 80 unused points. ACVD no longer uses it.
+- **R12 (done)** `GEOMLIB_SURFACE_GREEDY_PROJECTION` (`geomlib_surface.h`)
+  fanned every point over all neighbors within 3 spacings, mixing near and far
+  rings into overlapping triangles (500 even sphere points: 879 open edges, 124
+  unused points). Replaced by localized Delaunay triangulation (Gopi et al.
+  2000) with manifold-checked merging and hole closing. Sphere, torus, genus-2
+  and cube clouds come out closed with the right chi, with given or estimated
+  normals; 100,000 points take about 1.2 s with normals. Limit: points on a
+  sharp edge that carry the exact normal of one side leave that edge open.
 
 Verification: strict C11 build warning-free (`build-strict`), `test_quadremesh`,
 full ctest, `field_bench --p5 --time` gates, `FQ_CONT_PEN=1` probe reproduces

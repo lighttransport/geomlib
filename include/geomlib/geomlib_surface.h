@@ -117,7 +117,7 @@ int geomlib_pointcloud_downsample(
  * Surface reconstruction method
  */
 typedef enum geomlib_surface_method {
-    GEOMLIB_SURFACE_GREEDY_PROJECTION,  /* Tangent-plane fan triangulation with normal checks */
+    GEOMLIB_SURFACE_GREEDY_PROJECTION,  /* Localized Delaunay triangulation of the points */
     GEOMLIB_SURFACE_BALL_PIVOTING,      /* Empty radius-ball criterion */
     GEOMLIB_SURFACE_MARCHING_CUBES,     /* Oriented-point implicit field, SDF extraction */
     GEOMLIB_SURFACE_ALPHA_SHAPE         /* Delaunay tetrahedra with circumradius < alpha */
@@ -131,11 +131,12 @@ typedef struct geomlib_surface_params {
 
     /* Common parameters */
     float search_radius;            /* Neighborhood search radius */
-    int max_neighbors;              /* Maximum neighbors to consider */
+    int max_neighbors;              /* Nearest neighbors used per point (0 = no limit) */
 
     /* Greedy projection parameters */
-    float max_edge_length;          /* Maximum allowed edge length */
-    float max_surface_angle;        /* Maximum angle between surface normals (degrees) */
+    float max_edge_length;          /* Maximum allowed edge length (0 = automatic) */
+    float max_surface_angle;        /* Maximum angle between a triangle and its mean vertex
+                                       normal (degrees); not applied when closing holes */
 
     /* Ball pivoting parameters */
     float ball_radius;              /* Radius of ball for pivoting */
@@ -159,8 +160,13 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
 /**
  * Reconstruct surface from point cloud
  *
- * All methods produce indexed triangle meshes. Greedy projection sorts the
- * one-ring in the tangent plane and fans consecutive neighbors; ball pivoting
+ * All methods produce indexed triangle meshes. Greedy projection triangulates
+ * every neighborhood in its tangent plane (Delaunay) and merges the results into
+ * one consistently oriented manifold, closing holes of up to 24 edges where
+ * max_edge_length allows. Vertices keep the order of the input points; repeated
+ * and isolated points stay unused. Supplied normals must be consistently
+ * oriented; without normals each connected part is turned outward. Non-finite
+ * points are rejected. Ball pivoting
  * accepts triangles whose radius-r ball is empty; marching cubes builds an
  * oriented-point implicit field and extracts its zero level set; alpha shape
  * keeps Delaunay tetrahedra with circumradius below alpha and emits their
