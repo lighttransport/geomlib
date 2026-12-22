@@ -174,8 +174,8 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
  * shape emits the closed boundary of a union of Delaunay tetrahedra: those with
  * circumradius below a given alpha, or by default all that a small ball cannot
  * reach from outside without passing between the points, which also suits
- * samples of a surface alone. It returns GEOMLIB_MESH_ERROR_DEGENERATE when
- * nothing is left. All but alpha shape use provided normals when present, and
+ * samples of a surface alone. All methods return GEOMLIB_MESH_ERROR_DEGENERATE
+ * when the points give no surface. All but alpha shape use provided normals when present, and
  * otherwise estimate normals and turn each connected part outward.
  *
  * @param pc        Input point cloud

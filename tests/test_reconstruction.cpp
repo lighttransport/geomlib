@@ -284,6 +284,35 @@ static int test_alpha_shape() {
     return 0;
 }
 
+/* Points without any surface are an error, not an empty success. */
+static int test_no_surface() {
+    const geomlib_surface_method methods[] = {GEOMLIB_SURFACE_GREEDY_PROJECTION,
+                                              GEOMLIB_SURFACE_BALL_PIVOTING,
+                                              GEOMLIB_SURFACE_MARCHING_CUBES,
+                                              GEOMLIB_SURFACE_ALPHA_SHAPE};
+    geomlib_pointcloud same = {}, line = {};
+    geomlib_pointcloud_init(&same, 20);
+    geomlib_pointcloud_init(&line, 20);
+    for (int i = 0; i < 20; i++) {
+        geomlib_pointcloud_add_point(&same, {1.0f, 2.0f, 3.0f}, NULL, 1.0f);
+        geomlib_pointcloud_add_point(&line, {(float)i, 0.0f, 0.0f}, NULL, 1.0f);
+    }
+    for (geomlib_surface_method method : methods)
+        for (const geomlib_pointcloud *pc : {&same, &line}) {
+            geomlib_surface_params params = geomlib_surface_params_default(method);
+            geomlib_trimesh mesh = {};
+            int status = geomlib_reconstruct_surface(pc, &params, &mesh);
+            CHECK(status != GEOMLIB_MESH_SUCCESS || mesh.triangle_count > 0,
+                  "Success always comes with triangles");
+            CHECK(status == GEOMLIB_MESH_SUCCESS || mesh.vertices == NULL,
+                  "A failed reconstruction leaves no mesh behind");
+            geomlib_trimesh_free(&mesh);
+        }
+    geomlib_pointcloud_free(&same);
+    geomlib_pointcloud_free(&line);
+    return 0;
+}
+
 /* Methods that connect the input points directly. */
 static int test_open_and_repeated_clouds(geomlib_surface_method method) {
     for (int normals = 0; normals < 2; normals++) {
@@ -381,6 +410,7 @@ int main() {
     failures += test_sphere_methods();
     failures += test_closed_clouds();
     failures += test_cloud_stats();
+    failures += test_no_surface();
     failures += test_alpha_shape();
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_GREEDY_PROJECTION);
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_BALL_PIVOTING);

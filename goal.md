@@ -4,7 +4,7 @@ This is the single live plan. Section 0 is the current goal (set 2026-12-22,
 budget 6 hours). Sections 1-5 record the finished quad-remeshing work and its
 measured negatives; section 6 holds the constraints, which apply to everything.
 
-## 0. Current goal
+## 0. Current goal (done 2026-12-22)
 
 Make every method of `geomlib_reconstruct_surface` return a correct surface on
 clean input with default parameters, make normal estimation usable on 100,000
@@ -14,16 +14,16 @@ G8 only if at least 90 minutes remain. Reserve the last 40 minutes for G9.
 Baseline (2026-12-22, `build-strict` library, evenly spaced points on a unit
 sphere; a closed result has chi 2, 0 open edges and area 12.5):
 
-| Case | Now |
-|---|---|
-| `geomlib_pointcloud_estimate_normals`, k=12 | 10k points 1.6 s, 30k 13.2 s (quadratic) |
-| Marching cubes, 500 points, no normals | area 128.6, chi -640 (with normals: 12.53, chi 2) |
-| Ball pivoting, 500 points, with normals | 520 open edges, chi -145 |
-| Ball pivoting, 500 points, no normals | also 849 misoriented edges |
-| Alpha shape, 200 and 500 points | success with 0 triangles |
-| `geomlib_soup_to_mesh` | 10k points 0.3 s, 40k 4.5 s (quadratic) |
-| Slowest tests, release | `test_quadremesh` 173 s, `test_mcgp` 88 s, `test_remeshing` 45 s |
-| Slowest tests, ASan | `test_mcgp` 854 s, `test_remeshing` 411 s, `test_swept_volume` 399 s (`test_quadremesh` runs separately) |
+| Case | Before | After |
+|---|---|---|
+| `geomlib_pointcloud_estimate_normals`, k=12 | 10k points 1.6 s, 30k 13.2 s (quadratic) | 10k 0.10 s, 30k 0.32 s, 100k 1.15 s; same bits |
+| Marching cubes, 500 points, no normals | area 128.6, chi -640 (with normals: 12.53, chi 2) | chi 2, area within 2% of the run with normals |
+| Ball pivoting, 500 points, with normals | 520 open edges, chi -145 | closed, chi 2, area 12.49 |
+| Ball pivoting, 500 points, no normals | also 849 misoriented edges | the same |
+| Alpha shape, 200 and 500 points | success with 0 triangles | closed, chi 2, area 12.37 and 12.49 |
+| `geomlib_soup_to_mesh` | 10k points 0.3 s, 40k 4.5 s (quadratic) | 48k 0.04 s, 100k 0.11 s, 783k 1.3 s; same bytes |
+| Slowest tests, release | `test_quadremesh` 173 s, `test_mcgp` 88 s, `test_remeshing` 45 s | longest group 45 s; whole suite about 95 s (was 175 s) |
+| Slowest tests, ASan | `test_mcgp` 854 s, `test_remeshing` 411 s, `test_swept_volume` 399 s (`test_quadremesh` runs separately) | split into groups that run in parallel |
 
 ### Tasks
 
@@ -75,6 +75,9 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   what it cannot reach, using the smallest ball that leaves no point bare. Built
   on `geomlib_delaunay3d`: 5,000 points 0.11 s; 12,000 fuzz cases clean. It skips
   points just below the surface (torus: 8%).
+  At close-out the same check on the other methods found that they too reported
+  success with 0 triangles on scattered, collinear or coincident points; all
+  four now return `GEOMLIB_MESH_ERROR_DEGENERATE`.
 - **G6 (done) Deterministic spacing** (15 min). `geomlib_pointcloud_get_stats` samples
   with `rand()`, so results depend on global state. Use a fixed, evenly spread
   sample. Exit: no `rand()` left in `src/`; repeated calls agree.
@@ -94,9 +97,13 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   Result: met with `feature_angle`. A cube keeps its area to 1e-4 at 10 to 2,000
   vertices (default: 4% loss at 600); 720 warped boxes, cylinders, spheres and
   planes keep their topology; the default output has the same bytes as before.
-- **G9 Close-out** (40 min). Update the contracts, the README and this file, run
+- **G9 (done) Close-out** (40 min). Update the contracts, the README and this file, run
   the full verification, then run the `AGENTS.md` push audit and ask before
   pushing.
+  Result: release suites 263/263 on strict, `build-be` and `build-nobe`; the whole
+  ASan suite passes; WebAssembly smoke passes; no warnings; `field_bench` output
+  unchanged apart from times. New contract:
+  `docs/contracts/surface_reconstruction.md`. Pushing needs the user's approval.
 
 ### Working rules
 

@@ -43,6 +43,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Mesh booleans](boolean.md) — done (Wave 2)
 - [Rigid ICP registration](registration.md) — done (Wave 2)
 - [Blue-noise surface sampling](bluenoise.md) — done (Wave 2)
+- [Surface reconstruction from points](surface_reconstruction.md) — done.
 - [Poisson surface reconstruction](poisson.md) — done (Wave 2)
 - [ACVD-style remeshing](acvd.md) — done (Wave 2, isotropic CVT).
 - [ARAP surface deformation](deform.md) — done (Wave 3).

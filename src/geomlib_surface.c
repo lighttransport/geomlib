@@ -1352,6 +1352,9 @@ static void gp_find_duplicates(const recon_grid *grid, const geomlib_pointcloud 
 
 static int gp_write_mesh(const gp_surface *s, const geomlib_pointcloud *pc,
                          geomlib_trimesh *output) {
+    size_t first = 0;
+    while (first < s->faces.count && s->faces.faces[first].v[0] == GP_NONE) first++;
+    if (first == s->faces.count) return GEOMLIB_MESH_ERROR_DEGENERATE;
     int status = geomlib_trimesh_init(output, pc->point_count, s->faces.count);
     for (size_t i = 0; i < pc->point_count && status == GEOMLIB_MESH_SUCCESS; i++)
         status = geomlib_trimesh_add_vertex(output, pc->points[i],
@@ -1593,6 +1596,10 @@ static int reconstruct_marching_cubes(
 
     status = geomlib_sdf_to_mesh(&sdf, 0.0f, output);
     free(values);
+    if (status == GEOMLIB_MESH_SUCCESS && output->triangle_count == 0) {
+        geomlib_trimesh_free(output);
+        status = GEOMLIB_MESH_ERROR_DEGENERATE;
+    }
     return status;
 }
 
@@ -2056,8 +2063,7 @@ static int reconstruct_alpha_shape(
         }
     }
     if (status == GEOMLIB_MESH_SUCCESS)
-        status = surface.faces.count ? gp_write_mesh(&surface, pc, output)
-                                     : GEOMLIB_MESH_ERROR_DEGENERATE;
+        status = gp_write_mesh(&surface, pc, output);
 
 finish:
     free(surface.faces.faces);
