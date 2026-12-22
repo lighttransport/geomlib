@@ -267,6 +267,9 @@ geomlib_aabb geomlib_pointcloud_bounds(const geomlib_pointcloud *pc);
 /**
  * Get point cloud statistics
  *
+ * The spacing is the mean nearest neighbor distance of up to 100 points spread
+ * evenly over the array, so repeated calls agree.
+ *
  * @param pc                Point cloud
  * @param avg_spacing_out   Output: average point spacing
  * @param density_out       Output: point density (points per unit volume)

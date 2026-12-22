@@ -155,12 +155,12 @@ void geomlib_pointcloud_get_stats(
         return;
     }
 
-    // Sample random points and compute average nearest neighbor distance
-    const int samples = (int)(pc->point_count < 100 ? pc->point_count : 100);
+    /* Average nearest neighbor distance of points spread evenly over the array. */
+    const size_t samples = pc->point_count < 100 ? pc->point_count : 100;
     float total_dist = 0.0f;
 
-    for (int i = 0; i < samples; i++) {
-        size_t idx = (size_t)(rand() % (int)pc->point_count);
+    for (size_t i = 0; i < samples; i++) {
+        size_t idx = (size_t)((double)pc->point_count * (double)i / (double)samples);
         geomlib_vec3 p = pc->points[idx];
 
         float min_dist = FLT_MAX;
@@ -173,7 +173,7 @@ void geomlib_pointcloud_get_stats(
         total_dist += min_dist;
     }
 
-    float avg_spacing = total_dist / samples;
+    float avg_spacing = total_dist / (float)samples;
     if (avg_spacing_out) *avg_spacing_out = avg_spacing;
 
     if (density_out) {

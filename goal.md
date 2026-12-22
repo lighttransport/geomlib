@@ -75,13 +75,17 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   what it cannot reach, using the smallest ball that leaves no point bare. Built
   on `geomlib_delaunay3d`: 5,000 points 0.11 s; 12,000 fuzz cases clean. It skips
   points just below the surface (torus: 8%).
-- **G6 Deterministic spacing** (15 min). `geomlib_pointcloud_get_stats` samples
+- **G6 (done) Deterministic spacing** (15 min). `geomlib_pointcloud_get_stats` samples
   with `rand()`, so results depend on global state. Use a fixed, evenly spread
   sample. Exit: no `rand()` left in `src/`; repeated calls agree.
-- **G7 Faster `geomlib_soup_to_mesh`** (25 min). Weld by a sorted or grid search
+  Result: met.
+- **G7 (done) Faster `geomlib_soup_to_mesh`** (25 min). Weld by a sorted or grid search
   with the same result as now, including which point represents a group. Exit:
   identical output to the old code on random soups with near-duplicates; 100k
   points under 0.5 s.
+  Result: met with a hash grid. 10,000 random soups give the same bytes as the
+  old code; 100k points 0.11 s (was 8.9 s), 783k points 1.3 s. Out-of-range
+  indices now return an error instead of reading past the array.
 - **G8 (stretch) Sharp features in ACVD** (75 min). `geomlib_remesh_acvd` rounds
   creases: a cube loses 4% of its area at 600 vertices. Keep crease vertices in
   crease clusters and corners fixed, as an opt-in parameter. Exit: cube area

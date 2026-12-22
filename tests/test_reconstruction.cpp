@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 #include <map>
 #include <set>
@@ -246,6 +247,20 @@ static int test_closed_clouds() {
     return 0;
 }
 
+/* The statistics must not depend on the C library's random state. */
+static int test_cloud_stats() {
+    geomlib_pointcloud pc = make_sphere_cloud(500);
+    float first, second, density;
+    std::srand(1);
+    geomlib_pointcloud_get_stats(&pc, &first, &density);
+    std::srand(12345);
+    geomlib_pointcloud_get_stats(&pc, &second, NULL);
+    CHECK(first == second && first > 0.05f && first < 0.3f && density > 0.0f,
+          "Point statistics are repeatable");
+    geomlib_pointcloud_free(&pc);
+    return 0;
+}
+
 static int test_alpha_shape() {
     for (size_t count : {200, 5000}) {
         CloudResult r;
@@ -365,6 +380,7 @@ int main() {
     failures += test_plane_methods();
     failures += test_sphere_methods();
     failures += test_closed_clouds();
+    failures += test_cloud_stats();
     failures += test_alpha_shape();
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_GREEDY_PROJECTION);
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_BALL_PIVOTING);
