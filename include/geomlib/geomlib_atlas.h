@@ -79,12 +79,15 @@ typedef struct geomlib_atlas {
     float coverage;                   /* Percentage of atlas used */
     float avg_stretch;                /* Average stretch ratio */
     float max_stretch;                /* Maximum stretch ratio */
+
+    size_t chart_capacity;            /* Charts that fit in `charts` */
 } geomlib_atlas;
 
 /* Default atlas parameters */
 geomlib_atlas_params geomlib_atlas_params_default(void);
 
-/* Create atlas structure */
+/* Create atlas structure with room for max_charts charts. Segmentation adds room
+ * when the mesh needs more, so every triangle always gets a chart. */
 geomlib_atlas geomlib_atlas_create(size_t max_charts);
 
 /* Free atlas */
@@ -97,7 +100,8 @@ int geomlib_generate_atlas(
     geomlib_atlas *atlas
 );
 
-/* Chart segmentation - segment mesh into charts */
+/* Chart segmentation - segment mesh into charts. Every triangle ends up in
+ * exactly one chart. Charts already in `atlas` are replaced. */
 int geomlib_atlas_segment_mesh(
     const geomlib_trimesh *mesh,
     const geomlib_atlas_params *params,

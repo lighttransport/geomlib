@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include "geomlib/geomlib.h"
 
 #define CHECK(condition, message) do { \
@@ -130,6 +131,56 @@ int main() {
             geomlib_atlas_free(&a);
         }
         geomlib_trimesh_free(&bent);
+    }
+
+    /* The chart array grows: no triangle may be left out, however small the
+     * atlas was created and however many charts the mesh needs. */
+    {
+        const geomlib_atlas_segmentation segs[] = {
+            GEOMLIB_ATLAS_SEG_AUTO, GEOMLIB_ATLAS_SEG_PLANARITY, GEOMLIB_ATLAS_SEG_DISTORTION
+        };
+        geomlib_trimesh soup = {};
+        const int count = 700;
+        geomlib_trimesh_init(&soup, count * 3, count);
+        for (int i = 0; i < count; ++i) {
+            /* Separate planes and growing aspect ratios force one chart each. */
+            float x = 3.0f * (float)i, w = std::pow(1.2f, (float)(i % 40)), s = i % 2 ? 1.0f : -1.0f;
+            geomlib_trimesh_add_vertex(&soup, {x, 0, x}, nullptr, nullptr);
+            geomlib_trimesh_add_vertex(&soup, {x + w, 0, x}, nullptr, nullptr);
+            geomlib_trimesh_add_vertex(&soup, {x, s, x}, nullptr, nullptr);
+            uint32_t v = (uint32_t)i * 3;
+            geomlib_trimesh_add_triangle(&soup, v, v + 1, v + 2);
+        }
+        for (int s = 0; s < 3; ++s) {
+            geomlib_atlas_params params = geomlib_atlas_params_default();
+            params.segmentation = segs[s];
+            geomlib_atlas a = geomlib_atlas_create(s);
+            for (int pass = 0; pass < 2; ++pass) {
+                CHECK(geomlib_atlas_segment_mesh(&soup, &params, &a) == GEOMLIB_MESH_SUCCESS,
+                      "segmentation of a triangle soup succeeds");
+                std::vector<int> uses(count, 0);
+                for (size_t c = 0; c < a.chart_count; ++c)
+                    for (size_t t = 0; t < a.charts[c].triangle_count; ++t)
+                        uses[a.charts[c].triangles[t]]++;
+                for (int n : uses) CHECK(n == 1, "every triangle is in exactly one chart");
+            }
+            std::printf("  soup segmentation %d: %zu charts\n", s, a.chart_count);
+            if (s == 0) CHECK(a.chart_count == (size_t)count, "separate triangles get a chart each");
+            geomlib_atlas_free(&a);
+        }
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        geomlib_atlas a = geomlib_atlas_create(2);
+        CHECK(geomlib_generate_atlas(&soup, &params, &a) == GEOMLIB_MESH_SUCCESS &&
+              a.chart_count == (size_t)count, "the whole pipeline handles 700 charts");
+        geomlib_atlas_free(&a);
+        geomlib_trimesh_free(&soup);
+
+        geomlib_trimesh empty = {};
+        a = geomlib_atlas_create(0);
+        CHECK(geomlib_atlas_segment_mesh(&empty, &params, &a) == GEOMLIB_MESH_SUCCESS &&
+              a.chart_count == 0 && geomlib_atlas_pack_charts(&a, &params) == GEOMLIB_MESH_SUCCESS,
+              "an empty mesh has no charts");
+        geomlib_atlas_free(&a);
     }
 
     std::printf("\n=== ALL TESTS PASSED ===\n");

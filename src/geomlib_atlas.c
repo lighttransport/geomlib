@@ -37,7 +37,8 @@ geomlib_atlas_params geomlib_atlas_params_default(void) {
 /* Create atlas */
 geomlib_atlas geomlib_atlas_create(size_t max_charts) {
     geomlib_atlas atlas;
-    atlas.charts = malloc(max_charts * sizeof(geomlib_atlas_chart));
+    atlas.charts = max_charts ? calloc(max_charts, sizeof(geomlib_atlas_chart)) : NULL;
+    atlas.chart_capacity = atlas.charts ? max_charts : 0;
     atlas.chart_count = 0;
     atlas.uvs = NULL;
     atlas.uv_count = 0;
@@ -77,92 +78,121 @@ static geomlib_vec3 compute_triangle_normal(
 /* Helper: Triangle area */
 
 
+/* Remove the charts of an earlier segmentation, keeping the array. */
+static void clear_charts(geomlib_atlas *atlas)
+{
+    for (size_t i = 0; i < atlas->chart_count; i++) {
+        free(atlas->charts[i].triangles);
+        free(atlas->charts[i].uvs);
+        free(atlas->charts[i].vertex_map);
+    }
+    atlas->chart_count = 0;
+}
+
+/* Append a chart holding a copy of `triangles`, growing the array when full. */
+static int add_chart(geomlib_atlas *atlas, const uint32_t *triangles, size_t count)
+{
+    geomlib_atlas_chart *chart;
+    if (!atlas->charts || atlas->chart_count >= atlas->chart_capacity) {
+        size_t capacity = atlas->chart_count < 8 ? 16 : atlas->chart_count * 2;
+        geomlib_atlas_chart *charts;
+        if (capacity > SIZE_MAX / sizeof(*charts)) return GEOMLIB_MESH_ERROR_MEMORY;
+        charts = realloc(atlas->charts, capacity * sizeof(*charts));
+        if (!charts) return GEOMLIB_MESH_ERROR_MEMORY;
+        atlas->charts = charts;
+        atlas->chart_capacity = capacity;
+    }
+    chart = &atlas->charts[atlas->chart_count];
+    memset(chart, 0, sizeof(*chart));
+    chart->atlas_scale = (geomlib_vec2){1.0f, 1.0f};
+    chart->triangles = malloc(count * sizeof(uint32_t));
+    if (!chart->triangles) return GEOMLIB_MESH_ERROR_MEMORY;
+    memcpy(chart->triangles, triangles, count * sizeof(uint32_t));
+    chart->triangle_count = count;
+    atlas->chart_count++;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Whether `candidate` joins the chart started at `seed`, next to `current`. */
+typedef bool (*chart_predicate)(const geomlib_trimesh *mesh, size_t seed, size_t current,
+                                size_t candidate, const void *context);
+
+/* Grow charts until every triangle belongs to exactly one. */
+static int segment_by_predicate(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
+                                chart_predicate accepts, const void *context)
+{
+    int rc = GEOMLIB_MESH_SUCCESS;
+    size_t count = mesh->triangle_count;
+    clear_charts(atlas);
+    if (!count) return rc;
+    bool *assigned = calloc(count, sizeof(bool));
+    uint32_t *stack = malloc(count * sizeof(uint32_t));
+    uint32_t *members = malloc(count * sizeof(uint32_t));
+    if (!assigned || !stack || !members) rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    for (size_t seed = 0; seed < count && rc == GEOMLIB_MESH_SUCCESS; ++seed) {
+        size_t stacked = 0, member_count = 0;
+        if (assigned[seed]) continue;
+        stack[stacked++] = (uint32_t)seed;
+        assigned[seed] = true;
+        while (stacked > 0) {
+            uint32_t current = stack[--stacked];
+            members[member_count++] = current;
+            for (size_t t = 0; t < count; ++t) {
+                if (assigned[t] || !accepts(mesh, seed, current, t, context)) continue;
+                assigned[t] = true;
+                stack[stacked++] = (uint32_t)t;
+            }
+        }
+        rc = add_chart(atlas, members, member_count);
+    }
+
+    free(assigned);
+    free(stack);
+    free(members);
+    if (rc != GEOMLIB_MESH_SUCCESS) clear_charts(atlas);
+    return rc;
+}
+
+typedef struct {
+    geomlib_vec3 *normals;
+    float cos_threshold;
+} normal_context;
+
+/* Edge neighbours whose normal is close to the normal of the chart's seed. */
+static bool accepts_similar_normal(const geomlib_trimesh *mesh, size_t seed, size_t current,
+                                   size_t candidate, const void *ctx)
+{
+    const normal_context *c = (const normal_context *)ctx;
+    const uint32_t *a = &mesh->indices[current * 3], *b = &mesh->indices[candidate * 3];
+    int shared = 0;
+    for (int k = 0; k < 3; ++k)
+        if (b[k] == a[0] || b[k] == a[1] || b[k] == a[2]) shared++;
+    return shared >= 2 && geomlib_vec3_dot(c->normals[seed], c->normals[candidate]) >= c->cos_threshold;
+}
+
 /* Segment mesh by normal clustering */
 static int segment_by_normals(
     const geomlib_trimesh *mesh,
     const geomlib_atlas_params *params,
     geomlib_atlas *atlas
 ) {
-    if (!mesh || !atlas) return GEOMLIB_MESH_ERROR_INVALID;
-
-    /* Compute triangle normals */
-    geomlib_vec3 *tri_normals = malloc(mesh->triangle_count * sizeof(geomlib_vec3));
+    normal_context ctx;
+    if (!mesh->triangle_count) {
+        clear_charts(atlas);
+        return GEOMLIB_MESH_SUCCESS;
+    }
+    ctx.normals = malloc(mesh->triangle_count * sizeof(geomlib_vec3));
+    if (!ctx.normals) return GEOMLIB_MESH_ERROR_MEMORY;
     for (size_t t = 0; t < mesh->triangle_count; t++) {
-        uint32_t i0 = mesh->indices[t * 3 + 0];
-        uint32_t i1 = mesh->indices[t * 3 + 1];
-        uint32_t i2 = mesh->indices[t * 3 + 2];
-        tri_normals[t] = compute_triangle_normal(
-            mesh->vertices[i0],
-            mesh->vertices[i1],
-            mesh->vertices[i2]
-        );
+        const uint32_t *v = &mesh->indices[t * 3];
+        ctx.normals[t] = compute_triangle_normal(mesh->vertices[v[0]], mesh->vertices[v[1]],
+                                                 mesh->vertices[v[2]]);
     }
-
-    /* Simple greedy clustering */
-    bool *assigned = calloc(mesh->triangle_count, sizeof(bool));
-    float cos_threshold = cosf(params->normal_threshold * M_PI / 180.0f);
-
-    atlas->chart_count = 0;
-
-    for (size_t seed = 0; seed < mesh->triangle_count; seed++) {
-        if (assigned[seed]) continue;
-
-        /* Start new chart */
-        geomlib_atlas_chart *chart = &atlas->charts[atlas->chart_count];
-        chart->triangles = malloc(mesh->triangle_count * sizeof(uint32_t));
-        chart->triangle_count = 0;
-
-        /* Grow chart from seed */
-        uint32_t *queue = malloc(mesh->triangle_count * sizeof(uint32_t));
-        size_t queue_size = 0;
-        queue[queue_size++] = seed;
-        assigned[seed] = true;
-
-        geomlib_vec3 chart_normal = tri_normals[seed];
-
-        while (queue_size > 0) {
-            uint32_t current = queue[--queue_size];
-            chart->triangles[chart->triangle_count++] = current;
-
-            /* Find adjacent triangles with similar normals */
-            uint32_t i0 = mesh->indices[current * 3 + 0];
-            uint32_t i1 = mesh->indices[current * 3 + 1];
-            uint32_t i2 = mesh->indices[current * 3 + 2];
-
-            for (size_t t = 0; t < mesh->triangle_count; t++) {
-                if (assigned[t]) continue;
-
-                /* Check if triangles share an edge */
-                uint32_t ti0 = mesh->indices[t * 3 + 0];
-                uint32_t ti1 = mesh->indices[t * 3 + 1];
-                uint32_t ti2 = mesh->indices[t * 3 + 2];
-
-                int shared = 0;
-                if (ti0 == i0 || ti0 == i1 || ti0 == i2) shared++;
-                if (ti1 == i0 || ti1 == i1 || ti1 == i2) shared++;
-                if (ti2 == i0 || ti2 == i1 || ti2 == i2) shared++;
-
-                if (shared >= 2) {
-                    /* Check normal similarity */
-                    float dot = geomlib_vec3_dot(chart_normal, tri_normals[t]);
-                    if (dot >= cos_threshold) {
-                        assigned[t] = true;
-                        queue[queue_size++] = t;
-                    }
-                }
-            }
-        }
-
-        free(queue);
-        atlas->chart_count++;
-
-        if (atlas->chart_count >= 256) break;  /* Reasonable chart limit */
-    }
-
-    free(assigned);
-    free(tri_normals);
-
-    return GEOMLIB_MESH_SUCCESS;
+    ctx.cos_threshold = cosf(params->normal_threshold * M_PI / 180.0f);
+    int rc = segment_by_predicate(mesh, atlas, accepts_similar_normal, &ctx);
+    free(ctx.normals);
+    return rc;
 }
 
 /* Parameterize a single chart */
@@ -251,56 +281,6 @@ static int parameterize_chart(
     return result;
 }
 
-/* Generic region growing driven by a per-triangle acceptance predicate. */
-typedef int (*chart_predicate)(const geomlib_trimesh *mesh, size_t seed,
-                               size_t candidate, const void *context);
-
-static int segment_by_predicate(const geomlib_trimesh *mesh,
-                                geomlib_atlas *atlas,
-                                chart_predicate accepts, const void *context)
-{
-    bool *assigned;
-    size_t t, i;
-
-    if (!mesh || !atlas || !accepts) return GEOMLIB_MESH_ERROR_INVALID;
-    assigned = (bool *)calloc(mesh->triangle_count, sizeof(bool));
-    if (!assigned) return GEOMLIB_MESH_ERROR_MEMORY;
-
-    atlas->chart_count = 0;
-    for (t = 0; t < mesh->triangle_count; ++t) {
-        if (assigned[t]) continue;
-        if (atlas->chart_count >= 256) break;
-
-        geomlib_atlas_chart *chart = &atlas->charts[atlas->chart_count];
-        chart->triangles = (uint32_t *)malloc(mesh->triangle_count * sizeof(uint32_t));
-        chart->triangle_count = 0;
-        if (!chart->triangles) { free(assigned); return GEOMLIB_MESH_ERROR_MEMORY; }
-
-        uint32_t *queue = (uint32_t *)malloc(mesh->triangle_count * sizeof(uint32_t));
-        if (!queue) { free(chart->triangles); free(assigned); return GEOMLIB_MESH_ERROR_MEMORY; }
-        size_t qsize = 0;
-        queue[qsize++] = (uint32_t)t;
-        assigned[t] = true;
-
-        while (qsize > 0) {
-            uint32_t current = queue[--qsize];
-            chart->triangles[chart->triangle_count++] = current;
-            for (i = 0; i < mesh->triangle_count; ++i) {
-                if (assigned[i]) continue;
-                if (accepts(mesh, current, i, context)) {
-                    assigned[i] = true;
-                    queue[qsize++] = (uint32_t)i;
-                }
-            }
-        }
-        free(queue);
-        atlas->chart_count++;
-    }
-
-    free(assigned);
-    return GEOMLIB_MESH_SUCCESS;
-}
-
 /* Planarity criterion: similar normal and vertices close to the chart plane. */
 typedef struct {
     geomlib_vec3 *normals;
@@ -308,14 +288,13 @@ typedef struct {
     float distance_epsilon;
 } planarity_context;
 
-static int accepts_planar(const geomlib_trimesh *mesh, size_t seed,
-                          size_t candidate, const void *ctx)
+static bool accepts_planar(const geomlib_trimesh *mesh, size_t seed, size_t current,
+                           size_t candidate, const void *ctx)
 {
     const planarity_context *c = (const planarity_context *)ctx;
-    uint32_t a = mesh->indices[seed*3], b = mesh->indices[seed*3+1], cc = mesh->indices[seed*3+2];
-    geomlib_vec3 point = mesh->vertices[a];
-    geomlib_vec3 normal = c->normals[seed];
-    (void)b; (void)cc;
+    geomlib_vec3 point = mesh->vertices[mesh->indices[current*3]];
+    geomlib_vec3 normal = c->normals[current];
+    (void)seed;
     if (geomlib_vec3_dot(normal, c->normals[candidate]) < c->cos_threshold) return 0;
     for (int k = 0; k < 3; ++k) {
         uint32_t v = mesh->indices[candidate*3+k];
@@ -362,11 +341,12 @@ static float triangle_anisotropy(const geomlib_trimesh *mesh, size_t t)
     return (lo > 1e-8f) ? hi / lo : 1.0f;
 }
 
-static int accepts_similar_distortion(const geomlib_trimesh *mesh, size_t seed,
-                                      size_t candidate, const void *ctx)
+static bool accepts_similar_distortion(const geomlib_trimesh *mesh, size_t seed, size_t current,
+                                       size_t candidate, const void *ctx)
 {
     const geomlib_atlas_params *p = (const geomlib_atlas_params *)ctx;
-    float a = triangle_anisotropy(mesh, seed);
+    float a = triangle_anisotropy(mesh, current);
+    (void)seed;
     float b = triangle_anisotropy(mesh, candidate);
     float limit = 1.0f + 0.5f * (p->distortion_threshold - 1.0f);
     return (a <= b * limit) && (b <= a * limit);
@@ -377,6 +357,13 @@ static int segment_by_distortion(const geomlib_trimesh *mesh,
                                  geomlib_atlas *atlas)
 {
     return segment_by_predicate(mesh, atlas, accepts_similar_distortion, params);
+}
+
+static bool accepts_any(const geomlib_trimesh *mesh, size_t seed, size_t current,
+                        size_t candidate, const void *ctx)
+{
+    (void)mesh; (void)seed; (void)current; (void)candidate; (void)ctx;
+    return true;
 }
 
 /* Segment mesh into charts */
@@ -398,13 +385,7 @@ int geomlib_atlas_segment_mesh(
 
         default:
             /* Fallback: single chart */
-            atlas->chart_count = 1;
-            atlas->charts[0].triangles = malloc(mesh->triangle_count * sizeof(uint32_t));
-            atlas->charts[0].triangle_count = mesh->triangle_count;
-            for (size_t t = 0; t < mesh->triangle_count; t++) {
-                atlas->charts[0].triangles[t] = t;
-            }
-            return GEOMLIB_MESH_SUCCESS;
+            return segment_by_predicate(mesh, atlas, accepts_any, NULL);
     }
 }
 
@@ -434,7 +415,7 @@ static int pack_charts_shelf(
     if (!atlas) return GEOMLIB_MESH_ERROR_INVALID;
 
     /* Sort charts by height (descending) for better packing */
-    for (size_t i = 0; i < atlas->chart_count - 1; i++) {
+    for (size_t i = 0; i + 1 < atlas->chart_count; i++) {
         for (size_t j = i + 1; j < atlas->chart_count; j++) {
             float h_i = atlas->charts[i].uv_max.y - atlas->charts[i].uv_min.y;
             float h_j = atlas->charts[j].uv_max.y - atlas->charts[j].uv_min.y;
