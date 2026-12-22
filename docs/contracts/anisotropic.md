@@ -21,6 +21,10 @@ termination.
 
 `geomlib_remesh_anisotropic(mesh, params)`. C11, wasm32 safe. Parameters:
 target metric length, curvature scale, iterations, feature preservation.
+With `preserve_features`, edges sharper than `feature_angle` are never split.
+
+Known limitation: a split divides only one of the two triangles at an edge, so
+the refined mesh is not watertight.
 
 ## Acceptance
 

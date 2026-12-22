@@ -56,6 +56,64 @@ static void tangent_frame(geomlib_vec3 n, geomlib_vec3 *t1, geomlib_vec3 *t2)
     *t2 = geomlib_vec3_cross(n, *t1);
 }
 
+typedef struct { uint32_t a, b, triangle; } mesh_edge;
+
+static int compare_edges(const void *pa, const void *pb)
+{
+    const mesh_edge *x = (const mesh_edge *)pa, *y = (const mesh_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return 0;
+}
+
+static geomlib_vec3 face_normal(const geomlib_trimesh *mesh, uint32_t t)
+{
+    const uint32_t *v = &mesh->indices[(size_t)t*3];
+    return geomlib_vec3_cross(
+        geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]),
+        geomlib_vec3_sub(mesh->vertices[v[2]], mesh->vertices[v[0]]));
+}
+
+/* Sorted list of the edges whose two faces differ in normal by more than
+ * angle_deg. Returns NULL if out of memory. */
+static mesh_edge *find_sharp_edges(const geomlib_trimesh *mesh, float angle_deg, size_t *count)
+{
+    size_t total = mesh->triangle_count*3, i, j, w = 0;
+    float cos_limit = cosf(angle_deg*(3.14159265f/180.0f));
+    mesh_edge *edges = (mesh_edge *)malloc(total*sizeof(mesh_edge));
+    if (!edges) return NULL;
+    for (i = 0; i < total; ++i) {
+        uint32_t a = mesh->indices[i], b = mesh->indices[i%3 == 2 ? i-2 : i+1];
+        edges[i].a = a < b ? a : b;
+        edges[i].b = a < b ? b : a;
+        edges[i].triangle = (uint32_t)(i/3);
+    }
+    qsort(edges, total, sizeof(mesh_edge), compare_edges);
+    for (i = 0; i < total; i = j) {
+        for (j = i+1; j < total && compare_edges(&edges[i], &edges[j]) == 0; ++j) {}
+        if (j-i == 2) {
+            geomlib_vec3 n0 = face_normal(mesh, edges[i].triangle);
+            geomlib_vec3 n1 = face_normal(mesh, edges[i+1].triangle);
+            if (geomlib_vec3_length(n0) > 0.0f && geomlib_vec3_length(n1) > 0.0f &&
+                geomlib_vec3_dot(geomlib_vec3_normalize(n0),
+                                 geomlib_vec3_normalize(n1)) < cos_limit)
+                edges[w++] = edges[i];
+        }
+    }
+    *count = w;
+    return edges;
+}
+
+static bool is_sharp_edge(const mesh_edge *edges, size_t count, uint32_t a, uint32_t b)
+{
+    mesh_edge key;
+    if (!count) return false;
+    key.a = a < b ? a : b;
+    key.b = a < b ? b : a;
+    key.triangle = 0;
+    return bsearch(&key, edges, count, sizeof(mesh_edge), compare_edges) != NULL;
+}
+
 int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
                                const geomlib_anisotropic_params *params)
 {
@@ -66,6 +124,10 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
     metric2 *metrics;
     geomlib_trimesh original;
     geomlib_bvh bvh;
+    mesh_edge *sharp = NULL;
+    size_t sharp_count = 0;
+    bool keep_sharp;
+    float feature_angle;
     int iters, iter;
     int rc = GEOMLIB_MESH_ERROR_INVALID;
 
@@ -76,6 +138,10 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
     iters = params ? params->iterations : 5;
     if (iters < 0) iters = 0;
     if (iters > 20) iters = 20;
+    keep_sharp = params ? params->preserve_features : true;
+    feature_angle = params ? params->feature_angle : 45.0f;
+    memset(&original, 0, sizeof(original));
+    memset(&bvh, 0, sizeof(bvh));
 
     geomlib_trimesh_compute_normals(mesh);
     normals = (geomlib_vec3 *)malloc(V*sizeof(geomlib_vec3));
@@ -123,7 +189,6 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
     }
 
     /* Keep a copy of the original surface for projection. */
-    memset(&original, 0, sizeof(original));
     rc = geomlib_trimesh_init(&original, V, T);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     memcpy(original.vertices, mesh->vertices, V*sizeof(geomlib_vec3));
@@ -131,6 +196,15 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
     original.vertex_count = V;
     original.triangle_count = T;
     geomlib_bvh_build(&bvh, &original, GEOMLIB_BVH_QUALITY_MEDIUM);
+
+    /* Sharp edges are never split, so this list stays valid. */
+    if (keep_sharp && feature_angle > 0.0f) {
+        sharp = find_sharp_edges(&original, feature_angle, &sharp_count);
+        if (!sharp) {
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
+            goto cleanup;
+        }
+    }
 
     for (iter = 0; iter < iters; ++iter) {
         /* 1. Split metric-long edges. Only the triangles present at the start
@@ -147,6 +221,7 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
                     geomlib_vec3 mid = geomlib_vec3_mul(
                         geomlib_vec3_add(mesh->vertices[a], mesh->vertices[b]), 0.5f);
                     double la, lb;
+                    if (is_sharp_edge(sharp, sharp_count, a, b)) continue;
                     la = metric_length(metrics[a], geomlib_vec3_dot(d, t1s[a]),
                                        geomlib_vec3_dot(d, t2s[a]));
                     lb = metric_length(metrics[b], geomlib_vec3_dot(d, t1s[b]),
@@ -207,6 +282,7 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
 cleanup:
     geomlib_bvh_free(&bvh);
     geomlib_trimesh_free(&original);
+    free(sharp);
     free(normals); free(k1); free(k2); free(t1s); free(t2s); free(metrics);
     return rc;
 }

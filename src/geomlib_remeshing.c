@@ -22,6 +22,7 @@
 #include "geomlib/geomlib_healing.h"
 #include "geomlib/geomlib_bvh.h"
 #include "geomlib_corners.h"
+#include "geomlib_remesh_internal.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,8 +242,8 @@ static int copy_surface(const geomlib_trimesh *mesh, geomlib_trimesh *copy)
  * that estimate (plus a floor and a hard cap), and refine_edges() stops early
  * once no edge exceeds its threshold, so overshooting is harmless.
  *
- * Smoothing and projection follow at the end, if asked for. Splitting and
- * collapsing do not look at feature_angle. */
+ * Smoothing and projection follow at the end, if asked for. Splitting needs no
+ * care around sharp edges, as it leaves the surface as it is. */
 int geomlib_remesh(
     geomlib_trimesh *mesh,
     const geomlib_remeshing_params *params
@@ -294,8 +295,8 @@ int geomlib_remesh(
     }
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_refine_edges(mesh, refine_target, passes);
-        geomlib_coarsen_edges(mesh, target * collapse, passes,
-                              params->preserve_boundaries ? 1 : 0);
+        geomlib_coarsen_edges_features(mesh, target * collapse, passes,
+                                       params->preserve_boundaries ? 1 : 0, params->feature_angle);
         if (project || params->smoothing_iterations > 0)
             rc = relax_vertices(mesh, params, project ? &bvh : NULL);
     }

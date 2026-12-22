@@ -20,8 +20,9 @@ typedef struct {
     float target_length;       /* Base metric edge length */
     float curvature_scale;     /* How strongly curvature refines (default 2.0) */
     int iterations;            /* Remeshing iterations (default 5) */
-    bool preserve_features;    /* Freeze sharp edges (default true) */
-    float feature_angle;       /* Dihedral angle threshold in degrees */
+    bool preserve_features;    /* Never split sharp edges (default true) */
+    float feature_angle;       /* An edge is sharp if its two face normals differ by
+                                * more than this (degrees, default 45, <= 0 = none) */
 } geomlib_anisotropic_params;
 
 geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_length);

@@ -8,6 +8,7 @@
 
 #include "geomlib/geomlib_remesh_collapse.h"
 #include "geomlib_corners.h"
+#include "geomlib_remesh_internal.h"
 
 #include <float.h>
 #include <math.h>
@@ -31,6 +32,8 @@ typedef struct {
     char *boundary;             /* per vertex: 0, 1 or UNKNOWN */
     float limit;
     int preserve_boundary;
+    char *sharp;                /* per corner: the edge to the next one is sharp; or NULL */
+    float cos_limit;            /* of the feature angle */
 } coarsener;
 
 enum { UNKNOWN=2 };
@@ -117,9 +120,113 @@ static bool can_collapse(coarsener *s, uint32_t a, uint32_t b)
     return true;
 }
 
+static geomlib_vec3 triangle_normal(const geomlib_trimesh *m, uint32_t t, uint32_t moved,
+                                    geomlib_vec3 position)
+{
+    geomlib_vec3 p[3];
+    int k;
+    for (k=0;k<3;++k) {
+        uint32_t v=m->indices[t*3+(uint32_t)k];
+        p[k]=v==moved ? position : m->vertices[v];
+    }
+    return geomlib_vec3_cross(geomlib_vec3_sub(p[1],p[0]),geomlib_vec3_sub(p[2],p[0]));
+}
+
+static bool is_sharp(const coarsener *s, uint32_t a, uint32_t b)
+{
+    uint32_t c;
+    for (c=s->table.first[a];c!=GEOMLIB_NO_CORNER;c=s->table.next[c]) {
+        uint32_t p=geomlib_corner_prev(c);
+        if ((s->sharp[c] && s->mesh->indices[geomlib_corner_next(c)]==b) ||
+            (s->sharp[p] && s->mesh->indices[p]==b)) return true;
+    }
+    return false;
+}
+
+enum { FREE_VERTEX, CREASE_VERTEX, FIXED_VERTEX };
+
+/* How v may move: anywhere, along the one sharp line through it, or not at all. */
+static int vertex_freedom(const coarsener *s, uint32_t v)
+{
+    uint32_t ends[2]={0,0}, c;
+    int count=0, k;
+    geomlib_vec3 in, out;
+    for (c=s->table.first[v];c!=GEOMLIB_NO_CORNER;c=s->table.next[c]) {
+        uint32_t p=geomlib_corner_prev(c);
+        uint32_t others[2]={s->mesh->indices[geomlib_corner_next(c)],s->mesh->indices[p]};
+        char sharp[2]={s->sharp[c],s->sharp[p]};
+        for (k=0;k<2;++k) {
+            if (!sharp[k] || (count>0 && ends[0]==others[k]) ||
+                (count>1 && ends[1]==others[k])) continue;
+            if (count==2) return FIXED_VERTEX;
+            ends[count++]=others[k];
+        }
+    }
+    if (count==0) return FREE_VERTEX;
+    if (count==1) return FIXED_VERTEX;
+    in=geomlib_vec3_normalize(geomlib_vec3_sub(s->mesh->vertices[v],s->mesh->vertices[ends[0]]));
+    out=geomlib_vec3_normalize(geomlib_vec3_sub(s->mesh->vertices[ends[1]],s->mesh->vertices[v]));
+    return geomlib_vec3_dot(in,out)<s->cos_limit ? FIXED_VERTEX : CREASE_VERTEX;
+}
+
+/* Where a and b may meet without disturbing a sharp edge or turning a face over. */
+static bool feature_position(const coarsener *s, uint32_t a, uint32_t b, geomlib_vec3 *position)
+{
+    const geomlib_trimesh *m=s->mesh;
+    int fa=vertex_freedom(s,a), fb=vertex_freedom(s,b), k;
+    uint32_t halves[2], ends[2]={a,b}, c;
+    if (fa!=FREE_VERTEX && fb!=FREE_VERTEX) {
+        /* Both lie on sharp edges: only along one, and not if that closes a
+         * triangle of sharp edges. */
+        if ((fa==FIXED_VERTEX && fb==FIXED_VERTEX) || !is_sharp(s,a,b)) return false;
+        geomlib_corners_edge(&s->table,m->indices,a,b,halves);
+        for (k=0;k<2;++k) {
+            uint32_t j;
+            for (j=0;j<3;++j) {
+                uint32_t x=m->indices[halves[k]/3*3+j];
+                if (x!=a && x!=b && is_sharp(s,a,x) && is_sharp(s,b,x)) return false;
+            }
+        }
+    }
+    if (fa>fb) *position=m->vertices[a];
+    else if (fb>fa) *position=m->vertices[b];
+    else *position=geomlib_vec3_mul(geomlib_vec3_add(m->vertices[a],m->vertices[b]),0.5f);
+    for (k=0;k<2;++k)
+        for (c=s->table.first[ends[k]];c!=GEOMLIB_NO_CORNER;c=s->table.next[c]) {
+            geomlib_vec3 before, after;
+            if (m->indices[geomlib_corner_next(c)]==ends[1-k] ||
+                m->indices[geomlib_corner_prev(c)]==ends[1-k]) continue;
+            before=triangle_normal(m,c/3,ends[k],m->vertices[ends[k]]);
+            after=triangle_normal(m,c/3,ends[k],*position);
+            if (geomlib_vec3_length(before)>0.0f && !(geomlib_vec3_dot(before,after)>0.0f))
+                return false;
+        }
+    return true;
+}
+
+/* Record the sharp edges. Returns false if there are none. */
+static bool find_sharp_edges(coarsener *s, char *sharp)
+{
+    const geomlib_trimesh *m=s->mesh;
+    uint32_t c;
+    bool any=false;
+    for (c=0;c<m->triangle_count*3;++c) {
+        uint32_t a=m->indices[c], b=m->indices[geomlib_corner_next(c)], halves[2];
+        geomlib_vec3 n0, n1;
+        sharp[c]=0;
+        if (a==b || geomlib_corners_edge(&s->table,m->indices,a,b,halves)!=2) continue;
+        n0=triangle_normal(m,halves[0]/3,a,m->vertices[a]);
+        n1=triangle_normal(m,halves[1]/3,a,m->vertices[a]);
+        if (!(geomlib_vec3_length(n0)>0.0f && geomlib_vec3_length(n1)>0.0f)) continue;
+        if (geomlib_vec3_dot(geomlib_vec3_normalize(n0),geomlib_vec3_normalize(n1))<s->cos_limit)
+            sharp[c]=1, any=true;
+    }
+    return any;
+}
+
 /* Next edge to collapse. Edges that cannot collapse now are set aside until
  * something around them changes. */
-static bool next_edge(coarsener *s, uint32_t *a, uint32_t *b)
+static bool next_edge(coarsener *s, uint32_t *a, uint32_t *b, geomlib_vec3 *position)
 {
     geomlib_heap_entry entry;
     uint32_t halves[2];
@@ -127,7 +234,14 @@ static bool next_edge(coarsener *s, uint32_t *a, uint32_t *b)
         *a=entry.data[0]; *b=entry.data[1];
         if (!geomlib_corners_edge(&s->table,s->mesh->indices,*a,*b,halves) ||
             (double)edge_length(s->mesh,*a,*b)!=entry.key) continue;
-        if (can_collapse(s,*a,*b)) return true;
+        if (can_collapse(s,*a,*b)) {
+            if (!s->sharp) {
+                *position=geomlib_vec3_mul(
+                    geomlib_vec3_add(s->mesh->vertices[*a],s->mesh->vertices[*b]),0.5f);
+                return true;
+            }
+            if (feature_position(s,*a,*b,position)) return true;
+        }
         s->parked[*a]=s->parked[*b]=1;
     }
     return false;
@@ -201,13 +315,46 @@ static void merge_vertices(coarsener *s, uint32_t a, uint32_t b)
     }
 }
 
+/* Collapsing a and b joins their edges to each opposite vertex. If one of the two
+ * is sharp, make the other sharp too, so that the joined edge is. */
+static void keep_sharp_edges(coarsener *s, uint32_t a, uint32_t b)
+{
+    const uint32_t *indices=s->mesh->indices;
+    uint32_t halves[2], c;
+    int k, e;
+    geomlib_corners_edge(&s->table,indices,a,b,halves);
+    for (k=0;k<2;++k) {
+        uint32_t x=a, j, ends[2]={a,b};
+        for (j=0;j<3;++j) {
+            uint32_t v=indices[halves[k]/3*3+j];
+            if (v!=a && v!=b) x=v;
+        }
+        if (!is_sharp(s,a,x) && !is_sharp(s,b,x)) continue;
+        for (e=0;e<2;++e)
+            for (c=s->table.first[ends[e]];c!=GEOMLIB_NO_CORNER;c=s->table.next[c]) {
+                uint32_t p=geomlib_corner_prev(c);
+                if (indices[geomlib_corner_next(c)]==x) s->sharp[c]=1;
+                if (indices[p]==x) s->sharp[p]=1;
+            }
+    }
+}
+
 int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
                           int max_passes, int preserve_boundary)
+{
+    return geomlib_coarsen_edges_features(mesh,min_edge_length,max_passes,preserve_boundary,0.0f);
+}
+
+int geomlib_coarsen_edges_features(geomlib_trimesh *mesh, float min_edge_length, int max_passes,
+                                   int preserve_boundary, float feature_angle)
 {
     coarsener s;
     uint32_t *ring=NULL, a, b;
     size_t i;
     int collapses=0;
+    geomlib_vec3 position;
+    char *sharp=NULL;
+    bool ready;
 
     if (!mesh || !mesh->vertices || !mesh->indices || !mesh->triangle_count ||
         !(min_edge_length>0.0f)) return 0;
@@ -224,8 +371,23 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
     s.boundary=(char*)malloc(mesh->vertex_count);
     ring=(uint32_t*)malloc(mesh->vertex_count*sizeof(uint32_t));
 
-    if (s.mark && s.parked && s.boundary && ring && start_coarsening(&s))
-        while (collapses<max_passes && next_edge(&s,&a,&b)) {
+    ready=s.mark && s.parked && s.boundary && ring && start_coarsening(&s);
+    if (ready && feature_angle>0.0f) {
+        s.cos_limit=cosf(feature_angle*(3.14159265f/180.0f));
+        sharp=(char*)malloc(mesh->triangle_count*3);
+        if (!sharp) {
+            ready=false;
+        } else if (find_sharp_edges(&s,sharp)) {
+            /* Degenerate and repeated triangles would hide sharp edges. */
+            clean_triangles(mesh);
+            geomlib_corners_free(&s.table);
+            ready=mesh->triangle_count && start_coarsening(&s);
+            if (ready) find_sharp_edges(&s,sharp);
+            s.sharp=sharp;
+        }
+    }
+    if (ready)
+        while (collapses<max_passes && next_edge(&s,&a,&b,&position)) {
             size_t ring_count=0;
             uint32_t ends[2]={a,b}, c;
             bool ok=true;
@@ -243,10 +405,10 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
                             ring[ring_count++]=others[o];
                         }
                 }
-            mesh->vertices[a]=geomlib_vec3_mul(
-                geomlib_vec3_add(mesh->vertices[a],mesh->vertices[b]),0.5f);
+            mesh->vertices[a]=position;
+            if (s.sharp) keep_sharp_edges(&s,a,b);
             merge_vertices(&s,a,b);
-            if (collapses++==0) {
+            if (collapses++==0 && !s.sharp) {
                 /* The input may contain degenerate and repeated triangles. */
                 clean_triangles(mesh);
                 geomlib_corners_free(&s.table);
@@ -265,6 +427,7 @@ int geomlib_coarsen_edges(geomlib_trimesh *mesh, float min_edge_length,
     free(s.parked);
     free(s.boundary);
     free(ring);
+    free(sharp);
     geomlib_corners_free(&s.table);
     if (collapses) clean_triangles(mesh);
 

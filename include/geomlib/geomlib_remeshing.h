@@ -60,9 +60,9 @@ typedef struct geomlib_remeshing_params {
     int iterations;
 
     /* Feature preservation */
-    float feature_angle;         /* Smoothing keeps edges in place where the face normals differ by
-                                  * more than this (degrees, <= 0 = none). Splitting and
-                                  * collapsing ignore it. */
+    float feature_angle;         /* Keep edges sharp where the face normals differ by more than
+                                  * this (degrees, <= 0 = none). They are still split and
+                                  * shortened along their length. */
     bool preserve_boundaries;    /* Preserve mesh boundaries */
 
     /* Projection */

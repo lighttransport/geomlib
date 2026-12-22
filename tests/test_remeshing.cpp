@@ -161,6 +161,28 @@ static void run_options()
         check(k ? off > 1e-3 : off < 1e-6 && std::fabs(v - 0.21) < 1e-5, "smoothing respects feature_angle");
         geomlib_trimesh_free(&m);
     }
+    /* Collapsing keeps them too, corners included. */
+    for (int k = 0; k < 2; ++k) {
+        geomlib_trimesh m;
+        geomlib_create_box(&m, 1.0f, 0.6f, 0.35f);
+        weld(&m);
+        geomlib_remeshing_params p = geomlib_remeshing_params_default(GEOMLIB_REMESH_UNIFORM, 0.12f);
+        if (k) p.feature_angle = 0.0f;
+        check(geomlib_remesh(&m, &p) == GEOMLIB_MESH_SUCCESS && watertight(m), "remeshed box is watertight");
+        double corner = 0.0, v = volume(m);
+        for (size_t i = 0; i < box.vertex_count; ++i) {
+            double nearest = 1e9;
+            for (size_t j = 0; j < m.vertex_count; ++j)
+                nearest = std::fmin(nearest, geomlib_vec3_length(
+                    geomlib_vec3_sub(m.vertices[j], box.vertices[i])));
+            corner = std::fmax(corner, nearest);
+        }
+        std::printf("collapsed box with feature_angle %.0f: %zu triangles, volume %.5f, corners %.5f\n",
+                    p.feature_angle, m.triangle_count, v, corner);
+        check(k ? corner > 1e-2 : corner < 1e-6 && std::fabs(v - 0.21) < 1e-5,
+              "collapsing respects feature_angle");
+        geomlib_trimesh_free(&m);
+    }
     geomlib_bvh_free(&box_surface);
     geomlib_trimesh_free(&box);
 }

@@ -3,6 +3,7 @@
  * stay finite, and remain near the original surface.
  */
 #include <geomlib/geomlib_anisotropic.h>
+#include <geomlib/geomlib_healing.h>
 
 #include <cmath>
 #include <cstdio>
@@ -44,6 +45,28 @@ int main(void)
         check(sphere.triangle_count == 1022, "exact refined triangle count");
     }
     geomlib_trimesh_free(&sphere);
+
+    /* The 12 edges of a box are only split when they are not to be preserved. */
+    for (int k = 0; k < 3; ++k) {
+        geomlib_trimesh box;
+        geomlib_create_box(&box, 1.0f, 0.6f, 0.35f);
+        geomlib_remove_duplicate_vertices(&box, 1e-6f);
+        geomlib_anisotropic_params p = geomlib_anisotropic_params_default(0.18f);
+        if (k == 1) p.preserve_features = false;
+        if (k == 2) p.feature_angle = 95.0f;
+        check(geomlib_remesh_anisotropic(&box, &p) == GEOMLIB_MESH_SUCCESS, "box remeshing succeeds");
+        int uses = 0;
+        for (size_t i = 0; i < box.triangle_count * 3; ++i) {
+            uint32_t a = box.indices[i], b = box.indices[i % 3 == 2 ? i - 2 : i + 1];
+            geomlib_vec3 d = geomlib_vec3_sub(box.vertices[a], box.vertices[b]);
+            int axes = (d.x != 0.0f) + (d.y != 0.0f) + (d.z != 0.0f);
+            if (a < 8 && b < 8 && axes == 1) uses++;
+        }
+        std::printf("box %d: %zu triangles, %d uses of box edges\n", k, box.triangle_count, uses);
+        check(box.triangle_count > 12, "the box is refined");
+        check(k == 0 ? uses == 24 : uses < 24, "sharp edges are split only if allowed");
+        geomlib_trimesh_free(&box);
+    }
     if (failures != 0) {
         std::printf("%d anisotropic test(s) failed\n", failures);
         return 1;
