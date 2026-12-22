@@ -2,28 +2,17 @@
  * geomlib - Isotropic edge-split refinement (see geomlib_remesh_split.h)
  *
  * Clean-room implementation: split the longest offending edge into two
- * triangles (boundary) or four triangles (interior), rebuilding adjacency
- * after each split. C11, no external dependencies, wasm32 safe.
+ * triangles (boundary) or four triangles (interior). Edges wait in a priority
+ * queue, longest first. C11, no external dependencies, wasm32 safe.
  */
 
 #include "geomlib/geomlib_remesh_split.h"
+#include "geomlib_corners.h"
 
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct { uint32_t a,b; size_t t0,t1; } edge_rec;
-
-static int cmp_edge(const void *pa, const void *pb)
-{
-    const edge_rec *x=(const edge_rec*)pa, *y=(const edge_rec*)pb;
-    if (x->a<y->a) return -1;
-    if (x->a>y->a) return 1;
-    if (x->b<y->b) return -1;
-    if (x->b>y->b) return 1;
-    return 0;
-}
 
 static geomlib_vec3 face_normal(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
 {
@@ -77,106 +66,108 @@ static size_t append_tri(geomlib_trimesh *m, uint32_t a, uint32_t b, uint32_t c)
     return m->triangle_count++;
 }
 
+/* Queue the edges of triangle t that are longer than the limit. */
+static bool push_long_edges(geomlib_heap *heap, const geomlib_trimesh *mesh, size_t t,
+                            float limit)
+{
+    uint32_t j;
+    for (j=0;j<3;++j) {
+        uint32_t c=(uint32_t)t*3+j, a=mesh->indices[c],
+                 b=mesh->indices[geomlib_corner_next(c)];
+        float len=geomlib_vec3_length(geomlib_vec3_sub(mesh->vertices[a],mesh->vertices[b]));
+        geomlib_heap_entry entry;
+        if (!(len>limit)) continue;
+        entry.key=-(double)len;
+        entry.tie=c;
+        entry.data[0]=a; entry.data[1]=b;
+        if (!geomlib_heap_push(heap,entry)) return false;
+    }
+    return true;
+}
+
+static uint32_t opposite_vertex(const geomlib_trimesh *mesh, size_t t, uint32_t a, uint32_t b)
+{
+    uint32_t j, found=0;
+    for (j=0;j<3;++j) {
+        uint32_t x=mesh->indices[t*3+j];
+        if (x!=a && x!=b) found=x;
+    }
+    return found;
+}
+
 int geomlib_refine_edges(geomlib_trimesh *mesh, float max_edge_length,
                          int max_passes)
 {
-    edge_rec *edges=NULL;
-    int pass, splits=0;
-    size_t ne=0, i, j, unique;
+    geomlib_corners table;
+    geomlib_heap heap={0};
+    geomlib_heap_entry entry;
+    int splits=0;
+    size_t i;
 
     if (!mesh || !mesh->vertices || !mesh->indices || !mesh->triangle_count ||
         !(max_edge_length>0.0f)) return 0;
     if (max_passes<1) max_passes=1;
-    edges=(edge_rec*)malloc(3*mesh->triangle_count*sizeof(edge_rec));
-    if (!edges) return 0;
+    if (mesh->triangle_count>GEOMLIB_CORNERS_MAX_TRIANGLES) return 0;
+    for (i=0;i<mesh->triangle_count*3;++i)
+        if (mesh->indices[i]>=mesh->vertex_count) return 0;
+    if (!geomlib_corners_build(&table,mesh->indices,mesh->triangle_count,mesh->vertex_count))
+        return 0;
+    for (i=0;i<mesh->triangle_count;++i)
+        if (!push_long_edges(&heap,mesh,i,max_edge_length)) goto done;
 
-    for (pass=0;pass<max_passes;++pass) {
-        uint32_t split_a=UINT32_MAX, split_b=UINT32_MAX;
-        float split_len=0.0f;
-        int did=0;
-        {
-            edge_rec *ne_edges=(edge_rec*)realloc(edges,
-                3*mesh->triangle_count*sizeof(edge_rec));
-            if (!ne_edges) break;
-            edges=ne_edges;
-        }
-        ne=0;
-        for (i=0;i<mesh->triangle_count;++i) {
-            uint32_t v[3]={mesh->indices[i*3],mesh->indices[i*3+1],mesh->indices[i*3+2]};
-            for (j=0;j<3;++j) {
-                uint32_t a=v[j],b=v[(j+1)%3];
-                float len;
-                edges[ne].a = a<b?a:b;
-                edges[ne].b = a<b?b:a;
-                edges[ne].t0=i; edges[ne++].t1=(size_t)-1;
-                len=geomlib_vec3_length(geomlib_vec3_sub(mesh->vertices[a],
-                                                         mesh->vertices[b]));
-                if (len>max_edge_length && len>split_len) {
-                    split_len=len;
-                    split_a=edges[ne-1].a; split_b=edges[ne-1].b;
-                }
-            }
-        }
-        if (split_a==UINT32_MAX) break;
+    while (splits<max_passes && geomlib_heap_pop(&heap,&entry)) {
+        uint32_t half=(uint32_t)entry.tie, a=entry.data[0], b=entry.data[1];
+        uint32_t halves[2], m, c, d=0;
+        size_t touched[4], count, t0, t1=SIZE_MAX, old_count=mesh->triangle_count, k;
+        geomlib_vec3 ref, ref2={0,0,0};
 
-        qsort(edges,ne,sizeof(edge_rec),cmp_edge);
-        unique=0;
-        for (i=0;i<ne;) {
-            j=i+1;
-            while (j<ne && edges[j].a==edges[i].a && edges[j].b==edges[i].b) ++j;
-            edges[unique]=edges[i];
-            edges[unique].t1 = (j-i==2) ? edges[i+1].t0 : (size_t)-1;
-            unique++;
-            i=j;
+        /* Skip edges that a later split replaced. */
+        if (mesh->indices[half]!=a || mesh->indices[geomlib_corner_next(half)]!=b) continue;
+        if (a>b) { uint32_t t=a; a=b; b=t; }
+        count=geomlib_corners_edge(&table,mesh->indices,a,b,halves);
+        t0=halves[0]/3;
+        if (count==2) t1=halves[1]/3;
+        c=opposite_vertex(mesh,t0,a,b);
+        if (t1!=SIZE_MAX) d=opposite_vertex(mesh,t1,a,b);
+
+        if (!geomlib_corners_reserve(&table,mesh->vertex_count+1,old_count+2)) break;
+        m=append_vertex(mesh,geomlib_vec3_mul(geomlib_vec3_add(mesh->vertices[a],
+                                                               mesh->vertices[b]),0.5f));
+        if (m==UINT32_MAX) break;
+        ref=face_normal(mesh->vertices[mesh->indices[t0*3]],
+                        mesh->vertices[mesh->indices[t0*3+1]],
+                        mesh->vertices[mesh->indices[t0*3+2]]);
+        touched[0]=t0; touched[1]=old_count;
+        touched[2]=t1; touched[3]=old_count+1;
+        count=t1!=SIZE_MAX ? 4 : 2;
+        if (append_tri(mesh,m,b,c)==SIZE_MAX) { mesh->vertex_count--; break; }
+        if (count==4 && append_tri(mesh,m,a,d)==SIZE_MAX) {
+            mesh->vertex_count--; mesh->triangle_count--; break;
         }
-        ne=unique;
-        /* Locate the chosen edge after sorting by endpoints. */
-        {
-            uint32_t a=split_a,b=split_b;
-            geomlib_vec3 mid;
-            size_t t0,t1;
-            uint32_t m,c=0,d=0;
-            for (i=0;i<ne;++i)
-                if (edges[i].a==a && edges[i].b==b) break;
-            if (i==ne) break;
-            t0=edges[i].t0; t1=edges[i].t1;
-            for (j=0;j<3;++j) {
-                uint32_t x=mesh->indices[t0*3+j];
-                if (x!=a && x!=b) c=x;
-                if (t1!=(size_t)-1) {
-                    x=mesh->indices[t1*3+j];
-                    if (x!=a && x!=b) d=x;
-                }
-            }
-            mid=geomlib_vec3_mul(geomlib_vec3_add(mesh->vertices[a],mesh->vertices[b]),0.5f);
-            m=append_vertex(mesh,mid);
-            if (m==UINT32_MAX) break;
-            {
-                geomlib_vec3 ref=face_normal(mesh->vertices[mesh->indices[t0*3]],
-                    mesh->vertices[mesh->indices[t0*3+1]],
-                    mesh->vertices[mesh->indices[t0*3+2]]);
-                set_oriented(mesh->indices+t0*3,a,m,c,ref,mesh->vertices);
-                if (t1!=(size_t)-1) {
-                    geomlib_vec3 ref2=face_normal(mesh->vertices[mesh->indices[t1*3]],
-                        mesh->vertices[mesh->indices[t1*3+1]],
-                        mesh->vertices[mesh->indices[t1*3+2]]);
-                    set_oriented(mesh->indices+t1*3,b,m,d,ref2,mesh->vertices);
-                    if (append_tri(mesh,m,b,c)==(size_t)-1) break;
-                    if (append_tri(mesh,m,a,d)==(size_t)-1) break;
-                    set_oriented(mesh->indices+(mesh->triangle_count-2)*3,
-                                 m,b,c,ref,mesh->vertices);
-                    set_oriented(mesh->indices+(mesh->triangle_count-1)*3,
-                                 m,a,d,ref,mesh->vertices);
-                } else {
-                    if (append_tri(mesh,m,b,c)==(size_t)-1) break;
-                    set_oriented(mesh->indices+(mesh->triangle_count-1)*3,
-                                 m,b,c,ref,mesh->vertices);
-                }
-            }
-            splits++; did=1;
+        for (k=0;k<count;k+=2) {
+            uint32_t corner=(uint32_t)touched[k]*3, j;
+            for (j=0;j<3;++j) geomlib_corners_unlink(&table,corner+j,mesh->indices[corner+j]);
+            if (t1==t0) break;
         }
-        if (!did) break;
+        set_oriented(mesh->indices+t0*3,a,m,c,ref,mesh->vertices);
+        set_oriented(mesh->indices+old_count*3,m,b,c,ref,mesh->vertices);
+        if (count==4) {
+            ref2=face_normal(mesh->vertices[mesh->indices[t1*3]],
+                             mesh->vertices[mesh->indices[t1*3+1]],
+                             mesh->vertices[mesh->indices[t1*3+2]]);
+            set_oriented(mesh->indices+t1*3,b,m,d,ref2,mesh->vertices);
+            set_oriented(mesh->indices+(old_count+1)*3,m,a,d,ref,mesh->vertices);
+        }
+        splits++;
+        for (k=0;k<count;++k) {
+            uint32_t corner=(uint32_t)touched[k]*3, j;
+            if (k==2 && t1==t0) continue;
+            for (j=0;j<3;++j) geomlib_corners_link(&table,corner+j,mesh->indices[corner+j]);
+            if (!push_long_edges(&heap,mesh,touched[k],max_edge_length)) goto done;
+        }
     }
-    free(edges);
+done:
+    free(heap.entries);
+    geomlib_corners_free(&table);
     return splits;
 }

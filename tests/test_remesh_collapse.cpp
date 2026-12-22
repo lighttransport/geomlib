@@ -167,6 +167,49 @@ int main(void)
         geomlib_trimesh_free(&empty);
     }
 
+    /* --- A quad whose diagonal collapses leaves no triangles --- */
+    {
+        geomlib_trimesh quad={};
+        geomlib_trimesh_init(&quad,4,2);
+        geomlib_vec3 v[4]={{0,0,0},{1,0,0},{1,1,0},{0,1,0}};
+        for(int i=0;i<4;++i) geomlib_trimesh_add_vertex(&quad,v[i],NULL,NULL);
+        geomlib_trimesh_add_triangle(&quad,0,1,2);
+        geomlib_trimesh_add_triangle(&quad,0,2,3);
+        check(geomlib_coarsen_edges(&quad,2.0f,400,0)==1 && quad.triangle_count==0,
+              "collapsing everything ends cleanly");
+        geomlib_trimesh_free(&quad);
+    }
+
+    /* --- One repeated triangle in the input must not cost any other --- */
+    {
+        geomlib_trimesh m[2];
+        for(int k=0;k<2;++k){
+            geomlib_create_plane(&m[k],1.0f,1.0f,12);
+            if(k) geomlib_trimesh_add_triangle(&m[k],m[k].indices[0],m[k].indices[1],m[k].indices[2]);
+            check(geomlib_coarsen_edges(&m[k],0.1f,1,1)==1,"one collapse happens");
+        }
+        check(m[1].triangle_count==m[0].triangle_count && m[0].triangle_count==2*12*12-2,
+              "only the repeated triangle is dropped");
+        geomlib_trimesh_free(&m[0]);
+        geomlib_trimesh_free(&m[1]);
+    }
+
+    /* --- 80,000 triangles: seconds at most, hours with a rebuild per edit --- */
+    {
+        geomlib_trimesh m;
+        geomlib_create_plane(&m,1.0f,1.0f,200);
+        size_t border=boundary_edges(m);
+        int splits=geomlib_refine_edges(&m,0.006f,1000000);
+        check(splits>10000 && manifold(m) && boundary_edges(m)==border,"large refinement");
+        size_t before=m.triangle_count;
+        border=boundary_edges(m);
+        int collapses=geomlib_coarsen_edges(&m,0.01f,1000000,1);
+        check(collapses>10000 && m.triangle_count==before-2*(size_t)collapses &&
+              manifold(m) && boundary_edges(m)==border && orphan_vertices(m)==0,
+              "large coarsening stays manifold and keeps the boundary");
+        geomlib_trimesh_free(&m);
+    }
+
     if(failures!=0){std::printf("%d collapse test(s) failed\n",failures);return 1;}
     std::printf("All collapse tests passed\n");
     return 0;

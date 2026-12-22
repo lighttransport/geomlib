@@ -14,6 +14,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_collision.c
     ${GEOMLIB_ROOT}/src/geomlib_surface.c
     ${GEOMLIB_ROOT}/src/geomlib_nearest.c
+    ${GEOMLIB_ROOT}/src/geomlib_corners.c
     ${GEOMLIB_ROOT}/src/geomlib_healing.c
     ${GEOMLIB_ROOT}/src/geomlib_remeshing.c
     ${GEOMLIB_ROOT}/src/geomlib_parameterization.c

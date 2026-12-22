@@ -12,7 +12,9 @@
 Find the longest edge exceeding the target, insert its midpoint as a new
 vertex, and replace its one incident triangle with two (boundary edge) or two
 incident triangles with four (interior edge). New faces are oriented against
-the original face normal. Adjacency is rebuilt from scratch each pass.
+the original face normal. Edges wait in a priority queue and adjacency is updated
+in place, so a split takes O(log n) time plus the degrees of the vertices around
+it.
 
 ## API / constraints
 

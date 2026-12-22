@@ -141,12 +141,31 @@ static int test_error_limit() {
     return 0;
 }
 
+/* Quick now; rebuilding all edges for every collapse took many minutes. */
+static int test_large_mesh() {
+    geomlib_trimesh mesh = {};
+    geomlib_create_sphere(&mesh, 1.0f, 320, 160);
+    weld_mesh(&mesh);
+    geomlib_remove_degenerate_triangles(&mesh, 1e-12f);
+    double volume = mesh_volume(&mesh);
+    size_t target = mesh.triangle_count / 10;
+    CHECK(mesh.triangle_count > 100000, "The large sphere has over 100,000 triangles");
+    CHECK(geomlib_decimate_to_triangle_count(&mesh, target) == GEOMLIB_MESH_SUCCESS,
+          "Large decimation succeeds");
+    CHECK(mesh.triangle_count <= target && mesh.triangle_count + 2 >= target,
+          "Large decimation reaches its target");
+    CHECK(std::fabs(mesh_volume(&mesh) / volume - 1.0) < 1e-3, "Large decimation keeps the volume");
+    geomlib_trimesh_free(&mesh);
+    return 0;
+}
+
 int main() {
     std::printf("=== Decimation Test Suite ===\n\n");
     int failures = 0;
     failures += test_sphere_decimation();
     failures += test_boundary_preservation();
     failures += test_error_limit();
+    failures += test_large_mesh();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");
     else std::printf("=== %d TESTS FAILED ===\n", failures);
     return failures;

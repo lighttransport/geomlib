@@ -4,6 +4,7 @@
  */
 
 #include "geomlib/geomlib_decimation.h"
+#include "geomlib_corners.h"
 #include "geomlib/geomlib_healing.h"
 #include <stdlib.h>
 #include <string.h>
@@ -72,38 +73,6 @@ double geomlib_quadric_error(geomlib_quadric q, geomlib_vec3 v) {
  * Quadric error edge-collapse decimation
  * ============================================================================ */
 
-typedef struct qem_raw_edge {
-    uint32_t a, b;
-    uint32_t opposite;
-} qem_raw_edge;
-
-typedef struct qem_edge {
-    uint32_t a, b;
-    uint32_t opposite[2];
-    uint8_t faces;
-    double cost;
-    geomlib_vec3 target;
-} qem_edge;
-
-static int compare_qem_raw_edges(const void *left, const void *right) {
-    const qem_raw_edge *x = left, *y = right;
-    if (x->a != y->a) return x->a < y->a ? -1 : 1;
-    if (x->b != y->b) return x->b < y->b ? -1 : 1;
-    return (x->opposite > y->opposite) - (x->opposite < y->opposite);
-}
-
-static const qem_edge *qem_find_edge(const qem_edge *edges, size_t count,
-                                     uint32_t x, uint32_t y) {
-    if (x > y) { uint32_t t = x; x = y; y = t; }
-    size_t lo = 0, hi = count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (edges[mid].a < x || (edges[mid].a == x && edges[mid].b < y)) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < count && edges[lo].a == x && edges[lo].b == y ? &edges[lo] : NULL;
-}
-
 /* Solve the quadric for its optimal position, falling back to the endpoints and midpoint. */
 static geomlib_vec3 qem_optimal_position(geomlib_quadric q, geomlib_vec3 a, geomlib_vec3 b,
                                          double *cost) {
@@ -136,60 +105,230 @@ static geomlib_vec3 qem_optimal_position(geomlib_quadric q, geomlib_vec3 a, geom
     return best;
 }
 
-static int qem_build_edges(const geomlib_trimesh *mesh, qem_edge **edges_out, size_t *count_out) {
-    size_t triangle_count = mesh->triangle_count;
-    if (!triangle_count) { *edges_out = NULL; *count_out = 0; return GEOMLIB_MESH_SUCCESS; }
-    if (triangle_count > SIZE_MAX / (3 * sizeof(qem_raw_edge)))
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    qem_raw_edge *raw = malloc(triangle_count * 3 * sizeof(*raw));
-    qem_edge *edges = malloc(triangle_count * 3 * sizeof(*edges));
-    if (!raw || !edges) { free(raw); free(edges); return GEOMLIB_MESH_ERROR_MEMORY; }
-    size_t raw_count = 0;
-    for (size_t t = 0; t < triangle_count; t++) {
-        uint32_t v[3] = {mesh->indices[t * 3], mesh->indices[t * 3 + 1],
-                         mesh->indices[t * 3 + 2]};
-        for (int j = 0; j < 3; j++) {
-            uint32_t x = v[j], y = v[(j + 1) % 3], opposite = v[(j + 2) % 3];
-            if (x == y) continue;
-            qem_raw_edge entry;
-            if (x < y) { entry.a = x; entry.b = y; } else { entry.a = y; entry.b = x; }
-            entry.opposite = opposite;
-            raw[raw_count++] = entry;
-        }
-    }
-    qsort(raw, raw_count, sizeof(*raw), compare_qem_raw_edges);
-    size_t unique = 0;
-    for (size_t start = 0; start < raw_count;) {
-        size_t end = start + 1;
-        while (end < raw_count && raw[end].a == raw[start].a && raw[end].b == raw[start].b) end++;
-        qem_edge edge;
-        edge.a = raw[start].a;
-        edge.b = raw[start].b;
-        edge.opposite[0] = raw[start].opposite;
-        edge.opposite[1] = UINT32_MAX;
-        if (end - start > 1) edge.opposite[1] = raw[start + 1].opposite;
-        edge.faces = (uint8_t)(end - start > 2 ? 3 : end - start);
-        edge.cost = DBL_MAX;
-        edge.target = (geomlib_vec3){0, 0, 0};
-        edges[unique++] = edge;
-        start = end;
-    }
-    free(raw);
-    *edges_out = edges;
-    *count_out = unique;
-    return GEOMLIB_MESH_SUCCESS;
-}
-
 typedef struct qem_face {
     uint32_t key[3];
     uint32_t v[3];
+    size_t order;
 } qem_face;
 
 static int compare_qem_faces(const void *left, const void *right) {
     const qem_face *x = left, *y = right;
     for (int i = 0; i < 3; i++)
         if (x->key[i] != y->key[i]) return x->key[i] < y->key[i] ? -1 : 1;
-    return 0;
+    return (x->order > y->order) - (x->order < y->order);
+}
+
+static void qem_sort3(const uint32_t v[3], uint32_t key[3]) {
+    memcpy(key, v, 3 * sizeof(*key));
+    for (int i = 0; i < 3; i++)
+        for (int j = i + 1; j < 3; j++)
+            if (key[j] < key[i]) {
+                uint32_t swap = key[i];
+                key[i] = key[j];
+                key[j] = swap;
+            }
+}
+
+static bool qem_key_less(const uint32_t x[3], const uint32_t y[3]) {
+    for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] < y[i];
+    return false;
+}
+
+typedef struct qem_state {
+    geomlib_trimesh *mesh;
+    const geomlib_decimation_params *params;
+    geomlib_quadric *quadrics;
+    geomlib_corners table;
+    geomlib_heap heap;
+    uint32_t *mark, stamp;      /* per vertex: visited when equal to stamp */
+    uint32_t *ring;             /* scratch, one entry per vertex */
+    uint8_t *parked;            /* per vertex: has edges that could not collapse */
+    uint8_t *boundary;          /* per vertex: 0, 1 or QEM_UNKNOWN */
+    size_t live_triangles;
+} qem_state;
+
+enum { QEM_UNKNOWN = 2 };
+
+static void qem_next_stamp(qem_state *s) {
+    if (++s->stamp == 0) {
+        memset(s->mark, 0, s->mesh->vertex_count * sizeof(*s->mark));
+        s->stamp = 1;
+    }
+}
+
+/* Best position and cost for collapsing the edge a < b. */
+static bool qem_edge_cost(const qem_state *s, uint32_t a, uint32_t b,
+                          geomlib_vec3 *target, double *cost) {
+    geomlib_quadric sum = geomlib_quadric_add(s->quadrics[a], s->quadrics[b]);
+    *target = qem_optimal_position(sum, s->mesh->vertices[a], s->mesh->vertices[b], cost);
+    if (!isfinite(*cost)) return false;
+    if (*cost < 0.0) *cost = 0.0;
+    return !(s->params->max_error > 0.0f && *cost > s->params->max_error) && *cost < DBL_MAX;
+}
+
+/* Queue the edges of vertex v, or only those that were set aside. */
+static bool qem_push_edges(qem_state *s, uint32_t v, bool only_parked) {
+    const uint32_t *indices = s->mesh->indices;
+    qem_next_stamp(s);
+    for (uint32_t c = s->table.first[v]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+        uint32_t others[2] = {indices[geomlib_corner_next(c)], indices[geomlib_corner_prev(c)]};
+        for (int k = 0; k < 2; k++) {
+            uint32_t o = others[k];
+            geomlib_heap_entry entry;
+            geomlib_vec3 target;
+            if (o == v || s->mark[o] == s->stamp) continue;
+            s->mark[o] = s->stamp;
+            if (only_parked && !s->parked[o]) continue;
+            entry.data[0] = v < o ? v : o;
+            entry.data[1] = v < o ? o : v;
+            if (!qem_edge_cost(s, entry.data[0], entry.data[1], &target, &entry.key)) continue;
+            entry.tie = (uint64_t)entry.data[0] << 32 | entry.data[1];
+            if (!geomlib_heap_push(&s->heap, entry)) return false;
+        }
+    }
+    return true;
+}
+
+/* Cached, as a vertex with many neighbors is asked about often. */
+static bool qem_on_boundary(qem_state *s, uint32_t v) {
+    if (s->boundary[v] == QEM_UNKNOWN)
+        s->boundary[v] = geomlib_corners_on_boundary(&s->table, s->mesh->indices, v);
+    return s->boundary[v] != 0;
+}
+
+static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
+    const uint32_t *indices = s->mesh->indices;
+    uint32_t halves[2], unused[2];
+    size_t faces = geomlib_corners_edge(&s->table, indices, a, b, halves);
+    if (faces == 0 || faces > 2) return false;
+    if (s->params->preserve_boundaries && (qem_on_boundary(s, a) || qem_on_boundary(s, b)))
+        return false;
+    if (s->params->preserve_topology && faces == 2) {
+        uint32_t x = indices[geomlib_corner_prev(halves[0])];
+        uint32_t y = indices[geomlib_corner_prev(halves[1])];
+        if (x == y || geomlib_corners_edge(&s->table, indices, x, y, unused)) return false;
+    }
+    return true;
+}
+
+/* Cheapest edge that may collapse, lowest indices first among equals. Edges
+ * that may not collapse now are set aside until something around them changes. */
+static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *target,
+                          double *cost) {
+    geomlib_heap_entry entry;
+    uint32_t halves[2];
+    while (geomlib_heap_pop(&s->heap, &entry)) {
+        *a = entry.data[0];
+        *b = entry.data[1];
+        if (!geomlib_corners_edge(&s->table, s->mesh->indices, *a, *b, halves)) continue;
+        if (!qem_edge_cost(s, *a, *b, target, cost) || *cost != entry.key) continue;
+        if (qem_can_collapse(s, *a, *b)) return true;
+        s->parked[*a] = s->parked[*b] = 1;
+    }
+    return false;
+}
+
+/* Take a triangle out of the table, leaving its three corners equal. */
+static void qem_remove_triangle(qem_state *s, uint32_t t) {
+    uint32_t *v = s->mesh->indices + (size_t)t * 3;
+    for (uint32_t j = 0; j < 3; j++) geomlib_corners_unlink(&s->table, t * 3 + j, v[j]);
+    v[1] = v[2] = v[0];
+    s->live_triangles--;
+}
+
+/* Move every corner of `drop` to `keep`. Triangles that lose their area go. Of
+ * two with the same vertices, the one whose sorted vertices came first stays. */
+static void qem_merge_vertices(qem_state *s, uint32_t keep, uint32_t drop, bool find_repeats) {
+    uint32_t *indices = s->mesh->indices, c;
+    while ((c = s->table.first[drop]) != GEOMLIB_NO_CORNER) {
+        uint32_t t = c / 3, key[3], old_key[3];
+        qem_sort3(indices + (size_t)t * 3, old_key);
+        geomlib_corners_unlink(&s->table, c, drop);
+        indices[c] = keep;
+        geomlib_corners_link(&s->table, c, keep);
+        if (indices[geomlib_corner_next(c)] == keep || indices[geomlib_corner_prev(c)] == keep) {
+            qem_remove_triangle(s, t);
+            continue;
+        }
+        if (!find_repeats) continue;
+        qem_sort3(indices + (size_t)t * 3, key);
+        /* A repeat also touches the other two vertices; `keep` may touch many. */
+        uint32_t p = indices[geomlib_corner_next(c)], q = indices[geomlib_corner_prev(c)];
+        if (s->table.degree[q] < s->table.degree[p]) p = q;
+        for (uint32_t o = s->table.first[p]; o != GEOMLIB_NO_CORNER; o = s->table.next[o]) {
+            uint32_t other[3];
+            if (o / 3 == t) continue;
+            qem_sort3(indices + (size_t)(o / 3) * 3, other);
+            if (memcmp(other, key, sizeof(key)) != 0) continue;
+            qem_remove_triangle(s, qem_key_less(old_key, other) ? o / 3 : t);
+            break;
+        }
+    }
+}
+
+/* Drop triangles without area and repeated ones, and sort by vertices. */
+static bool qem_clean_triangles(geomlib_trimesh *mesh) {
+    size_t count = 0, unique = 0;
+    qem_face *list = malloc((mesh->triangle_count ? mesh->triangle_count : 1) * sizeof(*list));
+    if (!list) return false;
+    for (size_t t = 0; t < mesh->triangle_count; t++) {
+        const uint32_t *v = mesh->indices + t * 3;
+        if (v[0] == v[1] || v[1] == v[2] || v[2] == v[0]) continue;
+        memcpy(list[count].v, v, 3 * sizeof(*v));
+        qem_sort3(v, list[count].key);
+        list[count].order = t;
+        count++;
+    }
+    qsort(list, count, sizeof(*list), compare_qem_faces);
+    for (size_t t = 0; t < count; t++) {
+        if (t && memcmp(list[t - 1].key, list[t].key, sizeof(list[t].key)) == 0) continue;
+        memcpy(mesh->indices + unique * 3, list[t].v, sizeof(list[t].v));
+        unique++;
+    }
+    mesh->triangle_count = unique;
+    free(list);
+    return true;
+}
+
+static bool qem_start(qem_state *s) {
+    s->heap.count = 0;
+    s->live_triangles = s->mesh->triangle_count;
+    memset(s->parked, 0, s->mesh->vertex_count);
+    memset(s->boundary, QEM_UNKNOWN, s->mesh->vertex_count);
+    if (!geomlib_corners_build(&s->table, s->mesh->indices, s->mesh->triangle_count,
+                               s->mesh->vertex_count)) return false;
+    for (size_t v = 0; v < s->mesh->vertex_count; v++)
+        if (!qem_push_edges(s, (uint32_t)v, false)) return false;
+    return true;
+}
+
+/* Vertices around a and b, without a and b themselves. */
+static size_t qem_collect_ring(qem_state *s, uint32_t a, uint32_t b) {
+    const uint32_t *indices = s->mesh->indices;
+    uint32_t ends[2] = {a, b};
+    size_t count = 0;
+    qem_next_stamp(s);
+    s->mark[a] = s->mark[b] = s->stamp;
+    for (int k = 0; k < 2; k++)
+        for (uint32_t c = s->table.first[ends[k]]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+            uint32_t others[2] = {indices[geomlib_corner_next(c)], indices[geomlib_corner_prev(c)]};
+            for (int o = 0; o < 2; o++)
+                if (s->mark[others[o]] != s->stamp) {
+                    s->mark[others[o]] = s->stamp;
+                    s->ring[count++] = others[o];
+                }
+        }
+    return count;
+}
+
+static void qem_free(qem_state *s) {
+    free(s->heap.entries);
+    free(s->mark);
+    free(s->ring);
+    free(s->parked);
+    free(s->boundary);
+    geomlib_corners_free(&s->table);
+    memset(s, 0, sizeof(*s));
 }
 
 int geomlib_decimate_qem(
@@ -198,6 +337,9 @@ int geomlib_decimate_qem(
     geomlib_decimation_stats *stats
 ) {
     if (!mesh || !params) return GEOMLIB_MESH_ERROR_INVALID;
+    if (mesh->triangle_count > GEOMLIB_CORNERS_MAX_TRIANGLES) return GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < mesh->triangle_count * 3; i++)
+        if (mesh->indices[i] >= mesh->vertex_count) return GEOMLIB_MESH_ERROR_INVALID;
 
     size_t original_vertices = mesh->vertex_count;
     size_t original_triangles = mesh->triangle_count;
@@ -251,118 +393,48 @@ int geomlib_decimate_qem(
 
     size_t collapsed = 0;
     double error_sum = 0.0;
-    size_t max_iterations = mesh->vertex_count;
-    while (mesh->triangle_count > target_triangles && collapsed < max_iterations) {
-        qem_edge *edges = NULL;
-        size_t edge_count = 0;
-        int status = qem_build_edges(mesh, &edges, &edge_count);
-        if (status != GEOMLIB_MESH_SUCCESS) {
-            free(quadrics); free(removed);
-            return status;
-        }
-        bool *boundary = NULL;
-        if (params->preserve_boundaries) {
-            boundary = calloc(mesh->vertex_count, sizeof(bool));
-            if (!boundary) { free(edges); free(quadrics); free(removed);
-                             return GEOMLIB_MESH_ERROR_MEMORY; }
-            for (size_t e = 0; e < edge_count; e++)
-                if (edges[e].faces == 1) {
-                    boundary[edges[e].a] = true;
-                    boundary[edges[e].b] = true;
-                }
-        }
+    qem_state state = {0};
+    state.mesh = mesh;
+    state.params = params;
+    state.quadrics = quadrics;
+    state.mark = calloc(mesh->vertex_count, sizeof(*state.mark));
+    state.ring = malloc(mesh->vertex_count * sizeof(*state.ring));
+    state.parked = malloc(mesh->vertex_count);
+    state.boundary = malloc(mesh->vertex_count);
+    bool ok = state.mark && state.ring && state.parked && state.boundary && qem_start(&state);
+    while (ok && state.live_triangles > target_triangles) {
+        uint32_t keep, drop;
+        geomlib_vec3 target;
+        double cost;
+        if (!qem_next_edge(&state, &keep, &drop, &target, &cost)) break;
 
-        const qem_edge *best = NULL;
-        geomlib_vec3 best_target = {0, 0, 0};
-        double best_cost = DBL_MAX;
-        for (size_t e = 0; e < edge_count; e++) {
-            qem_edge *edge = &edges[e];
-            if (edge->faces == 0 || edge->faces > 2) continue;
-            if (removed[edge->a] || removed[edge->b]) continue;
-            if (boundary && (boundary[edge->a] || boundary[edge->b])) continue;
-            if (params->preserve_topology && edge->faces == 2) {
-                uint32_t x = edge->opposite[0], y = edge->opposite[1];
-                if (x == y || qem_find_edge(edges, edge_count, x, y)) continue;
-            }
-            geomlib_quadric sum = geomlib_quadric_add(quadrics[edge->a], quadrics[edge->b]);
-            double cost;
-            geomlib_vec3 target = qem_optimal_position(sum, mesh->vertices[edge->a],
-                                                       mesh->vertices[edge->b], &cost);
-            if (!isfinite(cost)) continue;
-            if (cost < 0.0) cost = 0.0;
-            if (params->max_error > 0.0f && cost > params->max_error) continue;
-            if (cost < best_cost) {
-                best_cost = cost;
-                best = edge;
-                best_target = target;
-            }
-        }
-        if (!best) {
-            free(boundary);
-            free(edges);
-            break;
-        }
-
-        uint32_t keep = best->a, drop = best->b;
-        mesh->vertices[keep] = best_target;
+        size_t ring_count = qem_collect_ring(&state, keep, drop);
+        mesh->vertices[keep] = target;
         quadrics[keep] = geomlib_quadric_add(quadrics[keep], quadrics[drop]);
         removed[drop] = true;
         local_stats.edges_collapsed++;
-        local_stats.max_error = (float)fmax(local_stats.max_error, best_cost);
-        error_sum += best_cost;
-        collapsed++;
-        free(boundary);
-        free(edges);
+        local_stats.max_error = (float)fmax(local_stats.max_error, cost);
+        error_sum += cost;
+        qem_merge_vertices(&state, keep, drop, collapsed > 0);
 
-        /* Remap and compact triangles, dropping degenerates and duplicates. */
-        size_t write = 0;
-        for (size_t t = 0; t < mesh->triangle_count; t++) {
-            uint32_t v[3] = {mesh->indices[t * 3], mesh->indices[t * 3 + 1],
-                             mesh->indices[t * 3 + 2]};
-            for (int j = 0; j < 3; j++) if (v[j] == drop) v[j] = keep;
-            if (v[0] == v[1] || v[1] == v[2] || v[2] == v[0]) continue;
-            mesh->indices[write * 3] = v[0];
-            mesh->indices[write * 3 + 1] = v[1];
-            mesh->indices[write * 3 + 2] = v[2];
-            write++;
+        if (collapsed++ == 0) {
+            /* The input may contain degenerate and repeated triangles too, so
+             * clean all of it once. */
+            geomlib_corners_free(&state.table);
+            ok = qem_clean_triangles(mesh) && qem_start(&state);
+            continue;
         }
-        mesh->triangle_count = write;
-
-        /* Drop duplicate faces created by the collapse. */
-        size_t faces = mesh->triangle_count;
-        qem_face *list = malloc(faces * sizeof(*list));
-        if (list && faces > 1) {
-            for (size_t t = 0; t < faces; t++) {
-                list[t].v[0] = mesh->indices[t * 3];
-                list[t].v[1] = mesh->indices[t * 3 + 1];
-                list[t].v[2] = mesh->indices[t * 3 + 2];
-                list[t].key[0] = list[t].v[0];
-                list[t].key[1] = list[t].v[1];
-                list[t].key[2] = list[t].v[2];
-                for (int i = 0; i < 3; i++)
-                    for (int j = i + 1; j < 3; j++)
-                        if (list[t].key[j] < list[t].key[i]) {
-                            uint32_t swap = list[t].key[i];
-                            list[t].key[i] = list[t].key[j];
-                            list[t].key[j] = swap;
-                        }
-            }
-            qsort(list, faces, sizeof(*list), compare_qem_faces);
-            size_t unique = 0;
-            for (size_t t = 0; t < faces; t++) {
-                if (unique && list[unique - 1].key[0] == list[t].key[0] &&
-                    list[unique - 1].key[1] == list[t].key[1] &&
-                    list[unique - 1].key[2] == list[t].key[2]) continue;
-                list[unique++] = list[t];
-            }
-            for (size_t t = 0; t < unique; t++) {
-                mesh->indices[t * 3] = list[t].v[0];
-                mesh->indices[t * 3 + 1] = list[t].v[1];
-                mesh->indices[t * 3 + 2] = list[t].v[2];
-            }
-            mesh->triangle_count = unique;
-        }
-        free(list);
+        state.boundary[keep] = QEM_UNKNOWN;
+        for (size_t i = 0; i < ring_count; i++) state.boundary[state.ring[i]] = QEM_UNKNOWN;
+        ok = qem_push_edges(&state, keep, false);
+        for (size_t i = 0; i < ring_count && ok; i++)
+            if (state.parked[state.ring[i]]) ok = qem_push_edges(&state, state.ring[i], true);
+    }
+    qem_free(&state);
+    if (ok && collapsed) ok = qem_clean_triangles(mesh);
+    if (!ok) {
+        free(quadrics); free(removed);
+        return GEOMLIB_MESH_ERROR_MEMORY;
     }
 
     if (collapsed) local_stats.mean_error = (float)(error_sum / (double)collapsed);
