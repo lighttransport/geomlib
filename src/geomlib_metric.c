@@ -224,9 +224,9 @@ int geomlib_metric_from_curvature(geomlib_vec3 normal, float k1, float k2,
     eig[1] = 1.0 / (h2 * h2);
     eig[2] = 1.0 / (hn * hn);
     for (i = 0; i < 3; ++i)
-        axisv[i] = geomlib_vec3_create((float)frame[0][i],
-                                      (float)frame[1][i],
-                                      (float)frame[2][i]);
+        axisv[i] = geomlib_vec3_create((float)frame[i][0],
+                                      (float)frame[i][1],
+                                      (float)frame[i][2]);
     *out = geomlib_metric_from_frame(axisv, eig);
     return 1;
 }
@@ -237,18 +237,18 @@ int geomlib_metric_field_from_curvature(const geomlib_trimesh *mesh,
                                         geomlib_metric3 *out)
 {
     geomlib_mesh_curvature curv;
-    geomlib_vec3 *normals = NULL;
+    geomlib_vec3 *normals;
+    geomlib_trimesh with_normals;
     size_t i;
     if (!mesh || !out || !mesh->vertices || !mesh->indices) return 0;
-    {
-        geomlib_trimesh tmp = *mesh;
-        tmp.normals = NULL;
-        geomlib_trimesh_compute_normals(&tmp);
-        normals = tmp.normals;
-    }
+    /* The principal directions need normals, which the mesh may not have. */
+    with_normals = *mesh;
+    with_normals.normals = NULL;
+    geomlib_trimesh_compute_normals(&with_normals);
+    normals = with_normals.normals;
     curv = geomlib_curvature_create(mesh->vertex_count);
     if (!curv.curvatures) { free(normals); return 0; }
-    if (geomlib_compute_curvature(mesh, &curv) != GEOMLIB_MESH_SUCCESS) {
+    if (geomlib_compute_curvature(&with_normals, &curv) != GEOMLIB_MESH_SUCCESS) {
         geomlib_curvature_free(&curv);
         free(normals);
         return 0;

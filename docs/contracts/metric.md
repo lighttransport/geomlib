@@ -15,7 +15,7 @@ identity/diagonal/frame construction, the induced norm and distance,
 determinant and anisotropy ratio, affine interpolation in the SPD cone, and a
 curvature-driven surface metric: tangent sizes shrink with principal curvature
 and the normal direction receives its own scale. A per-vertex mesh field is
-built from the existing curvature module.
+built from the existing curvature module, whether or not the mesh has normals.
 
 ## API / constraints
 

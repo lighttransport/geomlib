@@ -20,8 +20,8 @@ typedef struct geomlib_vertex_curvature {
     float gaussian;          /* Gaussian curvature K */
     float principal_max;     /* Maximum principal curvature k1 */
     float principal_min;     /* Minimum principal curvature k2 */
-    geomlib_vec3 principal_dir_max;  /* Direction of k1 */
-    geomlib_vec3 principal_dir_min;  /* Direction of k2 */
+    geomlib_vec3 principal_dir_max;  /* Direction that bends most (that of k1) */
+    geomlib_vec3 principal_dir_min;  /* Perpendicular to it, in the surface */
 } geomlib_vertex_curvature;
 
 /* Curvature data for entire mesh */

@@ -86,6 +86,55 @@ int main() {
     geomlib_curvature_free(&cylinder_curvature);
     geomlib_trimesh_free(&cylinder);
 
+    /* The maximum direction is the one that bends most, on either side of the
+     * surface, however the triangles are laid out and the mesh is turned. */
+    for (int shape = 0; shape < 3; ++shape) {
+        for (int turned = 0; turned < 2; ++turned) {
+            const int nu = 16, nv = 8;
+            geomlib_trimesh m = {};
+            geomlib_trimesh_init(&m, 160, 256);
+            auto turn = [&](geomlib_vec3 p) {
+                if (!turned) return p;
+                geomlib_vec3 a = geomlib_vec3_normalize(geomlib_vec3_create(1, 2, 3));
+                geomlib_vec3 r = geomlib_vec3_add(geomlib_vec3_mul(p, std::cos(0.7f)),
+                    geomlib_vec3_mul(geomlib_vec3_cross(a, p), std::sin(0.7f)));
+                return geomlib_vec3_add(r, geomlib_vec3_mul(a, geomlib_vec3_dot(a, p) * (1 - std::cos(0.7f))));
+            };
+            for (int j = 0; j <= nv; ++j)
+                for (int i = 0; i <= nu; ++i) {
+                    float a = 0.18f * i, x = 0.05f * (i - nu / 2), y = 0.1f * (j - nv / 2);
+                    geomlib_vec3 p = shape < 2 ? geomlib_vec3_create(0.5f * std::cos(a), 0.5f * std::sin(a), 0.1f * j)
+                                               : geomlib_vec3_create(x, y, 2 * x * x - 0.5f * y * y);
+                    geomlib_trimesh_add_vertex(&m, turn(p), nullptr, nullptr);
+                }
+            for (int j = 0; j < nv; ++j)
+                for (int i = 0; i < nu; ++i) {
+                    uint32_t a = (uint32_t)(j * (nu + 1) + i), b = a + 1, c = a + nu + 1, d = c + 1;
+                    if (shape == 1) std::swap(b, c);  /* normals point inwards */
+                    geomlib_trimesh_add_triangle(&m, a, b, d);
+                    geomlib_trimesh_add_triangle(&m, a, d, c);
+                }
+            geomlib_trimesh_compute_normals(&m);
+            geomlib_mesh_curvature curv = geomlib_curvature_create(m.vertex_count);
+            CHECK(geomlib_compute_curvature(&m, &curv) == GEOMLIB_MESH_SUCCESS, "curvature succeeds");
+            float worst = 1.0f;
+            for (int j = 2; j <= nv - 2; ++j)
+                for (int i = 2; i <= nu - 2; ++i) {
+                    if (shape == 2 && i != nu / 2) continue;
+                    float a = 0.18f * i;
+                    geomlib_vec3 expected = turn(shape < 2 ? geomlib_vec3_create(-std::sin(a), std::cos(a), 0)
+                                                           : geomlib_vec3_create(1, 0, 0));
+                    const geomlib_vertex_curvature &c = curv.curvatures[j * (nu + 1) + i];
+                    worst = std::fmin(worst, std::fabs(geomlib_vec3_dot(c.principal_dir_max, expected)));
+                }
+            std::printf("  shape %d turned %d: max direction within %.2f degrees\n", shape, turned,
+                        std::acos(std::fmin(worst, 1.0f)) * 57.29578f);
+            CHECK(worst > 0.999f, "the maximum direction bends most");
+            geomlib_curvature_free(&curv);
+            geomlib_trimesh_free(&m);
+        }
+    }
+
     /* --- Analytic values: flat plane has H = K = 0 on interior vertices --- */
     {
         geomlib_trimesh plane = {};

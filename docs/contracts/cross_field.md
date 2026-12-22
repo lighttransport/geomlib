@@ -10,8 +10,8 @@
 
 ## Approach
 
-`geomlib_compute_cross_field` seeds a 4-directional field from principal
-curvature directions projected into each vertex's tangent frame, then combs
+`geomlib_compute_cross_field` seeds a 4-directional field from the bending
+along the edges, measured in each vertex's tangent frame, then combs
 angles across edges under the 90-degree symmetry quotient. It stores partial
 frames (`normals_x`/`normals_y` hold only the x component), kept for
 compatibility.
@@ -23,7 +23,8 @@ field-aligned pipeline:
 - discrete Levi-Civita transport across an edge: the minimal rotation taking
   one normal to the other (about `n_a x n_b`), exposed as
   `geomlib_transport_angle`;
-- seed from principal curvature (soft pull), with boundary vertices aligned to
+- seed from the bending along the edges at each vertex (soft pull; not the exact
+  principal directions, which are arbitrary on a sphere), with boundary vertices aligned to
   their boundary edge;
 - smoothed in the complex representation `psi = exp(i 4 theta)`, where the
   90-degree ambiguity vanishes: power iteration

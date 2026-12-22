@@ -2,7 +2,7 @@
  * geomlib - Cross fields (see geomlib_cross_field.h)
  *
  * Clean-room implementation of the standard cross-field combing procedure:
- * seed directions from principal curvature, propagate across mesh edges with
+ * seed directions from the bending along the edges, propagate across mesh edges with
  * the 90-degree symmetry quotient taken into account.
  *
  * C11, no external dependencies, wasm32 safe.
@@ -10,7 +10,6 @@
 
 #include "geomlib_cross_field_internal.h"
 #include "geomlib_sparse_chol.h"
-#include "geomlib/geomlib_curvature.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
 
@@ -53,11 +52,135 @@ static float wrap90(float a)
     return a;
 }
 
+/* Starting directions for the field solvers: the weighted mean of the bending
+ * along the edges at each vertex. Unlike the principal directions this follows
+ * the layout of the triangles, which is a better start on a sphere, where no
+ * direction bends more than another. `out` gets one unit vector per vertex. */
+static int layout_directions(const geomlib_trimesh *mesh, geomlib_vec3 *out)
+{
+    size_t V = mesh->vertex_count, t, c, v;
+    size_t *voff = (size_t *)calloc(V + 1, sizeof(size_t));
+    size_t *cursor = (size_t *)calloc(V ? V : 1, sizeof(size_t));
+    uint32_t *vtri = (uint32_t *)malloc((mesh->triangle_count ? mesh->triangle_count * 3 : 1) * sizeof(uint32_t));
+    uint32_t *neighbor_seen = (uint32_t *)calloc(V ? V : 1, sizeof(uint32_t));
+    if (!voff || !cursor || !vtri || !neighbor_seen) {
+        free(voff); free(cursor); free(vtri); free(neighbor_seen);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (c = 0; c < mesh->triangle_count * 3; ++c) voff[(size_t)mesh->indices[c] + 1]++;
+    for (v = 0; v < V; ++v) voff[v + 1] += voff[v];
+    for (t = 0; t < mesh->triangle_count; ++t)
+        for (c = 0; c < 3; ++c) {
+            uint32_t vv = mesh->indices[t * 3 + c];
+            vtri[voff[vv] + cursor[vv]++] = (uint32_t)t;
+        }
+    for (v = 0; v < V; ++v) {
+        geomlib_vec3 normal = mesh->normals[v];
+        geomlib_vec3 tangent1, tangent2;
+        /* Choose axis least aligned with normal */
+        geomlib_vec3 axis;
+        if (fabsf(normal.x) < fabsf(normal.y) && fabsf(normal.x) < fabsf(normal.z)) {
+            axis = (geomlib_vec3){1.0f, 0.0f, 0.0f};
+        } else if (fabsf(normal.y) < fabsf(normal.z)) {
+            axis = (geomlib_vec3){0.0f, 1.0f, 0.0f};
+        } else {
+            axis = (geomlib_vec3){0.0f, 0.0f, 1.0f};
+        }
+
+        /* First tangent: perpendicular to normal */
+        tangent1 = geomlib_vec3_normalize(geomlib_vec3_cross(normal, axis));
+
+        /* Second tangent: complete orthonormal frame */
+        tangent2 = geomlib_vec3_cross(normal, tangent1);
+
+        out[v] = tangent1;
+
+        /* Build 2x2 tensor in the tangent frame */
+        float tensor[2][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}};
+        float total_weight = 0.0f;
+
+        /* Accumulate height-based normal curvature along unique incident edges. */
+        for (size_t ti = voff[v]; ti < voff[v + 1]; ++ti) {
+            uint32_t t = vtri[ti];
+            uint32_t i[3] = {mesh->indices[t * 3], mesh->indices[t * 3 + 1],
+                             mesh->indices[t * 3 + 2]};
+            for (int j = 0; j < 3; j++) {
+                uint32_t neighbor = i[j];
+                if (neighbor == v) continue;
+                if (neighbor_seen[neighbor] == (uint32_t)v + 1) continue;
+                neighbor_seen[neighbor] = (uint32_t)v + 1;
+                geomlib_vec3 edge = geomlib_vec3_sub(mesh->vertices[neighbor],
+                                                     mesh->vertices[v]);
+                double length2 = (double)edge.x * edge.x + (double)edge.y * edge.y +
+                                 (double)edge.z * edge.z;
+                if (!(length2 > 1e-20)) continue;
+                double height = geomlib_vec3_dot(edge, normal);
+                double normal_curvature = 2.0 * height / length2;
+                geomlib_vec3 projected = geomlib_vec3_sub(edge,
+                    geomlib_vec3_mul(normal, geomlib_vec3_dot(edge, normal)));
+                double t1 = geomlib_vec3_dot(projected, tangent1);
+                double t2 = geomlib_vec3_dot(projected, tangent2);
+                double t_length = sqrt(t1 * t1 + t2 * t2);
+                if (!(t_length > 1e-12)) continue;
+                t1 /= t_length;
+                t2 /= t_length;
+                double weight = length2;
+                tensor[0][0] += (float)(weight * normal_curvature * t1 * t1);
+                tensor[0][1] += (float)(weight * normal_curvature * t1 * t2);
+                tensor[1][0] += (float)(weight * normal_curvature * t2 * t1);
+                tensor[1][1] += (float)(weight * normal_curvature * t2 * t2);
+                total_weight += (float)weight;
+            }
+        }
+
+        if (total_weight > 1e-10f) {
+            /* Normalize tensor */
+            tensor[0][0] /= total_weight;
+            tensor[0][1] /= total_weight;
+            tensor[1][0] /= total_weight;
+            tensor[1][1] /= total_weight;
+
+            /* Eigenvector of the larger eigenvalue of [[a, b], [b, c]]. */
+            float a = tensor[0][0];
+            float b = (tensor[0][1] + tensor[1][0]) * 0.5f;  /* Symmetrize */
+            float c = tensor[1][1];
+
+            float trace = a + c;
+            float det = a * c - b * b;
+            float disc = trace * trace * 0.25f - det;
+
+            if (disc >= 0.0f) {
+                float sqrt_disc = sqrtf(disc);
+                float lambda1 = trace * 0.5f + sqrt_disc;
+                float lambda2 = trace * 0.5f - sqrt_disc;
+
+                geomlib_vec3 dir_max;
+                if (fabsf(b) > 1e-10f) {
+                    float v1_x = lambda1 - c;
+                    float v1_y = b;
+                    float len = sqrtf(v1_x * v1_x + v1_y * v1_y);
+                    v1_x /= len;
+                    v1_y /= len;
+                    dir_max = geomlib_vec3_add(
+                        geomlib_vec3_mul(tangent1, v1_x),
+                        geomlib_vec3_mul(tangent2, v1_y)
+                    );
+                } else {
+                    dir_max = (lambda1 > lambda2) ? tangent1 : tangent2;
+                }
+                out[v] = geomlib_vec3_normalize(dir_max);
+            }
+        }
+    }
+    free(voff); free(cursor); free(vtri); free(neighbor_seen);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 int geomlib_compute_cross_field(const geomlib_trimesh *mesh,
                                 geomlib_cross_field *out)
 {
     geomlib_vertex_adjacency adj = {0};
-    geomlib_mesh_curvature curv;
+    geomlib_vec3 *hint;
     size_t V, i, j, iter;
     geomlib_vec3 *nrm, *t1s, *t2s;
     bool *seen;
@@ -101,17 +224,17 @@ int geomlib_compute_cross_field(const geomlib_trimesh *mesh,
         out->angles[i] = 0.0f;
     }
 
-    /* Seed from principal curvature directions. */
-    curv = geomlib_curvature_create(V);
-    if (curv.curvatures && geomlib_compute_curvature(mesh, &curv) == GEOMLIB_MESH_SUCCESS) {
-        for (i = 0; i < V && i < curv.vertex_count; ++i) {
-            geomlib_vec3 d = curv.curvatures[i].principal_dir_max;
+    /* Seed from the bending along the edges. */
+    hint = mesh->normals ? (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3)) : NULL;
+    if (hint && layout_directions(mesh, hint) == GEOMLIB_MESH_SUCCESS) {
+        for (i = 0; i < V; ++i) {
+            geomlib_vec3 d = hint[i];
             float u = geomlib_vec3_dot(d, t1s[i]);
             float v = geomlib_vec3_dot(d, t2s[i]);
             out->angles[i] = wrap90(atan2f(v, u));
         }
     }
-    geomlib_curvature_free(&curv);
+    free(hint);
 
     /* Comb by propagating angles across edges with 90-degree symmetry. */
     adj = geomlib_build_vertex_adjacency(mesh);
@@ -340,7 +463,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     uint32_t *ea = NULL, *eb = NULL;
     size_t ne = 0;
     geomlib_vertex_adjacency adj = {0};
-    geomlib_mesh_curvature curv;
+    geomlib_vec3 *hint;
     int rc = GEOMLIB_MESH_SUCCESS;
 
     if (!mesh || !out || !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
@@ -375,17 +498,17 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
         frame_from_normal(nrm[i], &t1s[i], &t2s[i]);
     }
 
-    /* Seed from principal curvature. */
-    curv = geomlib_curvature_create(V);
-    if (curv.curvatures && geomlib_compute_curvature(mesh, &curv) == GEOMLIB_MESH_SUCCESS) {
-        for (i = 0; i < V && i < curv.vertex_count; ++i) {
-            geomlib_vec3 d = curv.curvatures[i].principal_dir_max;
+    /* Seed from the bending along the edges. */
+    hint = mesh->normals ? (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3)) : NULL;
+    if (hint && layout_directions(mesh, hint) == GEOMLIB_MESH_SUCCESS) {
+        for (i = 0; i < V; ++i) {
+            geomlib_vec3 d = hint[i];
             if (geomlib_vec3_length(d) < 1e-6f) continue;
             seed[i] = wrap90(atan2f(geomlib_vec3_dot(d, t2s[i]), geomlib_vec3_dot(d, t1s[i])));
             pull[i] = 0.05f;
         }
     }
-    geomlib_curvature_free(&curv);
+    free(hint);
 
     /* Boundary vertices align with their boundary edge. */
     isb = boundary_vertices(mesh);

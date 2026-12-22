@@ -4,6 +4,7 @@
  */
 
 #include "geomlib/geomlib_curvature.h"
+#include "geomlib_curvature_internal.h"
 #include "geomlib/geomlib_healing.h"
 #include <stdlib.h>
 #include <math.h>
@@ -346,6 +347,102 @@ void geomlib_compute_principal_curvatures(
     *k2 = mean - sqrt_disc;
 }
 
+/* out += weight * u v^T, symmetrized. */
+void geomlib_tensor_add(geomlib_metric3 *out, double weight, geomlib_vec3 u, geomlib_vec3 v)
+{
+    double a[3] = {u.x, u.y, u.z}, b[3] = {v.x, v.y, v.z};
+    int i, j;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < 3; ++j)
+            out->m[i][j] += 0.5*weight*(a[i]*b[j] + a[j]*b[i]);
+}
+
+/* u^T M v */
+static double tensor_apply(const geomlib_metric3 *t, geomlib_vec3 u, geomlib_vec3 v)
+{
+    double a[3] = {u.x, u.y, u.z}, b[3] = {v.x, v.y, v.z}, sum = 0.0;
+    int i, j;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < 3; ++j) sum += a[i]*t->m[i][j]*b[j];
+    return sum;
+}
+
+/* Rusinkiewicz, "Estimating Curvatures and Their Derivatives on Triangle Meshes",
+ * 3DPVT 2004: the area-weighted mean over their faces of
+ * the tensor that best explains how the normal changes along the face's edges. */
+int geomlib_curvature_tensors(const geomlib_trimesh *mesh, geomlib_metric3 *tensors)
+{
+    size_t t, i;
+    double *weights = (double *)calloc(mesh->vertex_count, sizeof(double));
+    if (!weights) return GEOMLIB_MESH_ERROR_MEMORY;
+    memset(tensors, 0, mesh->vertex_count*sizeof(*tensors));
+    for (t = 0; t < mesh->triangle_count; ++t) {
+        const uint32_t *v = &mesh->indices[t*3];
+        geomlib_vec3 u, w, n = geomlib_vec3_cross(
+            geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]),
+            geomlib_vec3_sub(mesh->vertices[v[2]], mesh->vertices[v[0]]));
+        double area = geomlib_vec3_length(n), uu = 0.0, uw = 0.0, ww = 0.0;
+        double r0 = 0.0, r1 = 0.0, r2 = 0.0, mix, det;
+        int k;
+        if (!(area > 0.0)) continue;
+        n = geomlib_vec3_normalize(n);
+        u = geomlib_vec3_normalize(geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]));
+        w = geomlib_vec3_cross(n, u);
+        for (k = 0; k < 3; ++k) {
+            uint32_t a = v[k], b = v[(k+1)%3];
+            geomlib_vec3 e = geomlib_vec3_sub(mesh->vertices[b], mesh->vertices[a]);
+            geomlib_vec3 d = geomlib_vec3_sub(geomlib_vec3_normalize(mesh->normals[b]),
+                                              geomlib_vec3_normalize(mesh->normals[a]));
+            double eu = geomlib_vec3_dot(e, u), ew = geomlib_vec3_dot(e, w);
+            double du = geomlib_vec3_dot(d, u), dw = geomlib_vec3_dot(d, w);
+            uu += eu*eu; uw += eu*ew; ww += ew*ew;
+            r0 += eu*du; r1 += eu*dw + ew*du; r2 += ew*dw;
+        }
+        /* Least squares for [x y; y z] e = d over the three edges. */
+        mix = uu + ww;
+        det = mix*(uu*ww - uw*uw);
+        if (!(det > 1e-12*mix*mix*mix)) continue;
+        {
+            double y = (uu*ww*r1 - uw*ww*r0 - uw*uu*r2)/det;
+            double x = (r0 - uw*y)/uu, z = (r2 - uw*y)/ww;
+            for (k = 0; k < 3; ++k) {
+                geomlib_tensor_add(&tensors[v[k]], area*x, u, u);
+                geomlib_tensor_add(&tensors[v[k]], area*2.0*y, u, w);
+                geomlib_tensor_add(&tensors[v[k]], area*z, w, w);
+                weights[v[k]] += area;
+            }
+        }
+    }
+    for (i = 0; i < mesh->vertex_count; ++i)
+        if (weights[i] > 0.0) {
+            int a, b;
+            for (a = 0; a < 3; ++a)
+                for (b = 0; b < 3; ++b) tensors[i].m[a][b] /= weights[i];
+        }
+    free(weights);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+void geomlib_principal_axes(const geomlib_metric3 *tensor, geomlib_vec3 normal, geomlib_vec3 t1,
+                            geomlib_vec3 *d1, geomlib_vec3 *d2, double *k1, double *k2)
+{
+    geomlib_vec3 t2 = geomlib_vec3_cross(normal, t1);
+    double a = tensor_apply(tensor, t1, t1);
+    double b = tensor_apply(tensor, t1, t2);
+    double c = tensor_apply(tensor, t2, t2);
+    double angle = 0.5*atan2(2.0*b, a-c);
+    *d1 = geomlib_vec3_normalize(geomlib_vec3_add(geomlib_vec3_mul(t1, (float)cos(angle)),
+                                                  geomlib_vec3_mul(t2, (float)sin(angle))));
+    *d2 = geomlib_vec3_cross(normal, *d1);
+    *k1 = tensor_apply(tensor, *d1, *d1);
+    *k2 = tensor_apply(tensor, *d2, *d2);
+    if (fabs(*k2) > fabs(*k1)) {
+        double k = *k1;
+        *d1 = *d2; *d2 = geomlib_vec3_cross(normal, *d1);
+        *k1 = *k2; *k2 = k;
+    }
+}
+
 /* Compute all curvatures for mesh */
 int geomlib_compute_curvature(
     const geomlib_trimesh *mesh,
@@ -357,8 +454,7 @@ int geomlib_compute_curvature(
     float *areas = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
     float *mean_curv = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
     float *gaussian_curv = (float *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) * sizeof(float));
-    size_t *voff = NULL, *cursor = NULL;
-    uint32_t *vtri = NULL;
+    geomlib_metric3 *tensors = NULL;
     int result;
     if (!areas || !mean_curv || !gaussian_curv) {
         free(areas); free(mean_curv); free(gaussian_curv);
@@ -373,24 +469,14 @@ int geomlib_compute_curvature(
         free(areas); free(mean_curv); free(gaussian_curv);
         return result;
     }
-    voff = (size_t *)calloc(mesh->vertex_count + 1, sizeof(size_t));
-    cursor = (size_t *)calloc(mesh->vertex_count ? mesh->vertex_count : 1, sizeof(size_t));
-    vtri = (uint32_t *)malloc((mesh->triangle_count ? mesh->triangle_count * 3 : 1) * sizeof(uint32_t));
-    uint32_t *neighbor_seen = calloc(mesh->vertex_count ? mesh->vertex_count : 1, sizeof(uint32_t));
-    if (!voff || !cursor || !vtri || !neighbor_seen) {
-        free(areas); free(mean_curv); free(gaussian_curv);
-        free(voff); free(cursor); free(vtri); free(neighbor_seen);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    {
-        size_t t, c;
-        for (c = 0; c < mesh->triangle_count * 3; ++c) voff[(size_t)mesh->indices[c] + 1]++;
-        for (uint32_t v = 0; v < mesh->vertex_count; ++v) voff[v + 1] += voff[v];
-        for (t = 0; t < mesh->triangle_count; ++t)
-            for (c = 0; c < 3; ++c) {
-                uint32_t vv = mesh->indices[t * 3 + c];
-                vtri[voff[vv] + cursor[vv]++] = (uint32_t)t;
-            }
+    if (mesh->normals) {
+        tensors = (geomlib_metric3 *)malloc((mesh->vertex_count ? mesh->vertex_count : 1) *
+                                            sizeof(*tensors));
+        result = tensors ? geomlib_curvature_tensors(mesh, tensors) : GEOMLIB_MESH_ERROR_MEMORY;
+        if (result != GEOMLIB_MESH_SUCCESS) {
+            free(areas); free(mean_curv); free(gaussian_curv); free(tensors);
+            return result;
+        }
     }
 
     /* Compute derived values for each vertex */
@@ -414,7 +500,7 @@ int geomlib_compute_curvature(
             geomlib_vec3 normal = mesh->normals[v];
 
             /* Build tangent frame: find perpendicular vectors to normal */
-            geomlib_vec3 tangent1, tangent2;
+            geomlib_vec3 tangent1;
 
             /* Choose axis least aligned with normal */
             geomlib_vec3 axis;
@@ -429,103 +515,10 @@ int geomlib_compute_curvature(
             /* First tangent: perpendicular to normal */
             tangent1 = geomlib_vec3_normalize(geomlib_vec3_cross(normal, axis));
 
-            /* Second tangent: complete orthonormal frame */
-            tangent2 = geomlib_vec3_cross(normal, tangent1);
-
-            /* Build 2x2 curvature tensor in tangent frame */
-            float tensor[2][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}};
-            float total_weight = 0.0f;
-
-            /* Accumulate height-based normal curvature along unique incident edges. */
-            for (size_t ti = voff[v]; ti < voff[v + 1]; ++ti) {
-                uint32_t t = vtri[ti];
-                uint32_t i[3] = {mesh->indices[t * 3], mesh->indices[t * 3 + 1],
-                                 mesh->indices[t * 3 + 2]};
-                if (i[0] != v && i[1] != v && i[2] != v) continue;
-                for (int j = 0; j < 3; j++) {
-                    uint32_t neighbor = i[j];
-                    if (neighbor == v) continue;
-                    if (neighbor_seen[neighbor] == (uint32_t)v + 1) continue;
-                    neighbor_seen[neighbor] = (uint32_t)v + 1;
-                    geomlib_vec3 edge = geomlib_vec3_sub(mesh->vertices[neighbor],
-                                                         mesh->vertices[v]);
-                    double length2 = (double)edge.x * edge.x + (double)edge.y * edge.y +
-                                     (double)edge.z * edge.z;
-                    if (!(length2 > 1e-20)) continue;
-                    double height = geomlib_vec3_dot(edge, normal);
-                    double normal_curvature = 2.0 * height / length2;
-                    geomlib_vec3 projected = geomlib_vec3_sub(edge,
-                        geomlib_vec3_mul(normal, geomlib_vec3_dot(edge, normal)));
-                    double t1 = geomlib_vec3_dot(projected, tangent1);
-                    double t2 = geomlib_vec3_dot(projected, tangent2);
-                    double t_length = sqrt(t1 * t1 + t2 * t2);
-                    if (!(t_length > 1e-12)) continue;
-                    t1 /= t_length;
-                    t2 /= t_length;
-                    double weight = length2;
-                    tensor[0][0] += (float)(weight * normal_curvature * t1 * t1);
-                    tensor[0][1] += (float)(weight * normal_curvature * t1 * t2);
-                    tensor[1][0] += (float)(weight * normal_curvature * t2 * t1);
-                    tensor[1][1] += (float)(weight * normal_curvature * t2 * t2);
-                    total_weight += (float)weight;
-                }
-            }
-
-            if (total_weight > 1e-10f) {
-                /* Normalize tensor */
-                tensor[0][0] /= total_weight;
-                tensor[0][1] /= total_weight;
-                tensor[1][0] /= total_weight;
-                tensor[1][1] /= total_weight;
-
-                /* Compute eigenvalues and eigenvectors of 2x2 symmetric matrix */
-                /* For symmetric 2x2: [[a, b], [b, c]] */
-                float a = tensor[0][0];
-                float b = (tensor[0][1] + tensor[1][0]) * 0.5f;  /* Symmetrize */
-                float c = tensor[1][1];
-
-                /* Eigenvalues: lambda = (a+c)/2 ± sqrt((a-c)^2/4 + b^2) */
-                float trace = a + c;
-                float det = a * c - b * b;
-                float disc = trace * trace * 0.25f - det;
-
-                if (disc >= 0.0f) {
-                    float sqrt_disc = sqrtf(disc);
-                    float lambda1 = trace * 0.5f + sqrt_disc;
-                    float lambda2 = trace * 0.5f - sqrt_disc;
-
-                    /* Eigenvector for lambda1: direction of maximum curvature */
-                    geomlib_vec3 dir_max;
-                    if (fabsf(b) > 1e-10f) {
-                        float v1_x = lambda1 - c;
-                        float v1_y = b;
-                        float len = sqrtf(v1_x * v1_x + v1_y * v1_y);
-                        v1_x /= len;
-                        v1_y /= len;
-                        dir_max = geomlib_vec3_add(
-                            geomlib_vec3_mul(tangent1, v1_x),
-                            geomlib_vec3_mul(tangent2, v1_y)
-                        );
-                    } else {
-                        /* Diagonal matrix - principal directions align with tangent frame */
-                        dir_max = (lambda1 > lambda2) ? tangent1 : tangent2;
-                    }
-
-                    /* Minimum direction is perpendicular in tangent plane */
-                    geomlib_vec3 dir_min = geomlib_vec3_cross(normal, dir_max);
-
-                    curvature->curvatures[v].principal_dir_max = geomlib_vec3_normalize(dir_max);
-                    curvature->curvatures[v].principal_dir_min = geomlib_vec3_normalize(dir_min);
-                } else {
-                    /* Fallback to tangent frame */
-                    curvature->curvatures[v].principal_dir_max = tangent1;
-                    curvature->curvatures[v].principal_dir_min = tangent2;
-                }
-            } else {
-                /* No incident triangles or degenerate - use tangent frame */
-                curvature->curvatures[v].principal_dir_max = tangent1;
-                curvature->curvatures[v].principal_dir_min = tangent2;
-            }
+            double k1, k2;
+            geomlib_principal_axes(&tensors[v], normal, tangent1,
+                                   &curvature->curvatures[v].principal_dir_max,
+                                   &curvature->curvatures[v].principal_dir_min, &k1, &k2);
         } else {
             /* No normals available - cannot compute directions */
             curvature->curvatures[v].principal_dir_max = (geomlib_vec3){0.0f, 0.0f, 0.0f};
@@ -533,10 +526,7 @@ int geomlib_compute_curvature(
         }
     }
 
-    free(voff);
-    free(cursor);
-    free(vtri);
-    free(neighbor_seen);
+    free(tensors);
     free(areas);
     free(mean_curv);
     free(gaussian_curv);

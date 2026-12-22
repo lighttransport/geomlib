@@ -21,6 +21,7 @@
 
 #include "geomlib/geomlib_anisotropic.h"
 #include "geomlib/geomlib_metric.h"
+#include "geomlib_curvature_internal.h"
 #include "geomlib/geomlib_bvh.h"
 
 #include <math.h>
@@ -108,79 +109,6 @@ static bool is_sharp_edge(const mesh_edge *edges, size_t count, uint32_t a, uint
     return bsearch(&key, edges, count, sizeof(mesh_edge), compare_edges) != NULL;
 }
 
-/* out += weight * u v^T, symmetrized. */
-static void add_outer(geomlib_metric3 *out, double weight, geomlib_vec3 u, geomlib_vec3 v)
-{
-    double a[3] = {u.x, u.y, u.z}, b[3] = {v.x, v.y, v.z};
-    int i, j;
-    for (i = 0; i < 3; ++i)
-        for (j = 0; j < 3; ++j)
-            out->m[i][j] += 0.5*weight*(a[i]*b[j] + a[j]*b[i]);
-}
-
-/* u^T M v */
-static double tensor_apply(const geomlib_metric3 *t, geomlib_vec3 u, geomlib_vec3 v)
-{
-    double a[3] = {u.x, u.y, u.z}, b[3] = {v.x, v.y, v.z}, sum = 0.0;
-    int i, j;
-    for (i = 0; i < 3; ++i)
-        for (j = 0; j < 3; ++j) sum += a[i]*t->m[i][j]*b[j];
-    return sum;
-}
-
-/* Curvature tensors of all vertices: the area-weighted mean over their faces of
- * the tensor that best explains how the normal changes along the face's edges. */
-static int curvature_tensors(const geomlib_trimesh *mesh, geomlib_metric3 *tensors)
-{
-    size_t t, i;
-    double *weights = (double *)calloc(mesh->vertex_count, sizeof(double));
-    if (!weights) return GEOMLIB_MESH_ERROR_MEMORY;
-    memset(tensors, 0, mesh->vertex_count*sizeof(*tensors));
-    for (t = 0; t < mesh->triangle_count; ++t) {
-        const uint32_t *v = &mesh->indices[t*3];
-        geomlib_vec3 n = face_normal(mesh, (uint32_t)t), u, w;
-        double area = geomlib_vec3_length(n), uu = 0.0, uw = 0.0, ww = 0.0;
-        double r0 = 0.0, r1 = 0.0, r2 = 0.0, mix, det;
-        int k;
-        if (!(area > 0.0)) continue;
-        n = geomlib_vec3_normalize(n);
-        u = geomlib_vec3_normalize(geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]));
-        w = geomlib_vec3_cross(n, u);
-        for (k = 0; k < 3; ++k) {
-            uint32_t a = v[k], b = v[(k+1)%3];
-            geomlib_vec3 e = geomlib_vec3_sub(mesh->vertices[b], mesh->vertices[a]);
-            geomlib_vec3 d = geomlib_vec3_sub(geomlib_vec3_normalize(mesh->normals[b]),
-                                              geomlib_vec3_normalize(mesh->normals[a]));
-            double eu = geomlib_vec3_dot(e, u), ew = geomlib_vec3_dot(e, w);
-            double du = geomlib_vec3_dot(d, u), dw = geomlib_vec3_dot(d, w);
-            uu += eu*eu; uw += eu*ew; ww += ew*ew;
-            r0 += eu*du; r1 += eu*dw + ew*du; r2 += ew*dw;
-        }
-        /* Least squares for [x y; y z] e = d over the three edges. */
-        mix = uu + ww;
-        det = mix*(uu*ww - uw*uw);
-        if (!(det > 1e-12*mix*mix*mix)) continue;
-        {
-            double y = (uu*ww*r1 - uw*ww*r0 - uw*uu*r2)/det;
-            double x = (r0 - uw*y)/uu, z = (r2 - uw*y)/ww;
-            for (k = 0; k < 3; ++k) {
-                add_outer(&tensors[v[k]], area*x, u, u);
-                add_outer(&tensors[v[k]], area*2.0*y, u, w);
-                add_outer(&tensors[v[k]], area*z, w, w);
-                weights[v[k]] += area;
-            }
-        }
-    }
-    for (i = 0; i < mesh->vertex_count; ++i)
-        if (weights[i] > 0.0) {
-            int a, b;
-            for (a = 0; a < 3; ++a)
-                for (b = 0; b < 3; ++b) tensors[i].m[a][b] /= weights[i];
-        }
-    free(weights);
-    return GEOMLIB_MESH_SUCCESS;
-}
-
 /* Metric in which an edge of the wanted length has length 1. The wanted length
  * is `base`, divided by (1 + scale*base*|curvature|) along each principal
  * direction. */
@@ -189,25 +117,17 @@ static geomlib_metric3 vertex_metric(const geomlib_metric3 *curvature, geomlib_v
 {
     geomlib_metric3 out;
     geomlib_vec3 t1, t2, d1, d2;
-    double a, b, c, angle, k1, k2, s1, s2;
+    double k1, k2, s1, s2;
     memset(&out, 0, sizeof(out));
     normal = geomlib_vec3_normalize(normal);
     if (!(geomlib_vec3_length(normal) > 0.5f)) normal = geomlib_vec3_create(0, 0, 1);
     tangent_frame(normal, &t1, &t2);
-    a = tensor_apply(curvature, t1, t1);
-    b = tensor_apply(curvature, t1, t2);
-    c = tensor_apply(curvature, t2, t2);
-    angle = 0.5*atan2(2.0*b, a-c);
-    d1 = geomlib_vec3_add(geomlib_vec3_mul(t1, (float)cos(angle)),
-                          geomlib_vec3_mul(t2, (float)sin(angle)));
-    d2 = geomlib_vec3_cross(normal, d1);
-    k1 = fabs(tensor_apply(curvature, d1, d1));
-    k2 = fabs(tensor_apply(curvature, d2, d2));
-    s1 = (1.0 + scale*k1*base)/base;
-    s2 = (1.0 + scale*k2*base)/base;
-    add_outer(&out, s1*s1, d1, d1);
-    add_outer(&out, s2*s2, d2, d2);
-    add_outer(&out, 1.0/(base*base), normal, normal);
+    geomlib_principal_axes(curvature, normal, t1, &d1, &d2, &k1, &k2);
+    s1 = (1.0 + scale*fabs(k1)*base)/base;
+    s2 = (1.0 + scale*fabs(k2)*base)/base;
+    geomlib_tensor_add(&out, s1*s1, d1, d1);
+    geomlib_tensor_add(&out, s2*s2, d2, d2);
+    geomlib_tensor_add(&out, 1.0/(base*base), normal, normal);
     return out;
 }
 
@@ -391,7 +311,7 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
         rc = GEOMLIB_MESH_ERROR_MEMORY;
         goto cleanup;
     }
-    rc = curvature_tensors(mesh, metrics);
+    rc = geomlib_curvature_tensors(mesh, metrics);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     for (size_t i = 0; i < V; ++i)
         metrics[i] = vertex_metric(&metrics[i], mesh->normals[i], base, scale);

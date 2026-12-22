@@ -1,7 +1,7 @@
 /*
  * geomlib - Cross fields on triangle meshes
  *
- * Generates a 4-directional (cross) field from principal curvature directions
+ * Generates a 4-directional (cross) field from the bending along the edges
  * and combs it across the surface so neighbouring directions differ minimally
  * modulo 90 degrees.
  */
@@ -49,7 +49,7 @@ typedef struct geomlib_orientation_field {
 geomlib_orientation_field geomlib_orientation_field_create(size_t count);
 void geomlib_orientation_field_free(geomlib_orientation_field *f);
 
-/* Compute the 4-RoSy orientation field: seeded from principal curvature (or
+/* Compute the 4-RoSy orientation field: seeded from the bending along edges (or
  * the boundary direction on boundary vertices), then smoothed by iterated
  * parallel transport with the 90-degree symmetry quotient. */
 int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
