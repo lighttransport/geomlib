@@ -23,11 +23,13 @@ typedef struct {
 
 geomlib_bilateral_params geomlib_bilateral_params_default(void);
 
-/* Smooth point positions in place, preserving edges via normal weighting. */
+/* Smooth point positions in place, preserving edges via normal weighting.
+ * Supplied normals should have unit length. Rejects non-finite points. */
 int geomlib_pointcloud_bilateral_smooth(geomlib_pointcloud *cloud,
                                         const geomlib_bilateral_params *params);
 
-/* Remove the fraction of points with the largest average k-NN distance.
+/* Remove the fraction of points with the largest average distance to their
+ * nearest neighbours; non-finite points go first.
  * Returns the number of removed points. */
 size_t geomlib_pointcloud_remove_outliers(geomlib_pointcloud *cloud,
                                           float fraction, int k);

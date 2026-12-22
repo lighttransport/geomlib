@@ -8,6 +8,7 @@
 #include "geomlib/geomlib_random.h"
 #include "geomlib/geomlib_sdf.h"
 #include "geomlib/geomlib_tetramesh.h"
+#include "geomlib_nearest.h"
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
@@ -295,119 +296,8 @@ finish:
     return status;
 }
 
-typedef struct normal_neighbor {
-    uint32_t index;
-    double distance;
-} normal_neighbor;
-
-/* Balanced k-d tree stored in place: the middle item of a range splits it. */
-#define NEAREST_LEAF 8
-
-typedef struct nearest_item {
-    geomlib_vec3 point;
-    uint32_t index;
-} nearest_item;
-
-typedef struct nearest_tree {
-    nearest_item *items;
-    /* Of each range, stored at the position of its middle item: */
-    uint8_t *axes;      /* Split axis */
-    uint32_t *smallest; /* Smallest point index */
-} nearest_tree;
-
-static int compare_items_x(const void *left, const void *right) {
-    const nearest_item *a = left, *b = right;
-    if (a->point.x != b->point.x) return a->point.x < b->point.x ? -1 : 1;
-    return (a->index > b->index) - (a->index < b->index);
-}
-
-static int compare_items_y(const void *left, const void *right) {
-    const nearest_item *a = left, *b = right;
-    if (a->point.y != b->point.y) return a->point.y < b->point.y ? -1 : 1;
-    return (a->index > b->index) - (a->index < b->index);
-}
-
-static int compare_items_z(const void *left, const void *right) {
-    const nearest_item *a = left, *b = right;
-    if (a->point.z != b->point.z) return a->point.z < b->point.z ? -1 : 1;
-    return (a->index > b->index) - (a->index < b->index);
-}
-
-static void nearest_build(nearest_tree *tree, size_t begin, size_t end) {
-    static int (*const compare[3])(const void *, const void *) = {
-        compare_items_x, compare_items_y, compare_items_z};
-    if (begin == end) return;
-    size_t middle = begin + (end - begin) / 2;
-    uint32_t smallest = tree->items[begin].index;
-    geomlib_vec3 lo = tree->items[begin].point, hi = lo;
-    for (size_t i = begin + 1; i < end; i++) {
-        geomlib_vec3 p = tree->items[i].point;
-        lo = geomlib_vec3_create(fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z));
-        hi = geomlib_vec3_create(fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z));
-        if (tree->items[i].index < smallest) smallest = tree->items[i].index;
-    }
-    tree->smallest[middle] = smallest;
-    if (end - begin <= NEAREST_LEAF) return;
-    /* Halve first: the extent of finite floats may overflow. */
-    float x = hi.x * 0.5f - lo.x * 0.5f, y = hi.y * 0.5f - lo.y * 0.5f;
-    float z = hi.z * 0.5f - lo.z * 0.5f;
-    uint8_t axis = x >= y ? (x >= z ? 0 : 2) : (y >= z ? 1 : 2);
-    qsort(tree->items + begin, end - begin, sizeof(*tree->items), compare[axis]);
-    tree->axes[middle] = axis;
-    nearest_build(tree, begin, middle);
-    nearest_build(tree, middle + 1, end);
-}
-
-/* Keep the closest `capacity` points, ordered by distance and then index. */
-static void nearest_offer(normal_neighbor *nearest, size_t *used, size_t capacity,
-                          uint32_t index, double distance) {
-    if (*used == capacity) {
-        const normal_neighbor *last = &nearest[capacity - 1];
-        if (distance > last->distance || (distance == last->distance && index > last->index))
-            return;
-    }
-    size_t at = *used < capacity ? (*used)++ : capacity - 1;
-    while (at > 0 && (distance < nearest[at - 1].distance ||
-                      (distance == nearest[at - 1].distance && index < nearest[at - 1].index))) {
-        nearest[at] = nearest[at - 1];
-        at--;
-    }
-    nearest[at] = (normal_neighbor){index, distance};
-}
-
-static void nearest_search(const nearest_tree *tree, size_t begin, size_t end,
-                           geomlib_vec3 query, uint32_t self, normal_neighbor *nearest,
-                           size_t *used, size_t capacity) {
-    geomlib_vec3d point = point_as_double(query);
-    while (begin < end) {
-        bool leaf = end - begin <= NEAREST_LEAF;
-        size_t middle = begin + (end - begin) / 2;
-        for (size_t i = leaf ? begin : middle; i < (leaf ? end : middle + 1); i++) {
-            if (tree->items[i].index == self) continue;
-            geomlib_vec3d delta = geomlib_vec3d_sub(point_as_double(tree->items[i].point), point);
-            nearest_offer(nearest, used, capacity, tree->items[i].index,
-                          geomlib_vec3d_dot(delta, delta));
-        }
-        if (leaf) return;
-        int axis = tree->axes[middle];
-        double offset = (double)(&query.x)[axis] - (double)(&tree->items[middle].point.x)[axis];
-        bool below = offset <= 0.0;
-        nearest_search(tree, below ? begin : middle + 1, below ? middle : end, query, self,
-                       nearest, used, capacity);
-        if (below) begin = middle + 1;
-        else end = middle;
-        /* At an equal distance a point may still win by its index. */
-        const normal_neighbor *last = &nearest[capacity - 1];
-        double gap = offset * offset;
-        if (*used == capacity && begin < end &&
-            (gap > last->distance ||
-             (gap == last->distance &&
-              tree->smallest[begin + (end - begin) / 2] > last->index))) return;
-    }
-}
-
 static geomlib_vec3 estimate_pca_normal(const geomlib_pointcloud *pc, size_t point,
-                                        const normal_neighbor *neighbors, size_t count) {
+                                        const geomlib_neighbor *neighbors, size_t count) {
     geomlib_vec3d origin = point_as_double(pc->points[point]);
     geomlib_vec3d centroid = origin;
     for (size_t i = 0; i < count; i++)
@@ -553,27 +443,25 @@ static int estimate_normals(geomlib_pointcloud *pc, int k, bool outward) {
     size_t neighbors = (size_t)k < count ? (size_t)k : count - 1;
     if (pc->point_capacity > SIZE_MAX / sizeof(geomlib_vec3) ||
         count > SIZE_MAX / sizeof(normal_edge) / neighbors ||
-        neighbors > SIZE_MAX / sizeof(normal_neighbor)) return GEOMLIB_MESH_ERROR_MEMORY;
+        neighbors > SIZE_MAX / sizeof(geomlib_neighbor)) return GEOMLIB_MESH_ERROR_MEMORY;
     for (size_t i = 0; i < count; i++)
         if (!finite_point(pc->points[i])) return GEOMLIB_MESH_ERROR_INVALID;
 
     geomlib_vec3 *normals = calloc(pc->point_capacity, sizeof(geomlib_vec3));
-    normal_neighbor *nearest = malloc(neighbors * sizeof(*nearest));
+    geomlib_neighbor *nearest = malloc(neighbors * sizeof(*nearest));
     normal_edge *edges = malloc(count * neighbors * sizeof(*edges));
     normal_set *sets = calloc(count, sizeof(*sets));
-    nearest_tree tree = {malloc(count * sizeof(nearest_item)), malloc(count),
-                         malloc(count * sizeof(uint32_t))};
+    geomlib_nearest_tree tree = {0};
     int status = GEOMLIB_MESH_ERROR_MEMORY;
-    if (!normals || !nearest || !edges || !sets || !tree.items || !tree.axes ||
-        !tree.smallest) goto finish;
-    for (size_t i = 0; i < count; i++)
-        tree.items[i] = (nearest_item){pc->points[i], (uint32_t)i};
-    nearest_build(&tree, 0, count);
+    if (!normals || !nearest || !edges || !sets) goto finish;
+    status = geomlib_nearest_build(&tree, pc->points, count);
+    if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+    status = GEOMLIB_MESH_ERROR_MEMORY;
 
     size_t edge_count = 0;
     for (size_t i = 0; i < count; i++) {
-        size_t used = 0;
-        nearest_search(&tree, 0, count, pc->points[i], (uint32_t)i, nearest, &used, neighbors);
+        size_t used = geomlib_nearest_find(&tree, pc->points[i], (uint32_t)i, GEOMLIB_NEAREST_DOUBLE,
+                                           0.0, nearest, neighbors);
         normals[i] = estimate_pca_normal(pc, i, nearest, used);
         sets[i].root = (uint32_t)i;
         if (geomlib_vec3_dot(normals[i], normals[i]) == 0) continue;
@@ -624,9 +512,7 @@ finish:
     free(nearest);
     free(edges);
     free(sets);
-    free(tree.items);
-    free(tree.axes);
-    free(tree.smallest);
+    geomlib_nearest_free(&tree);
     return status;
 }
 

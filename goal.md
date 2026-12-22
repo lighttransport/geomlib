@@ -45,7 +45,8 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   far-outlier clouds; 100k points under 2 s.
   Result: internal k-d tree; bit-identical on 540 clouds of 9 kinds; 10k points
   0.10 s, 30k 0.32 s, 100k 1.15 s. `geomlib_kdtree` was not usable: float
-  distances, no order for ties, and an insertion sort makes its build quadratic.
+  distances, no order for ties, and an insertion sort makes its build quadratic. (The build is
+  fixed since: 100k points 0.17 s.)
 - **G3 (done) Marching cubes without normals** (20 min). It uses the unoriented
   `estimate_point_normal`; use the oriented estimator, then delete the old
   helper if nothing else needs it. Exit: sphere and torus clouds without

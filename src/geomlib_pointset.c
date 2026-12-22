@@ -11,6 +11,7 @@
  */
 
 #include "geomlib/geomlib_pointset.h"
+#include "geomlib_nearest.h"
 
 #include <float.h>
 #include <stdbool.h>
@@ -28,24 +29,26 @@ geomlib_bilateral_params geomlib_bilateral_params_default(void)
     return p;
 }
 
-static float spacing_estimate(const geomlib_pointcloud *cloud, int k)
+/* Mean distance to the two nearest points at other places, over all points or
+ * every eighth of a large cloud. More than two copies of a point make no
+ * difference and would slow the search down. */
+static int spacing_estimate(const geomlib_pointcloud *cloud, float *spacing)
 {
-    size_t i, j, count = 0;
+    size_t i, count = 0, step = cloud->point_count > 512 ? 8 : 1;
     double sum = 0.0;
-    if (cloud->point_count < 2) return 1e-3f;
-    for (i = 0; i < cloud->point_count; i += (cloud->point_count > 512 ? 8 : 1)) {
-        double best[2] = {DBL_MAX, DBL_MAX};
-        for (j = 0; j < cloud->point_count; ++j) {
-            geomlib_vec3 d = geomlib_vec3_sub(cloud->points[i], cloud->points[j]);
-            double dd = geomlib_vec3_dot(d, d);
-            if (i == j || dd < 1e-18) continue;
-            if (dd < best[0]) { best[1] = best[0]; best[0] = dd; }
-            else if (dd < best[1]) best[1] = dd;
-        }
-        if (best[1] < DBL_MAX) { sum += sqrt(best[0]) + sqrt(best[1]); count++; }
+    geomlib_nearest_tree tree;
+    int rc = geomlib_nearest_build_limited(&tree, cloud->points, cloud->point_count, 2);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    for (i = 0; i < cloud->point_count; i += step) {
+        geomlib_neighbor two[2];
+        if (geomlib_nearest_find(&tree, cloud->points[i], (uint32_t)i, GEOMLIB_NEAREST_FLOAT,
+                                 1e-18, two, 2) < 2 || !isfinite(two[1].distance)) continue;
+        sum += sqrt(two[0].distance) + sqrt(two[1].distance);
+        count++;
     }
-    (void)k;
-    return count ? (float)(sum / (2.0*count)) : 1e-3f;
+    geomlib_nearest_free(&tree);
+    *spacing = count ? (float)(sum / (2.0*count)) : 1e-3f;
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 int geomlib_pointcloud_bilateral_smooth(geomlib_pointcloud *cloud,
@@ -54,19 +57,26 @@ int geomlib_pointcloud_bilateral_smooth(geomlib_pointcloud *cloud,
     size_t n, i, j, iter;
     int k, iters;
     float sigma_d, sigma_n;
-    geomlib_vec3 *source, *dest;
+    geomlib_vec3 *dest;
+    geomlib_neighbor *near;
     int rc;
 
     if (!cloud || !cloud->points || cloud->point_count < 3)
         return GEOMLIB_MESH_ERROR_INVALID;
     n = cloud->point_count;
+    for (i = 0; i < n; ++i)
+        if (!isfinite(cloud->points[i].x) || !isfinite(cloud->points[i].y) ||
+            !isfinite(cloud->points[i].z)) return GEOMLIB_MESH_ERROR_INVALID;
     k = params ? params->neighbors : 16;
     if (k < 2) k = 2;
     if (k > 64) k = 64;
     iters = params ? params->iterations : 2;
     if (iters < 0) iters = 0;
     sigma_d = params ? params->spatial_sigma : 0.0f;
-    if (!(sigma_d > 0.0f)) sigma_d = spacing_estimate(cloud, k);
+    if (!(sigma_d > 0.0f)) {
+        rc = spacing_estimate(cloud, &sigma_d);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    }
     if (!(sigma_d > 0.0f)) sigma_d = 1e-3f;
     sigma_n = params ? params->normal_sigma : 0.5f;
     if (!(sigma_n > 0.0f)) sigma_n = 0.5f;
@@ -76,55 +86,41 @@ int geomlib_pointcloud_bilateral_smooth(geomlib_pointcloud *cloud,
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     }
 
-    source = (geomlib_vec3 *)malloc(n*sizeof(geomlib_vec3));
     dest = (geomlib_vec3 *)malloc(n*sizeof(geomlib_vec3));
-    if (!source || !dest) { free(source); free(dest); return GEOMLIB_MESH_ERROR_MEMORY; }
+    near = (geomlib_neighbor *)malloc((size_t)k*sizeof(geomlib_neighbor));
+    rc = dest && near ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_MEMORY;
 
-    for (iter = 0; iter < (size_t)iters; ++iter) {
-        memcpy(source, cloud->points, n*sizeof(geomlib_vec3));
+    for (iter = 0; iter < (size_t)iters && rc == GEOMLIB_MESH_SUCCESS; ++iter) {
+        const geomlib_vec3 *source = cloud->points;
+        geomlib_nearest_tree tree;
+        rc = geomlib_nearest_build(&tree, source, n);
+        if (rc != GEOMLIB_MESH_SUCCESS) break;
         for (i = 0; i < n; ++i) {
-            size_t *idx = (size_t *)malloc((size_t)k*sizeof(size_t));
-            double *dist = (double *)malloc((size_t)k*sizeof(double));
-            size_t count = 0;
+            size_t count = geomlib_nearest_find(&tree, source[i], (uint32_t)i,
+                                                GEOMLIB_NEAREST_FLOAT, 0.0, near, (size_t)k);
             double wx=0, wy=0, wz=0, wsum=0;
-            if (!idx || !dist) { free(idx); free(dist); continue; }
-            for (j = 0; j < n; ++j) {
-                geomlib_vec3 d;
-                double dd;
-                size_t pos;
-                if (i == j) continue;
-                d = geomlib_vec3_sub(source[i], source[j]);
-                dd = geomlib_vec3_dot(d, d);
-                if (count == (size_t)k && dd >= dist[count-1]) continue;
-                pos = count < (size_t)k ? count : (size_t)(k-1);
-                while (pos > 0 && dist[pos-1] > dd) {
-                    dist[pos] = dist[pos-1];
-                    idx[pos] = idx[pos-1];
-                    --pos;
-                }
-                dist[pos] = dd;
-                idx[pos] = j;
-                if (count < (size_t)k) count++;
-            }
             for (j = 0; j < count; ++j) {
-                double ds = dist[j] / (2.0*sigma_d*sigma_d);
-                double nd = 1.0 - geomlib_vec3_dot(cloud->normals[i],
-                                                    cloud->normals[idx[j]]);
+                uint32_t other = near[j].index;
+                double ds = near[j].distance / (2.0*sigma_d*sigma_d);
+                double nd = 1.0 - geomlib_vec3_dot(cloud->normals[i], cloud->normals[other]);
                 double w = exp(-ds - nd/sigma_n);
-                wx += w * source[idx[j]].x;
-                wy += w * source[idx[j]].y;
-                wz += w * source[idx[j]].z;
+                wx += w * source[other].x;
+                wy += w * source[other].y;
+                wz += w * source[other].z;
                 wsum += w;
             }
-            dest[i] = wsum > 0 ? geomlib_vec3_create((float)(wx/wsum),
-                                                     (float)(wy/wsum), (float)(wz/wsum))
-                               : source[i];
-            free(idx); free(dist);
+            dest[i] = geomlib_vec3_create((float)(wx/wsum), (float)(wy/wsum),
+                                          (float)(wz/wsum));
+            /* All weights may vanish, or overflow with normals that are not unit
+             * length: the point then stays where it is. */
+            if (!(wsum > 0) || !isfinite(dest[i].x) || !isfinite(dest[i].y) ||
+                !isfinite(dest[i].z)) dest[i] = source[i];
         }
+        geomlib_nearest_free(&tree);
         memcpy(cloud->points, dest, n*sizeof(geomlib_vec3));
     }
-    free(source); free(dest);
-    return GEOMLIB_MESH_SUCCESS;
+    free(dest); free(near);
+    return rc;
 }
 
 typedef struct { size_t index; double dist; } rank_item;
@@ -132,13 +128,15 @@ typedef struct { size_t index; double dist; } rank_item;
 static int cmp_rank(const void *a, const void *b)
 {
     const rank_item *x = (const rank_item *)a, *y = (const rank_item *)b;
-    return x->dist > y->dist ? -1 : (x->dist < y->dist ? 1 : 0);
+    if (x->dist != y->dist) return x->dist > y->dist ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index);
 }
 
 size_t geomlib_pointcloud_remove_outliers(geomlib_pointcloud *cloud,
                                           float fraction, int k)
 {
     size_t n, i, j, remove_count, kept = 0;
+    geomlib_nearest_tree tree;
     rank_item *rank;
     bool *removed;
 
@@ -150,27 +148,27 @@ size_t geomlib_pointcloud_remove_outliers(geomlib_pointcloud *cloud,
     if (k > 64) k = 64;
     rank = (rank_item *)malloc(n*sizeof(rank_item));
     removed = (bool *)calloc(n, sizeof(bool));
-    if (!rank || !removed) { free(rank); free(removed); return 0; }
+    if (!rank || !removed ||
+        geomlib_nearest_build(&tree, cloud->points, n) != GEOMLIB_MESH_SUCCESS) {
+        free(rank); free(removed);
+        return 0;
+    }
 
     for (i = 0; i < n; ++i) {
+        geomlib_vec3 p = cloud->points[i];
+        geomlib_neighbor near[4];
         double best[4] = {DBL_MAX,DBL_MAX,DBL_MAX,DBL_MAX};
-        for (j = 0; j < n; ++j) {
-            geomlib_vec3 d = geomlib_vec3_sub(cloud->points[i], cloud->points[j]);
-            double dd = geomlib_vec3_dot(d, d);
-            if (i == j) continue;
-            if (dd < best[0]) {
-                best[3]=best[2]; best[2]=best[1]; best[1]=best[0]; best[0]=dd;
-            } else if (dd < best[1]) {
-                best[3]=best[2]; best[2]=best[1]; best[1]=dd;
-            } else if (dd < best[2]) {
-                best[3]=best[2]; best[2]=dd;
-            } else if (dd < best[3]) {
-                best[3]=dd;
-            }
-        }
+        size_t count = 0;
+        /* A non-finite point has no neighbours and goes first. */
+        if (isfinite(p.x) && isfinite(p.y) && isfinite(p.z))
+            count = geomlib_nearest_find(&tree, p, (uint32_t)i, GEOMLIB_NEAREST_FLOAT, 0.0,
+                                         near, 4);
+        for (j = 0; j < count; ++j)
+            if (near[j].distance < DBL_MAX) best[j] = near[j].distance;
         rank[i].index = i;
         rank[i].dist = (best[0]+best[1]+best[2]+best[3]) / 4.0;
     }
+    geomlib_nearest_free(&tree);
     qsort(rank, n, sizeof(rank_item), cmp_rank);
     remove_count = (size_t)(n * fraction);
     if (remove_count >= n) remove_count = n-1;

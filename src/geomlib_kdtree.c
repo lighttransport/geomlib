@@ -28,30 +28,41 @@ struct geomlib_kdtree {
     size_t node_count;
 };
 
-typedef struct { size_t index; size_t axis; } item;
+static float coordinate(geomlib_vec3 p, int axis)
+{
+    return axis == 0 ? p.x : (axis == 1 ? p.y : p.z);
+}
 
-static void sort_items(item *items, size_t n, int axis,
+/* Stable merge sort along an axis: equal keys keep their order, which decides
+ * the shape of the tree and with it the order of equally distant results. */
+static void sort_items(uint32_t *items, uint32_t *scratch, size_t n, int axis,
                        const geomlib_vec3 *points)
 {
-    size_t i, j;
-    for (i = 1; i < n; ++i) {
-        item cur = items[i];
-        float key = axis==0 ? points[cur.index].x
-                  : (axis==1 ? points[cur.index].y : points[cur.index].z);
-        j = i;
-        while (j > 0) {
-            float pk = axis==0 ? points[items[j-1].index].x
-                     : (axis==1 ? points[items[j-1].index].y
-                                : points[items[j-1].index].z);
-            if (pk <= key) break;
-            items[j] = items[j-1];
-            --j;
+    size_t half = n / 2, i, j, k;
+    if (n <= 16) {
+        for (i = 1; i < n; ++i) {
+            uint32_t cur = items[i];
+            float key = coordinate(points[cur], axis);
+            for (j = i; j > 0 && coordinate(points[items[j-1]], axis) > key; --j)
+                items[j] = items[j-1];
+            items[j] = cur;
         }
-        items[j] = cur;
+        return;
+    }
+    sort_items(items, scratch, half, axis, points);
+    sort_items(items + half, scratch, n - half, axis, points);
+    if (!(coordinate(points[items[half-1]], axis) > coordinate(points[items[half]], axis)))
+        return;
+    memcpy(scratch, items, half * sizeof(*items));
+    for (i = 0, j = half, k = 0; i < half; ++k) {
+        if (j < n && coordinate(points[scratch[i]], axis) > coordinate(points[items[j]], axis))
+            items[k] = items[j++];
+        else
+            items[k] = scratch[i++];
     }
 }
 
-static int build_node(geomlib_kdtree *t, item *items, size_t n, int depth)
+static int build_node(geomlib_kdtree *t, uint32_t *items, uint32_t *scratch, size_t n)
 {
     int id;
     size_t mid;
@@ -59,11 +70,11 @@ static int build_node(geomlib_kdtree *t, item *items, size_t n, int depth)
     if (t->node_count >= t->count*2+1) return -1;
     id = (int)t->node_count++;
     {
-        geomlib_vec3 lo = t->points[items[0].index];
+        geomlib_vec3 lo = t->points[items[0]];
         geomlib_vec3 hi=lo;
         size_t i;
         for (i = 1; i < n; ++i) {
-            geomlib_vec3 p = t->points[items[i].index];
+            geomlib_vec3 p = t->points[items[i]];
             if (p.x<lo.x) lo.x=p.x;
             if (p.y<lo.y) lo.y=p.y;
             if (p.z<lo.z) lo.z=p.z;
@@ -74,34 +85,39 @@ static int build_node(geomlib_kdtree *t, item *items, size_t n, int depth)
         {
             geomlib_vec3 s = geomlib_vec3_create(hi.x-lo.x, hi.y-lo.y, hi.z-lo.z);
             int axis = s.x > s.y ? (s.x > s.z ? 0 : 2) : (s.y > s.z ? 1 : 2);
-            sort_items(items, n, axis, t->points);
+            sort_items(items, scratch, n, axis, t->points);
             mid = n/2;
             t->nodes[id].axis = axis;
-            t->nodes[id].index = items[mid].index;
-            t->nodes[id].split = t->points[items[mid].index];
+            t->nodes[id].index = items[mid];
+            t->nodes[id].split = t->points[items[mid]];
         }
     }
-    t->nodes[id].left = build_node(t, items, mid, depth+1);
-    t->nodes[id].right = build_node(t, items+mid+1, n-mid-1, depth+1);
+    t->nodes[id].left = build_node(t, items, scratch, mid);
+    t->nodes[id].right = build_node(t, items+mid+1, scratch, n-mid-1);
     return id;
 }
 
 geomlib_kdtree *geomlib_kdtree_build(const geomlib_vec3 *points, size_t count)
 {
     geomlib_kdtree *t;
-    item *items;
+    uint32_t *items, *scratch;
     size_t i;
-    if (!points || !count) return NULL;
+    if (!points || !count || count > INT32_MAX) return NULL;
     t = (geomlib_kdtree *)calloc(1, sizeof(*t));
     if (!t) return NULL;
     t->points = points;
     t->count = count;
     t->nodes = (kd_node *)calloc(count*2+1, sizeof(kd_node));
-    items = (item *)malloc(count*sizeof(item));
-    if (!t->nodes || !items) { free(items); geomlib_kdtree_free(t); return NULL; }
-    for (i = 0; i < count; ++i) { items[i].index = i; items[i].axis = 0; }
-    build_node(t, items, count, 0);
-    free(items);
+    items = (uint32_t *)malloc(count*sizeof(uint32_t));
+    scratch = (uint32_t *)malloc(count*sizeof(uint32_t));
+    if (!t->nodes || !items || !scratch) {
+        free(items); free(scratch);
+        geomlib_kdtree_free(t);
+        return NULL;
+    }
+    for (i = 0; i < count; ++i) items[i] = (uint32_t)i;
+    build_node(t, items, scratch, count);
+    free(items); free(scratch);
     return t;
 }
 

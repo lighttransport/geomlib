@@ -4,8 +4,11 @@
  */
 #include <geomlib/geomlib_pointset.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 static int failures = 0;
 static void check(bool ok, const char *name)
@@ -58,6 +61,64 @@ int main(void)
     check(outlier_gone, "the distant outlier was removed");
 
     geomlib_pointcloud_free(&cloud);
+    /* On a larger cloud, one round must equal the plain all-pairs filter. */
+    {
+        const int count = 3000, k = 10;
+        const float sigma_d = 0.05f, sigma_n = 0.5f;
+        geomlib_pointcloud_init(&cloud, count);
+        for (int i = 0; i < count; ++i) {
+            /* Many equal distances, and some points twice. */
+            int c = i % 2900;
+            geomlib_vec3 p = {(float)(c % 60) * 0.05f, (float)(c / 60) * 0.05f,
+                              (float)(c % 7) * 0.002f};
+            geomlib_vec3 up = {0, 0, 1};
+            geomlib_pointcloud_add_point(&cloud, p, &up, 1.0f);
+        }
+        std::vector<geomlib_vec3> source(cloud.points, cloud.points + count);
+        geomlib_bilateral_params p = {sigma_d, sigma_n, k, 1};
+        check(geomlib_pointcloud_bilateral_smooth(&cloud, &p) == GEOMLIB_MESH_SUCCESS,
+              "large cloud is smoothed");
+        int wrong = 0;
+        for (int i = 0; i < count; i += 13) {
+            std::vector<std::pair<double, int>> order;
+            for (int j = 0; j < count; ++j) {
+                geomlib_vec3 d = geomlib_vec3_sub(source[i], source[j]);
+                if (j != i) order.push_back({geomlib_vec3_dot(d, d), j});
+            }
+            std::sort(order.begin(), order.end());
+            double x = 0, y = 0, z = 0, sum = 0;
+            for (int j = 0; j < k; ++j) {
+                double w = std::exp(-order[j].first / (2.0 * sigma_d * sigma_d));
+                x += w * source[order[j].second].x;
+                y += w * source[order[j].second].y;
+                z += w * source[order[j].second].z;
+                sum += w;
+            }
+            wrong += std::fabs(cloud.points[i].x - x / sum) > 1e-6 ||
+                     std::fabs(cloud.points[i].y - y / sum) > 1e-6 ||
+                     std::fabs(cloud.points[i].z - z / sum) > 1e-6;
+        }
+        check(wrong == 0, "smoothing uses the exact nearest neighbours");
+
+        /* Overflowing weights must not produce NaN positions. */
+        for (int i = 0; i < count; ++i) cloud.normals[i].z = 10.0f;
+        p.normal_sigma = 1e-3f;
+        check(geomlib_pointcloud_bilateral_smooth(&cloud, &p) == GEOMLIB_MESH_SUCCESS,
+              "extreme weights are accepted");
+        bool finite = true;
+        for (int i = 0; i < count; ++i)
+            finite = finite && std::isfinite(cloud.points[i].x + cloud.points[i].y +
+                                             cloud.points[i].z);
+        check(finite, "extreme weights keep points finite");
+
+        cloud.points[17].y = NAN;
+        check(geomlib_pointcloud_bilateral_smooth(&cloud, &p) == GEOMLIB_MESH_ERROR_INVALID,
+              "smoothing rejects non-finite points");
+        check(geomlib_pointcloud_remove_outliers(&cloud, 1.0f / count * 1.5f, 8) == 1 &&
+                  std::isfinite(cloud.points[17].y), "a non-finite point is the first outlier");
+        geomlib_pointcloud_free(&cloud);
+    }
+
     if (failures != 0) {
         std::printf("%d point-set test(s) failed\n", failures);
         return 1;

@@ -16,6 +16,15 @@ spatial Gaussian distance and normal similarity, optionally estimating normals
 first. Outlier removal ranks points by average k-NN distance and drops the
 top `fraction`, compacting positions, normals and confidences.
 
+Neighbours come from an exact k-d tree search (`src/geomlib_nearest.c`, shared
+with normal estimation) that gives the same result as comparing all pairs,
+including the order of equal distances. 100,000 points: smoothing about 4 s with
+normal estimation and two iterations, outlier removal about 0.6 s.
+
+Limits: non-finite points are rejected by smoothing and removed first by outlier
+removal. Outlier removal always ranks by the four nearest neighbours; its `k`
+argument has no effect.
+
 ## API / constraints
 
 `geomlib_pointcloud_bilateral_smooth(cloud, params)` and
