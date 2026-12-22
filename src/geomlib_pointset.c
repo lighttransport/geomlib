@@ -135,8 +135,9 @@ static int cmp_rank(const void *a, const void *b)
 size_t geomlib_pointcloud_remove_outliers(geomlib_pointcloud *cloud,
                                           float fraction, int k)
 {
-    size_t n, i, j, remove_count, kept = 0;
+    size_t n, i, j, wanted, remove_count, kept = 0;
     geomlib_nearest_tree tree;
+    geomlib_neighbor *near;
     rank_item *rank;
     bool *removed;
 
@@ -144,30 +145,31 @@ size_t geomlib_pointcloud_remove_outliers(geomlib_pointcloud *cloud,
         !(fraction > 0.0f) || fraction >= 1.0f)
         return 0;
     n = cloud->point_count;
-    if (k < 2) k = 2;
-    if (k > 64) k = 64;
+    wanted = k < 1 ? 1 : (size_t)k;
+    if (wanted > n - 1) wanted = n - 1;
+    if (wanted > SIZE_MAX / sizeof(*near)) return 0;
+    near = (geomlib_neighbor *)malloc(wanted*sizeof(*near));
     rank = (rank_item *)malloc(n*sizeof(rank_item));
     removed = (bool *)calloc(n, sizeof(bool));
-    if (!rank || !removed ||
+    if (!near || !rank || !removed ||
         geomlib_nearest_build(&tree, cloud->points, n) != GEOMLIB_MESH_SUCCESS) {
-        free(rank); free(removed);
+        free(near); free(rank); free(removed);
         return 0;
     }
 
     for (i = 0; i < n; ++i) {
         geomlib_vec3 p = cloud->points[i];
-        geomlib_neighbor near[4];
-        double best[4] = {DBL_MAX,DBL_MAX,DBL_MAX,DBL_MAX};
+        double sum = 0.0;
         size_t count = 0;
         /* A non-finite point has no neighbours and goes first. */
         if (isfinite(p.x) && isfinite(p.y) && isfinite(p.z))
             count = geomlib_nearest_find(&tree, p, (uint32_t)i, GEOMLIB_NEAREST_FLOAT, 0.0,
-                                         near, 4);
-        for (j = 0; j < count; ++j)
-            if (near[j].distance < DBL_MAX) best[j] = near[j].distance;
+                                         near, wanted);
+        for (j = 0; j < count; ++j) sum += near[j].distance;
         rank[i].index = i;
-        rank[i].dist = (best[0]+best[1]+best[2]+best[3]) / 4.0;
+        rank[i].dist = count ? sum / (double)count : INFINITY;
     }
+    free(near);
     geomlib_nearest_free(&tree);
     qsort(rank, n, sizeof(rank_item), cmp_rank);
     remove_count = (size_t)(n * fraction);

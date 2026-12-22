@@ -119,6 +119,21 @@ int main(void)
         geomlib_pointcloud_free(&cloud);
     }
 
+    /* A clump of five outliers: each has four close neighbours, so only a
+     * larger k can tell them from the surface. */
+    for (int k : {4, 8}) {
+        geomlib_pointcloud_init(&cloud, 105);
+        for (int i = 0; i < 100; ++i)
+            geomlib_pointcloud_add_point(&cloud, {(float)(i % 10), (float)(i / 10), 0}, NULL, 1);
+        for (int i = 0; i < 5; ++i)
+            geomlib_pointcloud_add_point(&cloud, {50.0f + 0.1f * (float)i, 50, 50}, NULL, 1);
+        size_t gone = geomlib_pointcloud_remove_outliers(&cloud, 0.048f, k);
+        int left = 0;
+        for (size_t i = 0; i < cloud.point_count; ++i) left += cloud.points[i].x > 20.0f;
+        check(gone == 5 && left == (k == 4 ? 5 : 0), "outlier removal uses k neighbours");
+        geomlib_pointcloud_free(&cloud);
+    }
+
     if (failures != 0) {
         std::printf("%d point-set test(s) failed\n", failures);
         return 1;

@@ -13,7 +13,7 @@
 
 Bilateral smoothing averages neighbouring points with weights combining
 spatial Gaussian distance and normal similarity, optionally estimating normals
-first. Outlier removal ranks points by average k-NN distance and drops the
+first. Outlier removal ranks points by mean squared k-NN distance and drops the
 top `fraction`, compacting positions, normals and confidences.
 
 Neighbours come from an exact k-d tree search (`src/geomlib_nearest.c`, shared
@@ -22,8 +22,8 @@ including the order of equal distances. 100,000 points: smoothing about 4 s with
 normal estimation and two iterations, outlier removal about 0.6 s.
 
 Limits: non-finite points are rejected by smoothing and removed first by outlier
-removal. Outlier removal always ranks by the four nearest neighbours; its `k`
-argument has no effect.
+removal. Outlier removal ranks by the mean squared distance to the `k` nearest
+neighbours. Until 2026-12-22 it ignored `k` and always used four.
 
 ## API / constraints
 
