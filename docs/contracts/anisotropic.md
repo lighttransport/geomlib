@@ -12,8 +12,8 @@
 
 Build a per-vertex 2x2 metric tensor in the tangent plane from the existing
 principal curvature module: high curvature shortens the metric length along
-the corresponding principal direction. Split metric-long edges (BVH-projected
-new vertices), relax vertices toward the original surface, and repeat. Split
+the corresponding principal direction. Split metric-long edges in all their
+triangles at once, so no gaps open (BVH-projected new vertices), relax vertices toward the original surface, and repeat. Split
 work is bounded per pass and by a hard vertex cap (8x the input) to guarantee
 termination.
 
@@ -23,13 +23,10 @@ termination.
 target metric length, curvature scale, iterations, feature preservation.
 With `preserve_features`, edges sharper than `feature_angle` are never split.
 
-Known limitation: a split divides only one of the two triangles at an edge, so
-the refined mesh is not watertight.
-
 ## Acceptance
 
-`tests/test_anisotropic.cpp`: a 153-vertex sphere refines to 1224 vertices
-with all vertices finite and within 0.1 of the unit sphere. WASM smoke checks
+`tests/test_anisotropic.cpp`: a 114-vertex sphere refines to 830 vertices
+and stays closed, with all vertices finite and within 0.1 of the unit sphere. WASM smoke checks
 a smaller sphere remesh.
 
 ## Lean target

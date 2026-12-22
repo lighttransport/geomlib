@@ -2,8 +2,8 @@
  * geomlib - Anisotropic curvature-adaptive remeshing
  *
  * Uses a per-vertex symmetric metric tensor (2x2 in the tangent plane) to
- * measure edge length; remeshing splits/collapses/flips edges against metric
- * length targets so vertices concentrate in high-curvature regions.
+ * measure edge length; remeshing splits edges that are too long in the metric
+ * so vertices concentrate in high-curvature regions.
  */
 
 #ifndef GEOMLIB_ANISOTROPIC_H
@@ -29,7 +29,9 @@ geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_lengt
 
 /*
  * Remesh in place using curvature-derived anisotropic metric tensors.
- * The output keeps the input topology style (triangle mesh).
+ * Edges are only split, in all their triangles at once, so a closed mesh stays
+ * closed. The mesh grows to at most 8 times its vertices. Normals are recomputed
+ * and texture coordinates interpolated.
  */
 int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
                                const geomlib_anisotropic_params *params);
