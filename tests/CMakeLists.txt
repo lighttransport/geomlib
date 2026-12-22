@@ -1,3 +1,12 @@
+# Register each group of a grouped test (tests/test_groups.h) as its own ctest
+# test, plus one that fails when this list and the executable disagree.
+function(geomlib_add_grouped_test name)
+    foreach(group ${ARGN})
+        add_test(NAME ${name}.${group} COMMAND ${name} ${group})
+    endforeach()
+    add_test(NAME ${name}.groups COMMAND ${name} --groups ${ARGN})
+endfunction()
+
 add_executable(test_linalg test_linalg.cpp)
 target_link_libraries(test_linalg PRIVATE geomlib)
 add_test(NAME test_linalg COMMAND test_linalg)
@@ -148,7 +157,9 @@ add_test(NAME test_shape_detection COMMAND test_shape_detection)
 
 add_executable(test_quadremesh test_quadremesh.cpp)
 target_link_libraries(test_quadremesh PRIVATE geomlib)
-add_test(NAME test_quadremesh COMMAND test_quadremesh)
+geomlib_add_grouped_test(test_quadremesh basic field seam p5_field p5_miq open stress
+    rough highres perturbed warp warp_miq strong_warp strong_warp_miq finer finer_miq
+    no_projection degenerate api memory)
 
 add_executable(test_anisotropic test_anisotropic.cpp)
 target_link_libraries(test_anisotropic PRIVATE geomlib)
@@ -780,7 +791,7 @@ add_test(NAME test_tangent COMMAND test_tangent)
 
 add_executable(test_remeshing test_remeshing.cpp)
 target_link_libraries(test_remeshing PRIVATE geomlib)
-add_test(NAME test_remeshing COMMAND test_remeshing)
+geomlib_add_grouped_test(test_remeshing coarsen refine adaptive small_target)
 
 add_executable(test_healing test_healing.cpp)
 target_link_libraries(test_healing PRIVATE geomlib)
@@ -844,7 +855,10 @@ add_test(NAME test_accel COMMAND test_accel)
 
 add_executable(test_mcgp test_mcgp.cpp)
 target_link_libraries(test_mcgp PRIVATE geomlib)
-add_test(NAME test_mcgp COMMAND test_mcgp)
+geomlib_add_grouped_test(test_mcgp laplace poisson screened gradient grid cache mixed
+    cache_mixed)
+# These use every hardware thread; keep ctest from starting much beside them.
+set_tests_properties(test_mcgp.cache test_mcgp.cache_mixed PROPERTIES PROCESSORS 4)
 
 add_executable(test_tsdf test_tsdf.cpp)
 target_link_libraries(test_tsdf PRIVATE geomlib)
@@ -856,7 +870,7 @@ add_test(NAME test_sensor_sim COMMAND test_sensor_sim)
 
 add_executable(test_swept_volume test_swept_volume.cpp)
 target_link_libraries(test_swept_volume PRIVATE geomlib)
-add_test(NAME test_swept_volume COMMAND test_swept_volume)
+geomlib_add_grouped_test(test_swept_volume line rotation sparse single)
 
 add_executable(test_gjk test_gjk.cpp)
 target_link_libraries(test_gjk PRIVATE geomlib)

@@ -2,6 +2,7 @@
  * (half torus + sphere, Pappus). */
 #include <geomlib/geomlib_swept_volume.h>
 
+#include "test_groups.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +13,8 @@
 #endif
 
 static int g_fail = 0;
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
+TEST_GROUPS("line", "rotation", "sparse", "single");
+#define CHECK(c) do { ++g_checks_run; if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
 
 static const double PI = 3.14159265358979323846;
 
@@ -37,7 +39,8 @@ static double mesh_volume(const geomlib_trimesh &m) {
 }
 
 /* Volume of a polyhedral UV sphere is slightly below 4/3 pi R^3; use the mesh's own. */
-int main() {
+int main(int argc, char **argv) {
+    test_groups_init(argc, argv);
     const float R = 0.5f;
     geomlib_trimesh sphere;
     CHECK(geomlib_create_sphere(&sphere, R, 64, 32) == GEOMLIB_MESH_SUCCESS);
@@ -48,7 +51,7 @@ int main() {
     p.voxel_size = 0.03f;
 
     /* ---- capsule: segment (-1,0,0) -> (1,0,0) given by only two poses ---- */
-    {
+    if (test_group("line")) {
         geomlib_mat4 poses[2] = {pose(0, -1, 0, 0), pose(0, 1, 0, 0)};
         geomlib_sdf sdf;
         size_t ne = 0;
@@ -98,7 +101,7 @@ int main() {
 
     /* ---- rotation: sphere of radius 0.4 centered at (1,0,0) local, rotated
      * 0..pi about z: half torus (Pappus) plus one full sphere of end caps. ---- */
-    {
+    if (test_group("rotation")) {
         const float r2 = 0.4f;
         geomlib_trimesh s2;
         CHECK(geomlib_create_sphere(&s2, r2, 64, 32) == GEOMLIB_MESH_SUCCESS);
@@ -132,7 +135,7 @@ int main() {
     }
 
     /* ---- sparse (tinyvdb) path: capsule and rotation, same analytic volumes ---- */
-    {
+    if (test_group("sparse")) {
         geomlib_mat4 cap[2] = {pose(0, -1, 0, 0), pose(0, 1, 0, 0)};
         geomlib_trimesh m;
         size_t ne = 0;
@@ -187,7 +190,7 @@ int main() {
     }
 
     /* ---- single pose reproduces the mesh; invalid input ---- */
-    {
+    if (test_group("single")) {
         geomlib_mat4 one = pose(0, 0, 0, 0);
         geomlib_trimesh m;
         CHECK(geomlib_swept_volume_mesh(&sphere, &one, 1, &p, &m) == GEOMLIB_SWEPT_SUCCESS);
@@ -206,6 +209,7 @@ int main() {
     }
 
     geomlib_trimesh_free(&sphere);
+    test_groups_report();
     if (g_fail) { fprintf(stderr, "%d failure(s)\n", g_fail); return 1; }
     printf("test_swept_volume: all passed\n");
     return 0;

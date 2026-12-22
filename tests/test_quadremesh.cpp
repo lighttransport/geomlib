@@ -13,6 +13,7 @@
 #include <geomlib/geomlib_distance.h>
 #include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
+#include "test_groups.h"
 #include <geomlib/geomlib_random.h>
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_sdf.h>
@@ -31,8 +32,13 @@
 #include <unistd.h>
 
 static int failures = 0;
+TEST_GROUPS("basic", "field", "seam", "p5_field", "p5_miq",
+            "open", "stress", "rough", "highres", "perturbed",
+            "warp", "warp_miq", "strong_warp", "strong_warp_miq", "finer",
+            "finer_miq", "no_projection", "degenerate", "api", "memory");
 static void check(bool ok, const char *name)
 {
+    g_checks_run++;
     if (!ok) { std::printf("FAIL %s\n", name); failures++; }
 }
 
@@ -1208,6 +1214,7 @@ static void test_hard_seam_p5(void)
     const int chis[6] = {2, 2, 0, 0, 2, -2};
     const size_t irrs[6] = {8, 8, 0, 0, 8, 8};
     for (int miq = 0; miq < 2; ++miq) {
+        if (!test_group(miq ? "p5_miq" : "p5_field")) continue;
         for (int i = 0; i < 6; ++i) {
             char label[96];
             std::snprintf(label, sizeof(label), "%s%s", names[i], miq ? " MIQ" : "");
@@ -1223,6 +1230,7 @@ static void test_hard_seam_p5(void)
         transform_fixture(&sphere_xf, 2.5f, 0.7f);
         transform_fixture(&torus_xf, 0.4f, 1.1f);
         for (int miq = 0; miq < 2; ++miq) {
+            if (!test_group(miq ? "p5_miq" : "p5_field")) continue;
             run_p5_fixture(miq ? "sphere-16x8 xf MIQ" : "sphere-16x8 xf",
                            &sphere_xf, miq, 2, 8);
             run_p5_fixture(miq ? "torus-16x8 xf MIQ" : "torus-16x8 xf",
@@ -1240,6 +1248,7 @@ static void test_hard_seam_p5(void)
         genus2_xf = make_genus2_fixture();
         transform_fixture(&genus2_xf, 0.8f, 0.9f);
         for (int miq = 0; miq < 2; ++miq) {
+            if (!test_group(miq ? "p5_miq" : "p5_field")) continue;
             run_p5_fixture(miq ? "sphere-64x32 xf MIQ" : "sphere-64x32 xf",
                            &sphere64_xf, miq, 2, 8, 1);
             run_p5_fixture(miq ? "genus-2 xf MIQ" : "genus-2 xf",
@@ -1622,24 +1631,30 @@ static void test_p5_closed_robustness(void)
 {
     setenv("FQ_DEBUG", "1", 1);
 
-    geomlib_trimesh rough = make_rough_sphere(64, 32, 0.04f);
-    run_p5_fixture("rough-sphere-64x32", &rough, 0, 2, 8, 1);
-    run_p5_fixture("rough-sphere-64x32 MIQ", &rough, 1, 2, 8, 1);
-    geomlib_trimesh_free(&rough);
+    if (test_group("rough")) {
+        geomlib_trimesh rough = make_rough_sphere(64, 32, 0.04f);
+        run_p5_fixture("rough-sphere-64x32", &rough, 0, 2, 8, 1);
+        run_p5_fixture("rough-sphere-64x32 MIQ", &rough, 1, 2, 8, 1);
+        geomlib_trimesh_free(&rough);
+    }
 
-    geomlib_trimesh genus2_high = make_genus2_fixture(40, 0.115f);
-    run_p5_fixture("genus-2 highres", &genus2_high, 0, -2, 8, 1);
-    run_p5_fixture("genus-2 highres MIQ", &genus2_high, 1, -2, 8, 1);
-    geomlib_trimesh_free(&genus2_high);
+    if (test_group("highres")) {
+        geomlib_trimesh genus2_high = make_genus2_fixture(40, 0.115f);
+        run_p5_fixture("genus-2 highres", &genus2_high, 0, -2, 8, 1);
+        run_p5_fixture("genus-2 highres MIQ", &genus2_high, 1, -2, 8, 1);
+        geomlib_trimesh_free(&genus2_high);
+    }
 
-    /* Deterministic smooth shape perturbation (anisotropic scale): still a
-     * valid closed genus-2 surface, with a different embedding/metric. */
-    geomlib_trimesh genus2 = make_genus2_fixture();
-    for (size_t i = 0; i < genus2.vertex_count; ++i)
-        genus2.vertices[i].x *= 1.08f;
-    run_p5_fixture("genus-2 perturbed", &genus2, 0, -2, 8, 1);
-    run_p5_fixture("genus-2 perturbed MIQ", &genus2, 1, -2, 8, 1);
-    geomlib_trimesh_free(&genus2);
+    if (test_group("perturbed")) {
+        /* Deterministic smooth shape perturbation (anisotropic scale): still a
+         * valid closed genus-2 surface, with a different embedding/metric. */
+        geomlib_trimesh genus2 = make_genus2_fixture();
+        for (size_t i = 0; i < genus2.vertex_count; ++i)
+            genus2.vertices[i].x *= 1.08f;
+        run_p5_fixture("genus-2 perturbed", &genus2, 0, -2, 8, 1);
+        run_p5_fixture("genus-2 perturbed MIQ", &genus2, 1, -2, 8, 1);
+        geomlib_trimesh_free(&genus2);
+    }
 
     unsetenv("FQ_DEBUG");
 }
@@ -1663,18 +1678,25 @@ static geomlib_trimesh make_warped_genus2(float amplitude)
 static void test_p5_fallback_safety(void)
 {
     setenv("FQ_DEBUG", "1", 1);
-    geomlib_trimesh genus2 = make_warped_genus2(0.02f);
-    geomlib_trimesh stronger = make_warped_genus2(0.03f);
-    geomlib_trimesh finer = make_genus2_fixture(38, 0.12f);
-    for (int miq = 0; miq <= 1; ++miq) {
-        run_p5_fixture(miq ? "warp MIQ" : "warp", &genus2, miq, -2, 8, 1);
-        run_p5_fixture(miq ? "strong warp MIQ" : "strong warp", &stronger, miq, -2, 8, 1);
-        run_p5_fixture(miq ? "finer MIQ" : "finer", &finer, miq, -2, 8, 1);
+    struct WarpCase { const char *group, *name; int miq; };
+    const WarpCase cases[] = {
+        {"warp", "warp", 0}, {"warp_miq", "warp MIQ", 1},
+        {"strong_warp", "strong warp", 0}, {"strong_warp_miq", "strong warp MIQ", 1},
+        {"finer", "finer", 0}, {"finer_miq", "finer MIQ", 1}};
+    for (int i = 0; i < 6; ++i) {
+        if (!test_group(cases[i].group)) continue;
+        geomlib_trimesh mesh = i >= 4 ? make_genus2_fixture(38, 0.12f)
+                                      : make_warped_genus2(i < 2 ? 0.02f : 0.03f);
+        run_p5_fixture(cases[i].name, &mesh, cases[i].miq, -2, 8, 1);
+        geomlib_trimesh_free(&mesh);
     }
-    geomlib_trimesh_free(&stronger);
-    geomlib_trimesh_free(&finer);
+    if (!test_group("no_projection")) {
+        unsetenv("FQ_DEBUG");
+        return;
+    }
 
     /* Without surface projection the metric retry must stay disabled. */
+    geomlib_trimesh genus2 = make_warped_genus2(0.02f);
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     p.field_p5 = 1;
     p.project_to_surface = 0;
@@ -1874,32 +1896,39 @@ static void test_opt_in_api_determinism_memory(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    test_grid();
-    test_cube();
-    test_sphere();
-    test_torus();
-    test_matching_cap();
-    test_odd_fan();
-    test_cylinder_and_premesh();
-    test_premesh_target();
-    test_field_quadrangulation();
-    test_field_highres_patch();
-    test_cone_cut_graph();
-    test_hard_seam_p4();
-    test_hard_seam_p5();
-    test_hard_seam_open_p5();
-    test_open_cone_cut_graph();
-    test_p5_stress();
+    test_groups_init(argc, argv);
+    if (test_group("basic")) {
+        test_grid();
+        test_cube();
+        test_sphere();
+        test_torus();
+        test_matching_cap();
+        test_odd_fan();
+        test_cylinder_and_premesh();
+        test_premesh_target();
+    }
+    if (test_group("field")) {
+        test_field_quadrangulation();
+        test_field_highres_patch();
+    }
+    if (test_group("seam")) {
+        test_cone_cut_graph();
+        test_hard_seam_p4();
+        test_open_cone_cut_graph();
+    }
+    if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
+    if (test_group("open")) test_hard_seam_open_p5();
+    if (test_group("stress")) test_p5_stress();
     test_p5_closed_robustness();
     test_p5_fallback_safety();
-    test_p5_degenerate_safety();
-    test_opt_in_api_determinism_memory();
+    if (test_group("degenerate")) test_p5_degenerate_safety();
+    if (test_group("api")) test_opt_in_api_determinism_memory();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
      * accepts the same input. */
-    {
+    if (test_group("memory")) {
         geomlib_trimesh cube = make_grid(2);
         geomlib_quadmesh out = {};
         geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
@@ -1914,6 +1943,7 @@ int main(void)
         geomlib_trimesh_free(&cube);
     }
 
+    test_groups_report();
     if (failures != 0) {
         std::printf("%d quad remeshing test(s) failed\n", failures);
         return 1;

@@ -1,4 +1,5 @@
 /* Monte Carlo PDE solver tests against analytic solutions. */
+#include "test_groups.h"
 #include <float.h>
 #include <geomlib/geomlib.h>
 #include <geomlib/geomlib_mcgp.h>
@@ -15,7 +16,8 @@
 #endif
 
 static int g_fail = 0;
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
+TEST_GROUPS("laplace", "poisson", "screened", "gradient", "grid", "cache", "mixed", "cache_mixed");
+#define CHECK(c) do { ++g_checks_run; if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
 
 /* Serial builds (GEOMLIB_THREADS=OFF, e.g. build-nobe) run the same
  * scenarios with fewer samples so ctest stays well under its time limit.
@@ -400,7 +402,8 @@ static void test_bvc_mixed() {
     geomlib_trimesh_free(&nm);
 }
 
-int main() {
+int main(int argc, char **argv) {
+    test_groups_init(argc, argv);
     geomlib_trimesh sphere;
     /* Reduced work when the library is serial; GEOMLIB_TEST_FAST overrides. */
     {
@@ -412,16 +415,17 @@ int main() {
     CHECK(s != NULL);
     CHECK(geomlib_mcgp_scene_create(NULL, NULL) == NULL);
     CHECK(geomlib_mcgp_silhouette_distance(s, geomlib_vec3_create(0, 0, 0)) == FLT_MAX);
-    printf("WoS Laplace\n");    test_wos_laplace(s);
-    printf("WoS Poisson\n");    test_wos_poisson(s);
-    printf("WoS screened\n");   test_wos_screened(s);
-    printf("WoS gradient\n");   test_gradient(s);
-    printf("multi-res grid\n"); test_grid(s);
-    printf("boundary value caching\n"); test_bvc(s);
+    if (test_group("laplace")) { printf("WoS Laplace\n"); test_wos_laplace(s); }
+    if (test_group("poisson")) { printf("WoS Poisson\n"); test_wos_poisson(s); }
+    if (test_group("screened")) { printf("WoS screened\n"); test_wos_screened(s); }
+    if (test_group("gradient")) { printf("WoS gradient\n"); test_gradient(s); }
+    if (test_group("grid")) { printf("multi-res grid\n"); test_grid(s); }
+    if (test_group("cache")) { printf("boundary value caching\n"); test_bvc(s); }
     geomlib_mcgp_scene_free(s);
     geomlib_trimesh_free(&sphere);
-    printf("WoSt mixed BC\n");  test_wost_mixed();
-    printf("BVC mixed BC\n");   test_bvc_mixed();
+    if (test_group("mixed")) { printf("WoSt mixed BC\n"); test_wost_mixed(); }
+    if (test_group("cache_mixed")) { printf("BVC mixed BC\n"); test_bvc_mixed(); }
+    test_groups_report();
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
     printf("test_mcgp: all passed\n");
     return 0;

@@ -9,13 +9,16 @@
 #include <geomlib/geomlib_healing.h>
 #include <geomlib/geomlib_mesh.h>
 
+#include "test_groups.h"
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
 static int failures = 0;
+TEST_GROUPS("coarsen", "refine", "adaptive", "small_target");
 static void check(bool ok, const char *name)
 {
+    g_checks_run++;
     if (!ok) { std::printf("FAIL %s\n", name); failures++; }
 }
 
@@ -53,14 +56,15 @@ static void run_case(float target, int iterations, const char *tag)
     geomlib_trimesh_free(&m);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    test_groups_init(argc, argv);
     /* Coarse target shrinks, fine target grows; both must stay watertight. */
-    run_case(0.50f, 10, "coarsen");
-    run_case(0.25f, 10, "refine");
+    if (test_group("coarsen")) run_case(0.50f, 10, "coarsen");
+    if (test_group("refine")) run_case(0.25f, 10, "refine");
 
     /* Adaptive wrapper (no hangs, still watertight). */
-    {
+    if (test_group("adaptive")) {
         geomlib_trimesh m;
         if (geomlib_create_sphere(&m, 1.0f, 16, 8) == GEOMLIB_MESH_SUCCESS) {
             int rc = geomlib_remesh_adaptive(&m, 0.20f, 0.30f, 10);
@@ -71,7 +75,7 @@ int main(void)
     }
 
     /* A very small target previously hung forever. It must return. */
-    {
+    if (test_group("small_target")) {
         geomlib_trimesh m;
         if (geomlib_create_sphere(&m, 1.0f, 8, 6) == GEOMLIB_MESH_SUCCESS) {
             int rc = geomlib_remesh_uniform(&m, 0.05f, 5);
@@ -81,6 +85,7 @@ int main(void)
         }
     }
 
+    test_groups_report();
     if (failures != 0) {
         std::printf("%d remeshing test(s) failed\n", failures);
         return 1;

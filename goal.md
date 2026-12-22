@@ -27,12 +27,16 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
 
 ### Tasks
 
-- **G1 Split the slow tests** (30 min; first, because it shortens every later
+- **G1 (done) Split the slow tests** (30 min; first, because it shortens every later
   check). Let `test_quadremesh`, `test_mcgp` and `test_remeshing` run one named
   group of cases per process and register each group with ctest; no argument
   still runs everything. Split `test_swept_volume` too if it divides cleanly.
   Exit: the same checks run in total (count them before and after), and no
   registered release test takes over 60 s, unless one single case does.
+  Result: 4 tests became 40 (`tests/test_groups.h`); all 3,176 checks still
+  run. Longest: `test_remeshing.small_target`, one case, 45 s alone;
+  `test_quadremesh` groups at most 31 s (was 173 s). A `.groups` test fails if
+  a group is not registered.
 - **G2 Fast normal estimation** (30 min). Replace the all-pairs neighbor search
   in `geomlib_pointcloud_estimate_normals` with a spatial search (look at
   `geomlib_kdtree.h` first). Keep the neighbor choice, including the order of

@@ -58,8 +58,11 @@ cd build/tests
 ./test_bvh         # BVH and ray tracing tests
 ```
 
-The suite now has 225 registered tests, including `test_predicates`,
-`test_sparse`, `test_io` and `test_distance`. WebAssembly builds are configured
+The suite has about 260 registered tests, including `test_predicates`,
+`test_sparse`, `test_io` and `test_distance`. The slow ones (`test_quadremesh`,
+`test_mcgp`, `test_remeshing`, `test_swept_volume`) are registered per group, for
+example `test_quadremesh.warp` (see `tests/test_groups.h`): select all of one with
+`ctest -R '^test_quadremesh\.'`, or run the executable without arguments. WebAssembly builds are configured
 with `./scripts/configure.sh --wasm` and checked with `node web/smoke.mjs`.
 
 ## Architecture
