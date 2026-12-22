@@ -244,6 +244,33 @@ static int test_self_intersection() {
     intersections = geomlib_detect_self_intersections(&mesh);
     TEST_ASSERT(intersections.has_intersections, "Overlap beyond the shared edge should be detected");
     geomlib_self_intersection_free(&intersections);
+
+    /* Triangles sharing only vertex 0: apart, touching, then crossing. */
+    mesh.indices[3] = 0; mesh.indices[4] = 3; mesh.indices[5] = 4;
+    mesh.vertices[0] = {0, 0, 0}; mesh.vertices[1] = {2, 0, 0}; mesh.vertices[2] = {0, 2, 0};
+    const float tip[3] = {0.001f, 0.0f, -1.0f};
+    for (int i = 0; i < 3; i++) {
+        mesh.vertices[3] = {0.5f, 0.5f, tip[i]};
+        mesh.vertices[4] = {0.6f, 0.4f, 1.0f};
+        intersections = geomlib_detect_self_intersections(&mesh);
+        TEST_ASSERT(intersections.has_intersections == (i > 0),
+                    "Triangles sharing a vertex intersect only if they meet elsewhere");
+        geomlib_self_intersection_free(&intersections);
+    }
+    for (int welded = 0; welded < 2; welded++) {
+        geomlib_trimesh shapes[2];
+        geomlib_create_box(&shapes[0], 1.0f, 1.0f, 1.0f);
+        geomlib_create_sphere(&shapes[1], 1.0f, 64, 32);
+        for (int s = 0; s < 1 + welded; s++) {
+            if (welded) geomlib_remove_duplicate_vertices(&shapes[s], 1e-5f);
+            if (welded) geomlib_remove_degenerate_triangles(&shapes[s], 1e-9f);
+            intersections = geomlib_detect_self_intersections(&shapes[s]);
+            TEST_ASSERT(!intersections.has_intersections, "Boxes and spheres do not intersect themselves");
+            geomlib_self_intersection_free(&intersections);
+        }
+        geomlib_trimesh_free(&shapes[0]);
+        geomlib_trimesh_free(&shapes[1]);
+    }
     geomlib_trimesh_free(&mesh);
     
     printf("  PASS\n");

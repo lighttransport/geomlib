@@ -186,7 +186,8 @@ typedef struct geomlib_self_intersection {
     size_t pair_count;
 } geomlib_self_intersection;
 
-/* Detect self-intersections */
+/* Detect self-intersections. Triangles that only meet at vertices or edges they
+ * share, by index or by exact position, do not count. */
 geomlib_self_intersection geomlib_detect_self_intersections(
     const geomlib_trimesh *mesh
 );

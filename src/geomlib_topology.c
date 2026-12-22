@@ -751,13 +751,6 @@ static bool clip_segment_to_triangle(geomlib_vec3 a, geomlib_vec3 b,
     return true;
 }
 
-static bool on_shared_vertex(geomlib_vec3 point, const geomlib_vec3 shared[2],
-                             int shared_count, float tolerance) {
-    if (!shared_count) return false;
-    geomlib_vec3 offset = geomlib_vec3_sub(point, shared[0]);
-    return geomlib_vec3_length(offset) <= tolerance;
-}
-
 static bool triangles_intersect(const geomlib_trimesh *mesh, uint32_t face_a, uint32_t face_b,
                                 const geomlib_vec3 a[3], const geomlib_vec3 b[3],
                                 float tolerance, geomlib_vec3 *point) {
@@ -775,13 +768,18 @@ static bool triangles_intersect(const geomlib_trimesh *mesh, uint32_t face_a, ui
 
     geomlib_vec3 shared[2];
     int shared_count = 0;
+    int opposite[2] = {0, 0};  /* Corner of each triangle at the last shared vertex */
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
-            if (mesh->indices[face_a * 3 + i] != mesh->indices[face_b * 3 + j]) continue;
+            /* Vertices in the same place count as shared, as on unwelded seams. */
+            if (mesh->indices[face_a * 3 + i] != mesh->indices[face_b * 3 + j] &&
+                (a[i].x != b[j].x || a[i].y != b[j].y || a[i].z != b[j].z)) continue;
             if (shared_count == 2) {
                 *point = a[0];  /* Duplicate triangles overlap across their full area. */
                 return true;
             }
+            opposite[0] = i;
+            opposite[1] = j;
             shared[shared_count++] = a[i];
             break;
         }
@@ -804,21 +802,20 @@ static bool triangles_intersect(const geomlib_trimesh *mesh, uint32_t face_a, ui
         return true;
     }
 
+    /* Triangles that share one vertex and meet anywhere else also meet on the
+     * edge opposite that vertex in one of them. The other edges leave from the
+     * vertex, so close to it they are within tolerance of any neighbor. */
     for (int side = 0; side < 2; side++) {
         const geomlib_vec3 *source = triangles[side], *target = triangles[1 - side];
         for (int i = 0; i < 3; i++) {
+            if (shared_count == 1 && i != (opposite[side] + 1) % 3) continue;
             geomlib_vec3 start = source[i], end = source[(i + 1) % 3];
             float first, last;
             if (!clip_segment_to_triangle(start, end, target, normals[1 - side],
                                           tolerance, &first, &last)) continue;
             geomlib_vec3 edge = geomlib_vec3_sub(end, start);
-            geomlib_vec3 points[2] = {geomlib_vec3_add(start, geomlib_vec3_mul(edge, first)),
-                                      geomlib_vec3_add(start, geomlib_vec3_mul(edge, last))};
-            for (int j = 0; j < 2; j++) {
-                if (on_shared_vertex(points[j], shared, shared_count, tolerance * 4.0f)) continue;
-                *point = points[j];
-                return true;
-            }
+            *point = geomlib_vec3_add(start, geomlib_vec3_mul(edge, first));
+            return true;
         }
     }
     return false;
