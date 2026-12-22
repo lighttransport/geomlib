@@ -289,7 +289,6 @@ geomlib_orientation_params geomlib_orientation_params_default(
 
     params.strategy = strategy;
     params.ray_samples = 32;
-    params.ray_offset = 0.001f;
     params.flip_if_majority_inside = true;
 
     return params;

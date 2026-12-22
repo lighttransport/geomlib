@@ -711,7 +711,6 @@ geomlib_param_params geomlib_param_params_default(geomlib_param_method method)
     p.pin_vertex_0 = UINT32_MAX;
     p.pin_vertex_1 = UINT32_MAX;
     p.max_iterations = 10;
-    p.tolerance = 1e-6f;
     p.normalize_uvs = true;
     return p;
 }

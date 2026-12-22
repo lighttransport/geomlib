@@ -38,7 +38,6 @@ geomlib_skeleton_params geomlib_skeleton_params_default(void)
     geomlib_skeleton_params p;
     p.collapse_ratio = 0.02f;
     p.max_iterations = 200;
-    p.feature_angle = 45.0f;
     return p;
 }
 

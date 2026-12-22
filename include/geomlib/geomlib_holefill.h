@@ -76,12 +76,6 @@ typedef struct geomlib_fill_params {
     uint32_t smooth_iterations;     /* Number of smoothing passes */
     float smooth_lambda;            /* Smoothing factor [0,1] */
 
-    /* Quality parameters */
-    float max_edge_length;          /* Maximum edge length (0 = auto) */
-    float min_angle_deg;            /* Minimum triangle angle */
-
-    /* Feature preservation */
-    bool preserve_boundary_edges;   /* Don't subdivide boundary */
     bool fair_interior;             /* Apply fairing to interior */
 } geomlib_fill_params;
 

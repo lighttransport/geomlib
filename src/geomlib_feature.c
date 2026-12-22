@@ -37,7 +37,6 @@ geomlib_feature_params geomlib_feature_params_default(void) {
     params.min_corner_edges = 3;
     params.mark_boundaries = true;
     params.min_edge_length = 0.0f;              /* No filtering */
-    params.filter_small_features = false;
     return params;
 }
 

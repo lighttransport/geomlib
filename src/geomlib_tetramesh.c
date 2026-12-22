@@ -116,10 +116,6 @@ geomlib_tetra_params geomlib_tetra_params_default(geomlib_tetra_method method) {
     params.min_edge_length = 0.001f;
     params.element_size = 1.0f;
 
-    params.min_dihedral_angle = 10.0f;    /* Degrees */
-    params.max_aspect_ratio = 10.0f;
-    params.optimize_quality = true;
-
     params.preserve_boundary = true;
     params.refine_boundary = false;
 

@@ -1982,7 +1982,6 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
 
         case GEOMLIB_SURFACE_MARCHING_CUBES:
             params.voxel_size = 0.0f;  // Auto
-            params.iso_value = 0.5f;
             break;
 
         case GEOMLIB_SURFACE_ALPHA_SHAPE:

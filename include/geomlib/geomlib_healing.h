@@ -117,7 +117,6 @@ typedef struct geomlib_orientation_params {
 
     /* Inside/outside detection parameters */
     int ray_samples;              /* Number of ray samples (default 32) */
-    float ray_offset;             /* Unused: rays start on the surface */
 
     /* Propagation parameters */
     bool flip_if_majority_inside; /* Turn connected parts that face inward */

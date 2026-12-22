@@ -52,17 +52,14 @@ typedef struct geomlib_atlas_params {
     geomlib_param_method parameterization;  /* LSCM or Harmonic */
 
     /* Segmentation parameters */
-    float max_chart_area;             /* Maximum relative chart area (0-1) */
     float normal_threshold;           /* Normal angle threshold (degrees) */
     float distortion_threshold;       /* Max stretch ratio for chart */
 
     /* Packing parameters */
     float gutter_width;               /* Space between charts (in atlas units) */
-    int atlas_resolution;             /* Target atlas resolution (power of 2) */
     bool normalize_charts;            /* Normalize charts to similar texel density */
 
     /* Quality parameters */
-    int max_iterations;               /* Max iterations for refinement */
     bool optimize_rotation;           /* Rotate charts for better packing */
 } geomlib_atlas_params;
 

@@ -79,7 +79,6 @@ typedef struct geomlib_feature_params {
 
     /* Filtering */
     float min_edge_length;           /* Ignore edges shorter than this */
-    bool filter_small_features;      /* Remove isolated small features */
 } geomlib_feature_params;
 
 /* ============================================================================

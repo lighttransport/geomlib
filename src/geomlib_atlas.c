@@ -20,15 +20,11 @@ geomlib_atlas_params geomlib_atlas_params_default(void) {
     params.packing = GEOMLIB_ATLAS_PACK_SHELF;
     params.parameterization = GEOMLIB_PARAM_LSCM;
 
-    params.max_chart_area = 0.2f;         /* Max 20% of mesh per chart */
     params.normal_threshold = 60.0f;      /* 60 degree threshold */
     params.distortion_threshold = 2.0f;   /* Max 2x stretch */
 
     params.gutter_width = 0.005f;         /* 0.5% gutter */
-    params.atlas_resolution = 1024;
     params.normalize_charts = true;
-
-    params.max_iterations = 10;
     params.optimize_rotation = true;
 
     return params;

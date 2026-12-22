@@ -53,7 +53,6 @@ typedef struct geomlib_param_params {
 
     /* Solver parameters */
     int max_iterations;        /* Max iterations for iterative solvers */
-    float tolerance;           /* Convergence tolerance */
 
     /* Normalization */
     bool normalize_uvs;        /* Normalize UVs to [0,1] range */

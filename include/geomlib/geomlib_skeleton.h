@@ -29,7 +29,6 @@ void geomlib_curve_skeleton_free(geomlib_curve_skeleton *s);
 typedef struct {
     float collapse_ratio;   /* Stop when vertex count drops below ratio (default 0.02) */
     int max_iterations;     /* Default 200 */
-    float feature_angle;    /* Protect sharp edges (degrees, default 45) */
 } geomlib_skeleton_params;
 
 geomlib_skeleton_params geomlib_skeleton_params_default(void);

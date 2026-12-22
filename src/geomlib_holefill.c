@@ -261,9 +261,6 @@ geomlib_fill_params geomlib_fill_params_default(geomlib_fill_method method) {
     params.method = method;
     params.smooth_iterations = 10;
     params.smooth_lambda = 0.5f;
-    params.max_edge_length = 0.0f;  /* Auto */
-    params.min_angle_deg = 15.0f;
-    params.preserve_boundary_edges = true;
     params.fair_interior = true;
     return params;
 }

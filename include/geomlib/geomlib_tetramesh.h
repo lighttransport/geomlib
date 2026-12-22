@@ -55,11 +55,6 @@ typedef struct geomlib_tetra_params {
     float min_edge_length;            /* Minimum edge length */
     float element_size;               /* Target element size */
 
-    /* Quality control */
-    float min_dihedral_angle;         /* Minimum dihedral angle (degrees) */
-    float max_aspect_ratio;           /* Maximum aspect ratio */
-    bool optimize_quality;            /* Apply mesh optimization */
-
     /* Boundary conforming */
     bool preserve_boundary;           /* Ensure boundary conformance */
     bool refine_boundary;             /* Refine near boundaries */

@@ -143,7 +143,6 @@ typedef struct geomlib_surface_params {
 
     /* Marching cubes parameters */
     float voxel_size;               /* Size of voxel grid cells */
-    float iso_value;                /* Iso-surface value (typically 0.0) */
 
     /* Alpha shape parameters */
     float alpha;                    /* Alpha parameter for alpha shapes (0 = automatic) */
