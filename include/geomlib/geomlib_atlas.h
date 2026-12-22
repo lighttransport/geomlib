@@ -57,7 +57,8 @@ typedef struct geomlib_atlas_params {
 
     /* Packing parameters */
     float gutter_width;               /* Space between charts (in atlas units) */
-    bool normalize_charts;            /* Normalize charts to similar texel density */
+    bool normalize_charts;            /* Give all charts the same texel density
+                                       * (done by geomlib_generate_atlas) */
 
     /* Quality parameters */
     bool optimize_rotation;           /* Rotate charts for better packing */
@@ -112,7 +113,8 @@ int geomlib_atlas_parameterize_charts(
     geomlib_param_method method
 );
 
-/* Pack charts into atlas space */
+/* Pack charts into the unit square. All charts get the same atlas_scale. Gutters
+ * become narrower than gutter_width when there are too many charts for it. */
 int geomlib_atlas_pack_charts(
     geomlib_atlas *atlas,
     const geomlib_atlas_params *params

@@ -403,60 +403,6 @@ int geomlib_atlas_parameterize_charts(
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Simple shelf packing algorithm */
-static int pack_charts_shelf(
-    geomlib_atlas *atlas,
-    const geomlib_atlas_params *params
-) {
-    if (!atlas) return GEOMLIB_MESH_ERROR_INVALID;
-
-    /* Sort charts by height (descending) for better packing */
-    for (size_t i = 0; i + 1 < atlas->chart_count; i++) {
-        for (size_t j = i + 1; j < atlas->chart_count; j++) {
-            float h_i = atlas->charts[i].uv_max.y - atlas->charts[i].uv_min.y;
-            float h_j = atlas->charts[j].uv_max.y - atlas->charts[j].uv_min.y;
-            if (h_j > h_i) {
-                geomlib_atlas_chart temp = atlas->charts[i];
-                atlas->charts[i] = atlas->charts[j];
-                atlas->charts[j] = temp;
-            }
-        }
-    }
-
-    /* Shelf packing */
-    float current_x = 0.0f;
-    float current_y = 0.0f;
-    float shelf_height = 0.0f;
-    float gutter = params->gutter_width;
-
-    for (size_t c = 0; c < atlas->chart_count; c++) {
-        geomlib_atlas_chart *chart = &atlas->charts[c];
-
-        /* Normalize UV to [0,1] */
-        float width = chart->uv_max.x - chart->uv_min.x;
-        float height = chart->uv_max.y - chart->uv_min.y;
-
-        /* Check if we need a new shelf */
-        if (current_x + width + gutter > 1.0f) {
-            current_x = 0.0f;
-            current_y += shelf_height + gutter;
-            shelf_height = 0.0f;
-        }
-
-        /* Place chart */
-        chart->atlas_offset = (geomlib_vec2){current_x, current_y};
-        chart->atlas_scale = (geomlib_vec2){1.0f, 1.0f};
-
-        /* Update position */
-        current_x += width + gutter;
-        if (height > shelf_height) {
-            shelf_height = height;
-        }
-    }
-
-    return GEOMLIB_MESH_SUCCESS;
-}
-
 /* Rotate chart UVs to minimize bounding-box area (chart-local copy only). */
 static void optimize_chart_rotation(geomlib_atlas_chart *chart)
 {
@@ -504,8 +450,43 @@ typedef struct { float x, y, w, h; } free_rect;
 
 #define GEOMLIB_ATLAS_MAX_FREE 4096
 
-static void split_free_rect(free_rect *free_rects, size_t *count,
-                            const free_rect *used, float gutter)
+/* Size of a chart waiting for its place; `chart` indexes atlas->charts. */
+typedef struct { float w, h; size_t chart; } chart_box;
+
+/* Tallest first, then in chart order. */
+static int compare_boxes(const void *pa, const void *pb)
+{
+    const chart_box *a = (const chart_box *)pa, *b = (const chart_box *)pb;
+    if (a->h != b->h) return a->h > b->h ? -1 : 1;
+    return a->chart < b->chart ? -1 : a->chart > b->chart;
+}
+
+/* A packer places all boxes, scaled by `scale` and at least `gutter` apart, into
+ * the unit square. It returns false if they do not fit. */
+typedef bool (*pack_function)(const chart_box *boxes, size_t count, float scale, float gutter,
+                              geomlib_vec2 *offsets, free_rect *free_rects);
+
+static bool pack_shelf(const chart_box *boxes, size_t count, float scale, float gutter,
+                       geomlib_vec2 *offsets, free_rect *free_rects)
+{
+    float x = 0.0f, y = 0.0f, shelf_height = 0.0f;
+    (void)free_rects;
+    for (size_t i = 0; i < count; ++i) {
+        float w = boxes[i].w * scale, h = boxes[i].h * scale;
+        if (x > 0.0f && x + w > 1.0f) {
+            x = 0.0f;
+            y += shelf_height + gutter;
+            shelf_height = 0.0f;
+        }
+        if (x + w > 1.0f || y + h > 1.0f) return false;
+        offsets[i] = (geomlib_vec2){x, y};
+        x += w + gutter;
+        if (h > shelf_height) shelf_height = h;
+    }
+    return true;
+}
+
+static void split_free_rect(free_rect *free_rects, size_t *count, const free_rect *used)
 {
     free_rect result[GEOMLIB_ATLAS_MAX_FREE];
     size_t n = 0, i;
@@ -513,134 +494,186 @@ static void split_free_rect(free_rect *free_rects, size_t *count,
         free_rect f = free_rects[i];
         float fx2 = f.x + f.w, fy2 = f.y + f.h;
         float ux2 = used->x + used->w, uy2 = used->y + used->h;
-        free_rect r;
         if (used->x >= fx2 || ux2 <= f.x || used->y >= fy2 || uy2 <= f.y) {
             result[n++] = f;
             continue;
         }
-        if (used->x > f.x) {
-            r = (free_rect){f.x, f.y, used->x - f.x - gutter, f.h};
-            if (r.w > 0.0f && n < GEOMLIB_ATLAS_MAX_FREE) result[n++] = r;
-        }
-        if (ux2 < fx2) {
-            r = (free_rect){ux2 + gutter, f.y, fx2 - ux2 - gutter, f.h};
-            if (r.w > 0.0f && n < GEOMLIB_ATLAS_MAX_FREE) result[n++] = r;
-        }
-        if (used->y > f.y) {
-            r = (free_rect){f.x, f.y, f.w, used->y - f.y - gutter};
-            if (r.h > 0.0f && n < GEOMLIB_ATLAS_MAX_FREE) result[n++] = r;
-        }
-        if (uy2 < fy2) {
-            r = (free_rect){f.x, uy2 + gutter, f.w, fy2 - uy2 - gutter};
-            if (r.h > 0.0f && n < GEOMLIB_ATLAS_MAX_FREE) result[n++] = r;
-        }
+        if (used->x > f.x && n < GEOMLIB_ATLAS_MAX_FREE)
+            result[n++] = (free_rect){f.x, f.y, used->x - f.x, f.h};
+        if (ux2 < fx2 && n < GEOMLIB_ATLAS_MAX_FREE)
+            result[n++] = (free_rect){ux2, f.y, fx2 - ux2, f.h};
+        if (used->y > f.y && n < GEOMLIB_ATLAS_MAX_FREE)
+            result[n++] = (free_rect){f.x, f.y, f.w, used->y - f.y};
+        if (uy2 < fy2 && n < GEOMLIB_ATLAS_MAX_FREE)
+            result[n++] = (free_rect){f.x, uy2, f.w, fy2 - uy2};
     }
     memcpy(free_rects, result, n * sizeof(free_rect));
     *count = n;
 }
 
+/* The gutter is part of every box here, so the square grows by one gutter. */
+
 /* MaxRects best-short-side-fit packing. */
-static int pack_charts_maxrects(geomlib_atlas *atlas,
-                                const geomlib_atlas_params *params)
+static bool pack_maxrects(const chart_box *boxes, size_t count, float scale, float gutter,
+                          geomlib_vec2 *offsets, free_rect *free_rects)
 {
-    free_rect *free_rects = (free_rect *)malloc(GEOMLIB_ATLAS_MAX_FREE * sizeof(free_rect));
-    size_t count = 0;
-    float gutter = params->gutter_width;
-
-    if (!free_rects) return GEOMLIB_MESH_ERROR_MEMORY;
-    free_rects[count++] = (free_rect){0, 0, 1.0f, 1.0f};
-
-    for (size_t c = 0; c < atlas->chart_count; ++c) {
-        geomlib_atlas_chart *chart = &atlas->charts[c];
-        float w = chart->uv_max.x - chart->uv_min.x + gutter;
-        float h = chart->uv_max.y - chart->uv_min.y + gutter;
-        size_t best = count, i;
+    size_t free_count = 0;
+    free_rects[free_count++] = (free_rect){0, 0, 1.0f + gutter, 1.0f + gutter};
+    for (size_t c = 0; c < count; ++c) {
+        free_rect used = {0, 0, boxes[c].w * scale + gutter, boxes[c].h * scale + gutter};
+        size_t best = free_count;
         float best_score = FLT_MAX;
-        for (i = 0; i < count; ++i) {
-            if (free_rects[i].w < w || free_rects[i].h < h) continue;
-            float short_side = free_rects[i].w - w < free_rects[i].h - h
-                ? free_rects[i].w - w : free_rects[i].h - h;
-            if (short_side < best_score) { best_score = short_side; best = i; }
+        for (size_t i = 0; i < free_count; ++i) {
+            float dw = free_rects[i].w - used.w, dh = free_rects[i].h - used.h;
+            float short_side = dw < dh ? dw : dh;
+            if (short_side >= 0.0f && short_side < best_score) { best_score = short_side; best = i; }
         }
-        if (best == count) {
-            /* No rectangle is large enough: shrink into the largest free one. */
-            size_t largest = 0;
-            for (i = 1; i < count; ++i) {
-                if (free_rects[i].w * free_rects[i].h >
-                    free_rects[largest].w * free_rects[largest].h) largest = i;
-            }
-            if (count == 0) { chart->atlas_offset = (geomlib_vec2){0,0}; continue; }
-            float scale = free_rects[largest].w / w;
-            float sy = free_rects[largest].h / h;
-            if (sy < scale) scale = sy;
-            if (scale > 1.0f) scale = 1.0f;
-            chart->atlas_scale = (geomlib_vec2){scale, scale};
-            chart->atlas_offset = (geomlib_vec2){free_rects[largest].x,
-                                                  free_rects[largest].y};
-            free_rect used = (free_rect){free_rects[largest].x, free_rects[largest].y,
-                                         w * scale, h * scale};
-            split_free_rect(free_rects, &count, &used, gutter);
-            continue;
-        }
-        {
-            free_rect used = (free_rect){free_rects[best].x, free_rects[best].y, w, h};
-            chart->atlas_offset = (geomlib_vec2){used.x, used.y};
-            chart->atlas_scale = (geomlib_vec2){1, 1};
-            split_free_rect(free_rects, &count, &used, gutter);
-        }
+        if (best == free_count) return false;
+        used.x = free_rects[best].x;
+        used.y = free_rects[best].y;
+        offsets[c] = (geomlib_vec2){used.x, used.y};
+        split_free_rect(free_rects, &free_count, &used);
     }
-    free(free_rects);
-    return GEOMLIB_MESH_SUCCESS;
+    return true;
 }
 
-/* Guillotine packing: place into the first fitting free rectangle, then split. */
-static int pack_charts_guillotine(geomlib_atlas *atlas,
-                                  const geomlib_atlas_params *params)
+/* Guillotine packing: place into the smallest fitting free rectangle, then split. */
+static bool pack_guillotine(const chart_box *boxes, size_t count, float scale, float gutter,
+                            geomlib_vec2 *offsets, free_rect *free_rects)
 {
-    free_rect *free_rects = (free_rect *)malloc(GEOMLIB_ATLAS_MAX_FREE * sizeof(free_rect));
-    size_t count = 0;
-    float gutter = params->gutter_width;
-    if (!free_rects) return GEOMLIB_MESH_ERROR_MEMORY;
-    free_rects[count++] = (free_rect){0, 0, 1.0f, 1.0f};
-
-    for (size_t c = 0; c < atlas->chart_count; ++c) {
-        geomlib_atlas_chart *chart = &atlas->charts[c];
-        float w = chart->uv_max.x - chart->uv_min.x + gutter;
-        float h = chart->uv_max.y - chart->uv_min.y + gutter;
-        size_t chosen = count, i;
-        for (i = 0; i < count; ++i) {
-            if (free_rects[i].w >= w && free_rects[i].h >= h) { chosen = i; break; }
-        }
-        if (chosen == count) {
-            size_t largest = 0;
-            for (i = 1; i < count; ++i) {
-                if (free_rects[i].w * free_rects[i].h >
-                    free_rects[largest].w * free_rects[largest].h) largest = i;
+    size_t free_count = 0;
+    free_rects[free_count++] = (free_rect){0, 0, 1.0f + gutter, 1.0f + gutter};
+    for (size_t c = 0; c < count; ++c) {
+        float w = boxes[c].w * scale + gutter, h = boxes[c].h * scale + gutter;
+        size_t i = free_count;
+        float best_area = FLT_MAX;
+        free_rect f;
+        for (size_t k = 0; k < free_count; ++k) {
+            float area = free_rects[k].w * free_rects[k].h;
+            if (free_rects[k].w >= w && free_rects[k].h >= h && area < best_area) {
+                best_area = area;
+                i = k;
             }
-            if (count == 0) { chart->atlas_offset = (geomlib_vec2){0,0}; continue; }
-            float scale = free_rects[largest].w / w;
-            float sy = free_rects[largest].h / h;
-            if (sy < scale) scale = sy;
-            if (scale > 1.0f) scale = 1.0f;
-            chart->atlas_scale = (geomlib_vec2){scale, scale};
-            chart->atlas_offset = (geomlib_vec2){free_rects[largest].x,
-                                                  free_rects[largest].y};
-            continue;
         }
-        {
-            free_rect f = free_rects[chosen];
-            chart->atlas_offset = (geomlib_vec2){f.x, f.y};
-            chart->atlas_scale = (geomlib_vec2){1, 1};
-            /* Remove the chosen rectangle and append the two guillotine cuts. */
-            for (i = chosen; i + 1 < count; ++i) free_rects[i] = free_rects[i+1];
-            count--;
-            if (f.w - w > gutter && count < GEOMLIB_ATLAS_MAX_FREE)
-                free_rects[count++] = (free_rect){f.x + w + gutter, f.y, f.w - w - gutter, f.h};
-            if (f.h - h > gutter && count < GEOMLIB_ATLAS_MAX_FREE)
-                free_rects[count++] = (free_rect){f.x, f.y + h + gutter, f.w, f.h - h - gutter};
+        if (i == free_count) return false;
+        f = free_rects[i];
+        offsets[c] = (geomlib_vec2){f.x, f.y};
+        /* Replace the rectangle by the two disjoint pieces that are left. */
+        free_count--;
+        memmove(&free_rects[i], &free_rects[i + 1], (free_count - i) * sizeof(free_rect));
+        if (f.w > w && free_count < GEOMLIB_ATLAS_MAX_FREE)
+            free_rects[free_count++] = (free_rect){f.x + w, f.y, f.w - w, h};
+        if (f.h > h && free_count < GEOMLIB_ATLAS_MAX_FREE)
+            free_rects[free_count++] = (free_rect){f.x, f.y + h, f.w, f.h - h};
+    }
+    return true;
+}
+
+/* Shrink the scale in small steps until everything fits. */
+static bool pack_at_largest_scale(pack_function pack, const chart_box *boxes, size_t count,
+                                  float *scale, float gutter, geomlib_vec2 *offsets,
+                                  free_rect *free_rects, int max_steps)
+{
+    for (int step = 0; step < max_steps; ++step, *scale *= 0.98f)
+        if (pack(boxes, count, *scale, gutter, offsets, free_rects)) return true;
+    return false;
+}
+
+/* Place all charts in the unit square at one common scale, so that their relative
+ * sizes stay as they are. */
+static int place_charts(geomlib_atlas *atlas, const geomlib_atlas_params *params)
+{
+    size_t count = atlas->chart_count;
+    pack_function pack = params->packing == GEOMLIB_ATLAS_PACK_MAXRECTS ? pack_maxrects :
+                         params->packing == GEOMLIB_ATLAS_PACK_GUILLOTINE ? pack_guillotine :
+                         pack_shelf;
+    float gutter = params->gutter_width > 0.0f ? params->gutter_width : 0.0f;
+    float largest = 0.0f, first, scale;
+    double area = 0.0;
+    chart_box *boxes;
+    geomlib_vec2 *offsets;
+    free_rect *free_rects;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    if (!count) return GEOMLIB_MESH_SUCCESS;
+    boxes = (chart_box *)malloc(count * sizeof(*boxes));
+    offsets = (geomlib_vec2 *)malloc(count * sizeof(*offsets));
+    free_rects = (free_rect *)malloc(GEOMLIB_ATLAS_MAX_FREE * sizeof(*free_rects));
+    if (!boxes || !offsets || !free_rects) goto cleanup;
+
+    for (size_t c = 0; c < count; ++c) {
+        const geomlib_atlas_chart *chart = &atlas->charts[c];
+        float w = chart->uv_max.x - chart->uv_min.x, h = chart->uv_max.y - chart->uv_min.y;
+        boxes[c].w = isfinite(w) && w > 0.0f ? w : 0.0f;
+        boxes[c].h = isfinite(h) && h > 0.0f ? h : 0.0f;
+        boxes[c].chart = c;
+        if (boxes[c].w > largest) largest = boxes[c].w;
+        if (boxes[c].h > largest) largest = boxes[c].h;
+        area += (double)boxes[c].w * boxes[c].h;
+    }
+    qsort(boxes, count, sizeof(*boxes), compare_boxes);
+
+    /* Many charts need narrower gutters: these take up to a tenth of the area. */
+    if (gutter > 0.3f / sqrtf((float)count)) gutter = 0.3f / sqrtf((float)count);
+    first = largest > 0.0f ? 1.0f / largest : 1.0f;
+    if (area * first * first > 1.0) first = (float)(1.0 / sqrt(area));
+    scale = first;
+    if (!pack_at_largest_scale(pack, boxes, count, &scale, gutter, offsets, free_rects, 100)) {
+        /* Shelves always fit at some scale. */
+        scale = first;
+        if (!pack_at_largest_scale(pack_shelf, boxes, count, &scale, gutter, offsets,
+                                   free_rects, 3000)) {
+            rc = GEOMLIB_MESH_ERROR_INVALID;
+            goto cleanup;
         }
     }
+    for (size_t i = 0; i < count; ++i) {
+        geomlib_atlas_chart *chart = &atlas->charts[boxes[i].chart];
+        chart->atlas_offset = offsets[i];
+        chart->atlas_scale = (geomlib_vec2){scale, scale};
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+
+cleanup:
+    free(boxes);
+    free(offsets);
     free(free_rects);
+    return rc;
+}
+
+/* Scale the UVs of every chart so that its UV area equals its surface area. */
+static int normalize_chart_density(const geomlib_trimesh *mesh, geomlib_atlas *atlas)
+{
+    uint32_t *local = (uint32_t *)malloc((mesh->vertex_count + 1) * sizeof(uint32_t));
+    if (!local) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t c = 0; c < atlas->chart_count; ++c) {
+        geomlib_atlas_chart *chart = &atlas->charts[c];
+        double surface = 0.0, uv_area = 0.0, box_area;
+        float scale;
+        if (!chart->uvs) continue;
+        for (size_t i = 0; i < chart->vertex_count; ++i) local[chart->vertex_map[i]] = (uint32_t)i;
+        for (size_t t = 0; t < chart->triangle_count; ++t) {
+            const uint32_t *v = &mesh->indices[(size_t)chart->triangles[t] * 3];
+            geomlib_vec2 a = chart->uvs[local[v[0]]], b = chart->uvs[local[v[1]]],
+                         d = chart->uvs[local[v[2]]];
+            surface += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(
+                geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]),
+                geomlib_vec3_sub(mesh->vertices[v[2]], mesh->vertices[v[0]])));
+            uv_area += 0.5 * fabs(((double)b.x - a.x) * ((double)d.y - a.y) -
+                                  ((double)b.y - a.y) * ((double)d.x - a.x));
+        }
+        /* UVs that almost collapsed to a line must not fill the whole atlas. */
+        box_area = ((double)chart->uv_max.x - chart->uv_min.x) *
+                   ((double)chart->uv_max.y - chart->uv_min.y);
+        if (uv_area < 0.001 * box_area) uv_area = 0.001 * box_area;
+        scale = (float)sqrt(surface / uv_area);
+        if (!isfinite(scale) || !(scale > 0.0f)) continue;
+        for (size_t i = 0; i < chart->vertex_count; ++i)
+            chart->uvs[i] = (geomlib_vec2){chart->uvs[i].x * scale, chart->uvs[i].y * scale};
+        chart->uv_min = (geomlib_vec2){chart->uv_min.x * scale, chart->uv_min.y * scale};
+        chart->uv_max = (geomlib_vec2){chart->uv_max.x * scale, chart->uv_max.y * scale};
+    }
+    free(local);
     return GEOMLIB_MESH_SUCCESS;
 }
 
@@ -655,15 +688,7 @@ int geomlib_atlas_pack_charts(
         for (size_t c = 0; c < atlas->chart_count; ++c)
             optimize_chart_rotation(&atlas->charts[c]);
     }
-    switch (params->packing) {
-        case GEOMLIB_ATLAS_PACK_MAXRECTS:
-            return pack_charts_maxrects(atlas, params);
-        case GEOMLIB_ATLAS_PACK_GUILLOTINE:
-            return pack_charts_guillotine(atlas, params);
-        case GEOMLIB_ATLAS_PACK_SHELF:
-        default:
-            return pack_charts_shelf(atlas, params);
-    }
+    return place_charts(atlas, params);
 }
 
 /* Apply atlas UVs to mesh */
@@ -832,6 +857,11 @@ int geomlib_generate_atlas(
     /* Step 2: Parameterize each chart */
     result = geomlib_atlas_parameterize_charts(mesh, atlas, params->parameterization);
     if (result != GEOMLIB_MESH_SUCCESS) return result;
+
+    if (params->normalize_charts) {
+        result = normalize_chart_density(mesh, atlas);
+        if (result != GEOMLIB_MESH_SUCCESS) return result;
+    }
 
     /* Step 3: Pack charts into atlas */
     result = geomlib_atlas_pack_charts(atlas, params);

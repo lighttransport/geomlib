@@ -5,8 +5,9 @@
 ## Algorithms
 
 - **Texture atlas** — planarity and distortion chart segmentation (region
-  growing with acceptance predicates), MaxRects best-short-side-fit and
-  guillotine packing, chart rotation optimization, and a true coverage
+  growing with acceptance predicates), shelf, MaxRects best-short-side-fit and
+  guillotine packing at one common scale inside the unit square, equal texel
+  density per chart (`normalize_charts`), chart rotation optimization, and a true coverage
   percentage (packed chart area / atlas extent).
 - **Catmull–Clark subdivision** — face points, edge points and the valence
   vertex rule, generalized to triangular faces; each face splits into 3 quads

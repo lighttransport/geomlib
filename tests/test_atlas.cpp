@@ -183,6 +183,49 @@ int main() {
         geomlib_atlas_free(&a);
     }
 
+    /* Charts lie apart from each other in the unit square, at one texel density. */
+    for (int k = 0; k < 3; ++k) {
+        for (int normalize = 0; normalize < 2; ++normalize) {
+            geomlib_trimesh box;
+            geomlib_create_box(&box, 4.0f, 1.0f, 0.3f);
+            geomlib_atlas_params params = geomlib_atlas_params_default();
+            params.packing = (geomlib_atlas_packing)k;
+            params.normalize_charts = normalize != 0;
+            geomlib_atlas a = geomlib_atlas_create(8);
+            CHECK(geomlib_generate_atlas(&box, &params, &a) == GEOMLIB_MESH_SUCCESS && a.chart_count == 6,
+                  "a box has six charts");
+            for (size_t v = 0; v < box.vertex_count; ++v)
+                CHECK(box.texcoords[v].x >= 0.0f && box.texcoords[v].x <= 1.0f &&
+                      box.texcoords[v].y >= 0.0f && box.texcoords[v].y <= 1.0f, "UVs stay in the unit square");
+            double lo = 1e30, hi = 0.0;
+            for (size_t c = 0; c < a.chart_count; ++c) {
+                const geomlib_atlas_chart &p = a.charts[c];
+                float w = (p.uv_max.x - p.uv_min.x) * p.atlas_scale.x, h = (p.uv_max.y - p.uv_min.y) * p.atlas_scale.y;
+                for (size_t d = 0; d < c; ++d) {
+                    const geomlib_atlas_chart &q = a.charts[d];
+                    float qw = (q.uv_max.x - q.uv_min.x) * q.atlas_scale.x, qh = (q.uv_max.y - q.uv_min.y) * q.atlas_scale.y;
+                    float gap = std::fmax(std::fmax(p.atlas_offset.x - q.atlas_offset.x - qw, q.atlas_offset.x - p.atlas_offset.x - w),
+                                          std::fmax(p.atlas_offset.y - q.atlas_offset.y - qh, q.atlas_offset.y - p.atlas_offset.y - h));
+                    CHECK(gap > params.gutter_width - 1e-5f, "charts keep the gutter");
+                }
+                double uv = 0.0, area = 0.0;
+                for (size_t t = 0; t < p.triangle_count; ++t) {
+                    const uint32_t *v = &box.indices[p.triangles[t] * 3];
+                    geomlib_vec2 x = box.texcoords[v[0]], y = box.texcoords[v[1]], z = box.texcoords[v[2]];
+                    uv += 0.5 * std::fabs((y.x - x.x) * (z.y - x.y) - (y.y - x.y) * (z.x - x.x));
+                    area += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(
+                        geomlib_vec3_sub(box.vertices[v[1]], box.vertices[v[0]]),
+                        geomlib_vec3_sub(box.vertices[v[2]], box.vertices[v[0]])));
+                }
+                lo = std::fmin(lo, uv / area); hi = std::fmax(hi, uv / area);
+            }
+            std::printf("  box packing %d normalize %d: density ratio %.3f, coverage %.1f%%\n", k, normalize, hi / lo, a.coverage);
+            CHECK(normalize ? hi / lo < 1.01 : hi / lo > 1.5, "normalize_charts equalizes texel density");
+            geomlib_atlas_free(&a);
+            geomlib_trimesh_free(&box);
+        }
+    }
+
     std::printf("\n=== ALL TESTS PASSED ===\n");
     return 0;
 }

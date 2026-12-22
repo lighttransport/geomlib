@@ -862,6 +862,7 @@ val generateTextureAtlas(Mesh& mesh) {
             offset.set("x", atlas.charts[c].atlas_offset.x);
             offset.set("y", atlas.charts[c].atlas_offset.y);
             chart.set("offset", offset);
+            chart.set("scale", atlas.charts[c].atlas_scale.x);
 
             val bounds = val::object();
             bounds.set("minX", atlas.charts[c].uv_min.x);
