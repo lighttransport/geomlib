@@ -64,11 +64,17 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   Result: met. The automatic mode uses five radii, because one ball either
   misses dense spots (genus-2: 66 unused points) or leaves gaps in sparse ones.
   50,000 points take 1.0 s with normals, 2.4 s without; 9,000 fuzz cases clean.
-- **G5 Alpha shape** (40 min). Find out why the default alpha gives an empty
+- **G5 (done) Alpha shape** (40 min). Find out why the default alpha gives an empty
   mesh. Fix the automatic alpha, and return an error instead of success when
   nothing is built. Exit: sphere clouds of 200, 500 and 5,000 points give a
   closed, outward surface with the default alpha; the coplanar case still
   returns `GEOMLIB_MESH_ERROR_DEGENERATE`.
+  Result: met; genus-2, tori and cube close with the right topology too. A
+  surface-only sample has tetrahedra as large as the shape, so no alpha near the
+  spacing keeps any. The automatic mode now rolls a ball in from outside and keeps
+  what it cannot reach, using the smallest ball that leaves no point bare. Built
+  on `geomlib_delaunay3d`: 5,000 points 0.11 s; 12,000 fuzz cases clean. It skips
+  points just below the surface (torus: 8%).
 - **G6 Deterministic spacing** (15 min). `geomlib_pointcloud_get_stats` samples
   with `rand()`, so results depend on global state. Use a fixed, evenly spread
   sample. Exit: no `rand()` left in `src/`; repeated calls agree.

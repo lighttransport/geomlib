@@ -4,6 +4,7 @@
  */
 
 #include "geomlib/geomlib_surface.h"
+#include "geomlib/geomlib_delaunay3d.h"
 #include "geomlib/geomlib_random.h"
 #include "geomlib/geomlib_sdf.h"
 #include "geomlib/geomlib_tetramesh.h"
@@ -758,82 +759,6 @@ typedef struct {
     size_t count;
     size_t capacity;
 } recon_face_list;
-
-static void sort_triangle(uint32_t v[3]) {
-    if (v[0] > v[1]) { uint32_t t = v[0]; v[0] = v[1]; v[1] = t; }
-    if (v[1] > v[2]) { uint32_t t = v[1]; v[1] = v[2]; v[2] = t; }
-    if (v[0] > v[1]) { uint32_t t = v[0]; v[0] = v[1]; v[1] = t; }
-}
-
-static int compare_recon_faces(const void *left, const void *right) {
-    const recon_face *a = left, *b = right;
-    uint32_t ka[3] = {a->v[0], a->v[1], a->v[2]};
-    uint32_t kb[3] = {b->v[0], b->v[1], b->v[2]};
-    sort_triangle(ka);
-    sort_triangle(kb);
-    for (int i = 0; i < 3; i++)
-        if (ka[i] != kb[i]) return ka[i] < kb[i] ? -1 : 1;
-    return 0;
-}
-
-static uint64_t edge_pair_key(uint32_t a, uint32_t b) {
-    if (a > b) { uint32_t t = a; a = b; b = t; }
-    return ((uint64_t)a << 32) | b;
-}
-
-typedef struct {
-    uint64_t key;
-    uint32_t face;
-} recon_edge_record;
-
-static int compare_recon_edges(const void *left, const void *right) {
-    const recon_edge_record *a = left, *b = right;
-    if (a->key != b->key) return a->key < b->key ? -1 : 1;
-    return (a->face > b->face) - (a->face < b->face);
-}
-
-/* Deduplicate faces and keep every undirected edge at most twice. */
-static void cleanup_faces(recon_face *faces, size_t *count) {
-    size_t n = *count;
-    if (n < 2) return;
-    qsort(faces, n, sizeof(*faces), compare_recon_faces);
-    size_t unique = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (unique == 0 || compare_recon_faces(&faces[i], &faces[unique - 1]) != 0)
-            faces[unique++] = faces[i];
-    }
-    n = unique;
-    recon_edge_record *records = malloc(n * 3 * sizeof(*records));
-    bool *dropped = calloc(n, sizeof(*dropped));
-    if (!records || !dropped) {
-        free(records);
-        free(dropped);
-        *count = n;
-        return;
-    }
-    size_t entries = 0;
-    for (size_t i = 0; i < n; i++) {
-        for (int j = 0; j < 3; j++) {
-            records[entries].key = edge_pair_key(faces[i].v[j], faces[i].v[(j + 1) % 3]);
-            records[entries].face = (uint32_t)i;
-            entries++;
-        }
-    }
-    qsort(records, entries, sizeof(*records), compare_recon_edges);
-    for (size_t start = 0; start < entries;) {
-        size_t end = start + 1;
-        while (end < entries && records[end].key == records[start].key) end++;
-        if (end - start > 2)
-            for (size_t i = start + 2; i < end; i++) dropped[records[i].face] = true;
-        start = end;
-    }
-    size_t write = 0;
-    for (size_t i = 0; i < n; i++)
-        if (!dropped[i]) faces[write++] = faces[i];
-    *count = write;
-    free(records);
-    free(dropped);
-}
 
 static int face_list_push(recon_face_list *list, uint32_t a, uint32_t b, uint32_t c) {
     if (list->count == list->capacity) {
@@ -1897,16 +1822,207 @@ finish:
  * Alpha Shape Algorithm
  * ============================================================================ */
 
-typedef struct alpha_face_record {
-    uint32_t key[3];
-    recon_face face;
-} alpha_face_record;
+/*
+ * The solid is a set of Delaunay tetrahedra and the output is its boundary.
+ * With a given alpha these are the tetrahedra of circumradius below alpha. That
+ * needs an alpha near the thickness of the object, so the automatic mode instead
+ * rolls a ball of the size of the point spacing in from outside: it passes a
+ * face if its radius is at most the face's circumradius, and what it cannot reach
+ * is solid. This is the alpha shape with its enclosed voids filled.
+ */
+typedef struct alpha_solid {
+    geomlib_delaunay3d dt;
+    float *cell_radius; /* Circumradius of each tetrahedron */
+    float *gate_radius; /* Circumradius of the face opposite each corner */
+    bool *inside;
+    size_t *starts;     /* Tetrahedra around point p: cells[starts[p] .. starts[p + 1]] */
+    uint32_t *cells;
+    uint32_t *stack;
+} alpha_solid;
 
-static int compare_alpha_faces(const void *left, const void *right) {
-    const alpha_face_record *a = left, *b = right;
-    for (int i = 0; i < 3; i++)
-        if (a->key[i] != b->key[i]) return a->key[i] < b->key[i] ? -1 : 1;
-    return 0;
+/* Corners of the face opposite corner k, counterclockwise from outside. */
+static const uint8_t alpha_face[4][3] = {{1, 2, 3}, {0, 3, 2}, {0, 1, 3}, {0, 2, 1}};
+
+static void alpha_free(alpha_solid *solid) {
+    geomlib_delaunay3d_free(&solid->dt);
+    free(solid->cell_radius);
+    free(solid->gate_radius);
+    free(solid->inside);
+    free(solid->starts);
+    free(solid->cells);
+    free(solid->stack);
+}
+
+static int alpha_build(alpha_solid *solid, const geomlib_pointcloud *pc) {
+    geomlib_delaunay3d_init(&solid->dt);
+    switch (geomlib_delaunay3d_build(pc->points, pc->point_count, 1, &solid->dt)) {
+        case GEOMLIB_DELAUNAY3D_SUCCESS: break;
+        case GEOMLIB_DELAUNAY3D_ERROR_MEMORY: return GEOMLIB_MESH_ERROR_MEMORY;
+        case GEOMLIB_DELAUNAY3D_ERROR_INVALID: return GEOMLIB_MESH_ERROR_INVALID;
+        default: return GEOMLIB_MESH_ERROR_DEGENERATE;
+    }
+    size_t cells = solid->dt.tet_count, count = pc->point_count;
+    const uint32_t *tets = solid->dt.tets;
+    solid->cell_radius = malloc(cells * sizeof(float));
+    solid->gate_radius = malloc(4 * cells * sizeof(float));
+    solid->inside = calloc(cells, sizeof(bool));
+    solid->starts = calloc(count + 2, sizeof(size_t));
+    solid->cells = malloc(4 * cells * sizeof(uint32_t));
+    solid->stack = malloc((cells > count ? cells : count) * sizeof(uint32_t));
+    if (!solid->cell_radius || !solid->gate_radius || !solid->inside || !solid->starts ||
+        !solid->cells || !solid->stack) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t t = 0; t < cells; t++) {
+        const uint32_t *v = &tets[4 * t];
+        geomlib_vec3 center;
+        geomlib_tetrahedron_circumsphere(pc->points[v[0]], pc->points[v[1]], pc->points[v[2]],
+                                         pc->points[v[3]], &center, &solid->cell_radius[t]);
+        if (!isfinite(solid->cell_radius[t])) solid->cell_radius[t] = FLT_MAX;
+        for (int k = 0; k < 4; k++) {
+            triangle_circumcenter_3d(pc->points[v[alpha_face[k][0]]],
+                                     pc->points[v[alpha_face[k][1]]],
+                                     pc->points[v[alpha_face[k][2]]],
+                                     &solid->gate_radius[4 * t + (size_t)k]);
+            if (!isfinite(solid->gate_radius[4 * t + (size_t)k]))
+                solid->gate_radius[4 * t + (size_t)k] = FLT_MAX;
+            solid->starts[v[k] + 2]++;
+        }
+    }
+    for (size_t i = 2; i < count + 2; i++) solid->starts[i] += solid->starts[i - 1];
+    for (size_t i = 0; i < 4 * cells; i++)
+        solid->cells[solid->starts[tets[i] + 1]++] = (uint32_t)(i / 4);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Mark what a ball of radius alpha cannot reach from outside. */
+static void alpha_flood(alpha_solid *solid, float alpha) {
+    size_t cells = solid->dt.tet_count, top = 0;
+    const int32_t *neighbors = solid->dt.neighbors;
+    for (size_t t = 0; t < cells; t++) solid->inside[t] = true;
+    for (size_t i = 0; i < 4 * cells; i++)
+        if (neighbors[i] < 0 && solid->inside[i / 4] && solid->gate_radius[i] >= alpha) {
+            solid->inside[i / 4] = false;
+            solid->stack[top++] = (uint32_t)(i / 4);
+        }
+    while (top) {
+        size_t t = solid->stack[--top];
+        for (size_t k = 4 * t; k < 4 * t + 4; k++) {
+            int32_t next = neighbors[k];
+            if (next < 0 || !solid->inside[next] || solid->gate_radius[k] < alpha) continue;
+            solid->inside[next] = false;
+            solid->stack[top++] = (uint32_t)next;
+        }
+    }
+}
+
+static bool alpha_covers_all(const alpha_solid *solid) {
+    for (size_t p = 0; p < solid->dt.point_count; p++) {
+        bool covered = solid->starts[p] == solid->starts[p + 1];
+        for (size_t i = solid->starts[p]; i < solid->starts[p + 1] && !covered; i++)
+            covered = solid->inside[solid->cells[i]];
+        if (!covered) return false;
+    }
+    return true;
+}
+
+/* Around a point of a manifold boundary the tetrahedra inside are connected
+ * through faces, and so are those outside, where all hull faces lead to the same
+ * outside. `seen` and `queue` hold one entry per tetrahedron around p. */
+static bool alpha_regular_point(const alpha_solid *solid, size_t p, uint8_t *seen,
+                                uint32_t *queue) {
+    size_t begin = solid->starts[p], n = solid->starts[p + 1] - begin;
+    const uint32_t *cells = &solid->cells[begin];
+    for (int side = 0; side < 2; side++) {
+        size_t total = 0, head = 0, tail = 0;
+        bool hull = false;
+        for (size_t i = 0; i < n; i++) {
+            seen[i] = solid->inside[cells[i]] != (side == 0);
+            if (seen[i]) continue;
+            total++;
+            if (!tail) {
+                seen[i] = 1;
+                queue[tail++] = (uint32_t)i;
+            }
+        }
+        while (head < tail) {
+            size_t t = cells[queue[head++]];
+            for (size_t k = 4 * t; k < 4 * t + 4; k++) {
+                if (solid->dt.tets[k] == p) continue;
+                int32_t next = solid->dt.neighbors[k];
+                if (next < 0 && side == 1 && !hull) {
+                    hull = true;
+                    for (size_t i = 0; i < n; i++) {
+                        if (seen[i]) continue;
+                        for (size_t m = 4 * (size_t)cells[i]; m < 4 * (size_t)cells[i] + 4; m++)
+                            if (!seen[i] && solid->dt.tets[m] != p &&
+                                solid->dt.neighbors[m] < 0) {
+                                seen[i] = 1;
+                                queue[tail++] = (uint32_t)i;
+                            }
+                    }
+                }
+                for (size_t i = 0; next >= 0 && i < n; i++)
+                    if (!seen[i] && cells[i] == (uint32_t)next) {
+                        seen[i] = 1;
+                        queue[tail++] = (uint32_t)i;
+                    }
+            }
+        }
+        if (tail != total) return false;
+        if (side == 1 && total && !hull) {
+            /* A hull point needs its outside connected to the unbounded part. */
+            for (size_t i = 0; i < n; i++)
+                for (size_t m = 4 * (size_t)cells[i]; m < 4 * (size_t)cells[i] + 4; m++)
+                    if (solid->dt.tets[m] != p && solid->dt.neighbors[m] < 0) return false;
+        }
+    }
+    return true;
+}
+
+/* Where the boundary touches itself, add the smallest tetrahedra around that
+ * point until it no longer does. */
+static int alpha_make_manifold(alpha_solid *solid) {
+    size_t count = solid->dt.point_count, largest = 1, top = 0;
+    for (size_t p = 0; p < count; p++)
+        if (solid->starts[p + 1] - solid->starts[p] > largest)
+            largest = solid->starts[p + 1] - solid->starts[p];
+    uint8_t *seen = malloc(largest);
+    uint32_t *queue = malloc(largest * sizeof(*queue));
+    bool *queued = malloc(count * sizeof(*queued));
+    if (!seen || !queue || !queued) {
+        free(seen);
+        free(queue);
+        free(queued);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t p = count; p-- > 0;) {
+        queued[p] = true;
+        solid->stack[top++] = (uint32_t)p;
+    }
+    while (top) {
+        size_t p = solid->stack[--top];
+        queued[p] = false;
+        while (!alpha_regular_point(solid, p, seen, queue)) {
+            size_t best = SIZE_MAX;
+            for (size_t i = solid->starts[p]; i < solid->starts[p + 1]; i++) {
+                uint32_t t = solid->cells[i];
+                if (!solid->inside[t] &&
+                    (best == SIZE_MAX || solid->cell_radius[t] < solid->cell_radius[best]))
+                    best = t;
+            }
+            if (best == SIZE_MAX) break;
+            solid->inside[best] = true;
+            for (size_t k = 4 * best; k < 4 * best + 4; k++) {
+                uint32_t v = solid->dt.tets[k];
+                if (v == p || queued[v]) continue;
+                queued[v] = true;
+                solid->stack[top++] = v;
+            }
+        }
+    }
+    free(seen);
+    free(queue);
+    free(queued);
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 static int reconstruct_alpha_shape(
@@ -1914,96 +2030,39 @@ static int reconstruct_alpha_shape(
     const geomlib_surface_params *params,
     geomlib_trimesh *output
 ) {
-    if (!pc || pc->point_count < 4) return GEOMLIB_MESH_ERROR_INVALID;
-    geomlib_tetramesh tet = {0};
-    int status = geomlib_tetrahedralize_points(pc->points, pc->point_count, &tet);
-    if (status != GEOMLIB_MESH_SUCCESS) {
-        if (status == GEOMLIB_MESH_ERROR_MEMORY) return status;
-        return status == GEOMLIB_MESH_ERROR_DEGENERATE ? GEOMLIB_MESH_ERROR_DEGENERATE
-                                                       : GEOMLIB_MESH_ERROR_INVALID;
+    if (!pc || !pc->points || pc->point_count < 4) return GEOMLIB_MESH_ERROR_INVALID;
+    alpha_solid solid = {0};
+    gp_surface surface = {0};
+    int status = alpha_build(&solid, pc);
+    if (status != GEOMLIB_MESH_SUCCESS) goto finish;
+    if (params->alpha > 0.0f) {
+        for (size_t t = 0; t < solid.dt.tet_count; t++)
+            solid.inside[t] = solid.cell_radius[t] < params->alpha;
+    } else {
+        /* Too small a ball slips in between the points and leaves some of them
+         * bare; the smallest one that does not follows the shape most closely. */
+        float alpha = fmaxf(0.2f * gp_auto_radius(pc), FLT_MIN);
+        for (alpha_flood(&solid, alpha); !alpha_covers_all(&solid); alpha_flood(&solid, alpha))
+            alpha *= 1.15f;
     }
-    float alpha = params->alpha;
-    if (!(alpha > 0.0f)) {
-        float spacing = 1.0f;
-        geomlib_pointcloud_get_stats(pc, &spacing, NULL);
-        alpha = spacing > 0.0f ? spacing * 1.5f : 1.0f;
-    }
-    size_t capacity = tet.tetrahedron_count * 4;
-    alpha_face_record *records = malloc(capacity * sizeof(*records));
-    if (!records) {
-        geomlib_tetramesh_free(&tet);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    size_t count = 0;
-    for (size_t cell = 0; cell < tet.tetrahedron_count; cell++) {
-        const uint32_t *v = tet.tetrahedra[cell].vertices;
-        geomlib_vec3 p[4] = {tet.vertices[v[0]], tet.vertices[v[1]], tet.vertices[v[2]],
-                             tet.vertices[v[3]]};
-        geomlib_vec3 center;
-        float circumradius;
-        geomlib_tetrahedron_circumsphere(p[0], p[1], p[2], p[3], &center, &circumradius);
-        if (!(circumradius < alpha) || !isfinite(circumradius)) continue;
-        for (int j = 0; j < 4; j++) {
-            uint32_t face[3] = {v[(j + 1) % 4], v[(j + 2) % 4], v[(j + 3) % 4]};
-            geomlib_vec3 a = tet.vertices[face[0]], b = tet.vertices[face[1]],
-                          c = tet.vertices[face[2]];
-            geomlib_vec3 normal = geomlib_vec3_cross(geomlib_vec3_sub(b, a),
-                                                     geomlib_vec3_sub(c, a));
-            if (geomlib_vec3_dot(normal, geomlib_vec3_sub(tet.vertices[v[j]], a)) > 0.0f) {
-                uint32_t swap = face[1];
-                face[1] = face[2];
-                face[2] = swap;
-            }
-            records[count].face.v[0] = face[0];
-            records[count].face.v[1] = face[1];
-            records[count].face.v[2] = face[2];
-            records[count].key[0] = face[0];
-            records[count].key[1] = face[1];
-            records[count].key[2] = face[2];
-            sort_triangle(records[count].key);
-            count++;
+    status = alpha_make_manifold(&solid);
+    for (size_t t = 0; t < solid.dt.tet_count && status == GEOMLIB_MESH_SUCCESS; t++) {
+        const uint32_t *v = &solid.dt.tets[4 * t];
+        for (int k = 0; k < 4 && solid.inside[t] && status == GEOMLIB_MESH_SUCCESS; k++) {
+            int32_t next = solid.dt.neighbors[4 * t + (size_t)k];
+            if (next >= 0 && solid.inside[next]) continue;
+            status = face_list_push(&surface.faces, v[alpha_face[k][0]], v[alpha_face[k][1]],
+                                    v[alpha_face[k][2]]);
         }
     }
-    qsort(records, count, sizeof(*records), compare_alpha_faces);
-    recon_face_list faces = {0};
-    for (size_t start = 0; start < count && status == GEOMLIB_MESH_SUCCESS;) {
-        size_t end = start + 1;
-        while (end < count && compare_alpha_faces(&records[start], &records[end]) == 0) end++;
-        if (end - start == 1)
-            status = face_list_push(&faces, records[start].face.v[0], records[start].face.v[1],
-                                    records[start].face.v[2]);
-        start = end;
-    }
-    free(records);
-    geomlib_tetramesh_free(&tet);
-    if (status != GEOMLIB_MESH_SUCCESS) {
-        free(faces.faces);
-        return status;
-    }
+    if (status == GEOMLIB_MESH_SUCCESS)
+        status = surface.faces.count ? gp_write_mesh(&surface, pc, output)
+                                     : GEOMLIB_MESH_ERROR_DEGENERATE;
 
-    cleanup_faces(faces.faces, &faces.count);
-    geomlib_trimesh_init(output, pc->point_count, faces.count);
-    if ((pc->point_count && !output->vertices) || (faces.count && !output->indices)) {
-        geomlib_trimesh_free(output);
-        free(faces.faces);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    for (size_t i = 0; i < pc->point_count; i++)
-        if (geomlib_trimesh_add_vertex(output, pc->points[i],
-                pc->normals ? &pc->normals[i] : NULL, NULL) != GEOMLIB_MESH_SUCCESS) {
-            geomlib_trimesh_free(output);
-            free(faces.faces);
-            return GEOMLIB_MESH_ERROR_MEMORY;
-        }
-    for (size_t i = 0; i < faces.count; i++)
-        if (geomlib_trimesh_add_triangle(output, faces.faces[i].v[0], faces.faces[i].v[1],
-                faces.faces[i].v[2]) != GEOMLIB_MESH_SUCCESS) {
-            geomlib_trimesh_free(output);
-            free(faces.faces);
-            return GEOMLIB_MESH_ERROR_MEMORY;
-        }
-    free(faces.faces);
-    return GEOMLIB_MESH_SUCCESS;
+finish:
+    free(surface.faces.faces);
+    alpha_free(&solid);
+    return status;
 }
 
 /* ============================================================================

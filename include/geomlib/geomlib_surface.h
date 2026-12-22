@@ -120,7 +120,7 @@ typedef enum geomlib_surface_method {
     GEOMLIB_SURFACE_GREEDY_PROJECTION,  /* Localized Delaunay triangulation of the points */
     GEOMLIB_SURFACE_BALL_PIVOTING,      /* Ball rolling over an advancing front */
     GEOMLIB_SURFACE_MARCHING_CUBES,     /* Oriented-point implicit field, SDF extraction */
-    GEOMLIB_SURFACE_ALPHA_SHAPE         /* Delaunay tetrahedra with circumradius < alpha */
+    GEOMLIB_SURFACE_ALPHA_SHAPE         /* Boundary of a union of Delaunay tetrahedra */
 } geomlib_surface_method;
 
 /**
@@ -146,7 +146,7 @@ typedef struct geomlib_surface_params {
     float iso_value;                /* Iso-surface value (typically 0.0) */
 
     /* Alpha shape parameters */
-    float alpha;                    /* Alpha parameter for alpha shapes */
+    float alpha;                    /* Alpha parameter for alpha shapes (0 = automatic) */
 } geomlib_surface_params;
 
 /**
@@ -170,9 +170,12 @@ geomlib_surface_params geomlib_surface_params_default(geomlib_surface_method met
  * rolls a ball over the points and keeps the triangles it rests on, with the same
  * guarantees; the automatic radius uses several balls, small to large, and
  * closes small holes, while a given radius does neither. Marching cubes builds an
- * oriented-point implicit field and extracts its zero level set; alpha shape
- * keeps Delaunay tetrahedra with circumradius below alpha and emits their
- * boundary. All but alpha shape use provided normals when present, and
+ * oriented-point implicit field and extracts its zero level set. Alpha
+ * shape emits the closed boundary of a union of Delaunay tetrahedra: those with
+ * circumradius below a given alpha, or by default all that a small ball cannot
+ * reach from outside without passing between the points, which also suits
+ * samples of a surface alone. It returns GEOMLIB_MESH_ERROR_DEGENERATE when
+ * nothing is left. All but alpha shape use provided normals when present, and
  * otherwise estimate normals and turn each connected part outward.
  *
  * @param pc        Input point cloud

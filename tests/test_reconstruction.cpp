@@ -216,15 +216,19 @@ static geomlib_pointcloud make_torus_cloud(int nu, int nv) {
 /* Closed clouds must give closed, outward surfaces with default parameters. */
 static int check_closed_clouds(geomlib_surface_method method, bool use_normals) {
     CloudResult r;
+    /* An alpha shape may leave points just below the surface out. */
+    const size_t spare = method == GEOMLIB_SURFACE_ALPHA_SHAPE ? 10 : SIZE_MAX;
     geomlib_pointcloud pc = make_sphere_cloud(500);
     CHECK(reconstruct(pc, method, use_normals, &r), "Sphere is an oriented manifold");
-    CHECK(r.boundary == 0 && r.chi == 2 && r.unused == 0, "Sphere is closed");
+    CHECK(r.boundary == 0 && r.chi == 2 && (size_t)r.unused <= pc.point_count / spare,
+          "Sphere is closed");
     CHECK(std::fabs(r.area - 12.566) < 0.6 && r.volume > 3.9 && r.volume < 4.4,
           "Sphere has the right area and volume, facing outward");
     geomlib_pointcloud_free(&pc);
     pc = make_torus_cloud(48, 20);
     CHECK(reconstruct(pc, method, use_normals, &r), "Torus is an oriented manifold");
-    CHECK(r.boundary == 0 && r.chi == 0 && r.unused == 0, "Torus is closed with one hole");
+    CHECK(r.boundary == 0 && r.chi == 0 && (size_t)r.unused <= pc.point_count / spare,
+          "Torus is closed with one hole");
     CHECK(std::fabs(r.area - 15.791) < 0.8 && r.volume > 2.9 && r.volume < 3.3,
           "Torus has the right area and volume, facing outward");
     geomlib_pointcloud_free(&pc);
@@ -234,10 +238,34 @@ static int check_closed_clouds(geomlib_surface_method method, bool use_normals) 
 static int test_closed_clouds() {
     const geomlib_surface_method methods[] = {GEOMLIB_SURFACE_GREEDY_PROJECTION,
                                               GEOMLIB_SURFACE_BALL_PIVOTING,
-                                              GEOMLIB_SURFACE_MARCHING_CUBES};
+                                              GEOMLIB_SURFACE_MARCHING_CUBES,
+                                              GEOMLIB_SURFACE_ALPHA_SHAPE};
     for (geomlib_surface_method method : methods)
         for (int normals = 0; normals < 2; normals++)
             if (check_closed_clouds(method, normals != 0)) return 1;
+    return 0;
+}
+
+static int test_alpha_shape() {
+    for (size_t count : {200, 5000}) {
+        CloudResult r;
+        geomlib_pointcloud pc = make_sphere_cloud(count);
+        CHECK(reconstruct(pc, GEOMLIB_SURFACE_ALPHA_SHAPE, false, &r) && r.boundary == 0 &&
+              r.chi == 2 && r.volume > 3.9 && r.volume < 4.4,
+              "Automatic alpha gives a closed, outward sphere");
+        geomlib_pointcloud_free(&pc);
+    }
+    geomlib_pointcloud pc = make_sphere_cloud(200);
+    geomlib_surface_params params = geomlib_surface_params_default(GEOMLIB_SURFACE_ALPHA_SHAPE);
+    geomlib_trimesh mesh = {};
+    params.alpha = 1e-3f;
+    CHECK(geomlib_reconstruct_surface(&pc, &params, &mesh) == GEOMLIB_MESH_ERROR_DEGENERATE,
+          "An alpha too small for any tetrahedron is reported");
+    params.alpha = 100.0f;
+    CHECK(geomlib_reconstruct_surface(&pc, &params, &mesh) == GEOMLIB_MESH_SUCCESS &&
+          mesh.triangle_count > 100, "A large alpha gives the convex hull");
+    geomlib_trimesh_free(&mesh);
+    geomlib_pointcloud_free(&pc);
     return 0;
 }
 
@@ -337,6 +365,7 @@ int main() {
     failures += test_plane_methods();
     failures += test_sphere_methods();
     failures += test_closed_clouds();
+    failures += test_alpha_shape();
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_GREEDY_PROJECTION);
     failures += test_open_and_repeated_clouds(GEOMLIB_SURFACE_BALL_PIVOTING);
     failures += test_normal_estimation();

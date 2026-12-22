@@ -180,8 +180,9 @@ Surface reconstruction (`geomlib_reconstruct_surface`) selects:
   front); one given radius, or several automatic ones for uneven clouds.
 - `GEOMLIB_SURFACE_MARCHING_CUBES`: oriented-point implicit field extracted with
   the SDF marching-cubes path.
-- `GEOMLIB_SURFACE_ALPHA_SHAPE`: Delaunay tetrahedra with circumradius below
-  `alpha`, emitting their boundary.
+- `GEOMLIB_SURFACE_ALPHA_SHAPE`: closed boundary of the Delaunay tetrahedra with
+  circumradius below `alpha`, or by default of all that a small ball cannot reach
+  from outside.
 
 All but alpha shape use supplied normals when present, and otherwise estimate
 outward normals.
