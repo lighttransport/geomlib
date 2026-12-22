@@ -159,9 +159,15 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   0.695 -> 0.555 (harder pairs are accepted), all-quad 0.745 -> 0.740.
   Searches now use a visit stamp instead of clearing an array per root, with
   identical output: worst case at 200k triangles 3.0 -> 0.45 s.
-- **R10 (open)** `target_edge_length` is nearly a no-op in the pairing path:
-  `geomlib_refine_edges` splits one edge per pass, `pre_remesh_passes` is 4
-  (unit cube, target 0.05: 12 -> 20 triangles). Needs a full split per pass.
+- **R10 (done)** `target_edge_length` was nearly a no-op in the pairing path:
+  the public split / collapse / flip primitives do one operation per pass (by
+  contract) and were called with 4 passes (unit cube, target 0.05: 12 -> 20
+  triangles). Replaced by an internal full-sweep remesher
+  (`src/geomlib_premesh.c`) that keeps creases and boundaries. On 14 cases
+  (12-39k input triangles, up to 49k output) the mean edge is 0.86-1.01 of the
+  target, chi and closedness are unchanged, every quad output is valid, and
+  the slowest pre-remesh takes 0.9 s. Cube at 0.05: 6,144 triangles, exact
+  volume.
 - **R11 (open)** `geomlib_remesh_acvd` output was mostly unpairable (99.5%+ of
   triangles) and failed quad-mesh validation on 4 of 5 trials. Cause not
   investigated.

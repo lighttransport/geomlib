@@ -24,12 +24,10 @@
 
 #include "geomlib/geomlib_accel.h"
 #include "geomlib_cross_field_internal.h"
+#include "geomlib_premesh.h"
 #include "geomlib_sparse_chol.h"
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quality.h"
-#include "geomlib/geomlib_quality_flip.h"
-#include "geomlib/geomlib_remesh_collapse.h"
-#include "geomlib/geomlib_remesh_split.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_smoothing.h"
 #include "geomlib/geomlib_topology.h"
@@ -1993,16 +1991,18 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
 
     /* Optional isotropic pre-remesh. */
     if (p->target_edge_length > 0.0f) {
-        int passes = p->pre_remesh_passes > 0 ? p->pre_remesh_passes : 4;
-        float target = p->target_edge_length;
-        geomlib_refine_edges(&work, target * (4.0f / 3.0f), passes);
-        geomlib_coarsen_edges(&work, target * (4.0f / 5.0f), passes,
-                              p->preserve_boundaries);
-        geomlib_improve_mesh_quality(&work, passes);
-        if (work.triangle_count == 0) {
-            rc = GEOMLIB_MESH_ERROR_INVALID;
-            goto cleanup;
-        }
+        size_t cap = p->max_memory_bytes;
+        geomlib_premesh_params pm;
+        if (!cap) cap = sizeof(size_t) >= 8 ? ((size_t)10 << 30) : (size_t)-1;
+        pm.target_edge_length = p->target_edge_length;
+        pm.iterations = p->pre_remesh_passes > 0 ? p->pre_remesh_passes : 4;
+        pm.preserve_boundary = p->preserve_boundaries;
+        pm.feature_angle = p->preserve_features ? p->feature_angle : 0.0f;
+        pm.max_triangles = cap / QM_BYTES_PER_TRIANGLE;
+        geomlib_remove_duplicate_faces(&work);
+        geomlib_orient_consistently(&work);
+        rc = geomlib_premesh_isotropic(&work, &pm);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     }
 
     geomlib_remove_duplicate_faces(&work);

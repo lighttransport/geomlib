@@ -685,6 +685,93 @@ static void test_cylinder_and_premesh(void)
     geomlib_trimesh_free(&sphere);
 }
 
+static float mean_quadmesh_edge(const geomlib_quadmesh &m)
+{
+    double sum = 0.0;
+    size_t n = 0;
+    for (size_t i = 0; i < m.quad_count * 4 + m.triangle_count * 3; ++i) {
+        bool quad = i < m.quad_count * 4;
+        size_t k = quad ? i : i - m.quad_count * 4, s = quad ? 4 : 3;
+        const uint32_t *f = quad ? m.quads : m.triangles;
+        uint32_t a = f[k], b = f[k / s * s + (k + 1) % s];
+        sum += geomlib_vec3_length(geomlib_vec3_sub(m.vertices[a], m.vertices[b]));
+        ++n;
+    }
+    return n ? (float)(sum / (double)n) : 0.0f;
+}
+
+/* target_edge_length must control the output resolution in both directions,
+ * keeping topology, creases and boundaries. */
+static void test_premesh_target(void)
+{
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    struct Case { const char *name; geomlib_trimesh mesh; float target; int chi; };
+    Case cases[] = {
+        {"premesh cube refine", {}, 0.1f, 2},
+        {"premesh sphere coarsen", {}, 0.2f, 2},
+        {"premesh torus coarsen", make_torus(1.0f, 0.35f, 64, 32), 0.15f, 0},
+        {"premesh grid refine", make_grid(4), 0.1f, 1},
+    };
+    {
+        geomlib_trimesh soup;
+        geomlib_create_box(&soup, 1.0f, 1.0f, 1.0f);
+        check(geomlib_soup_to_mesh(soup.vertices, soup.vertex_count, soup.indices,
+                                   soup.triangle_count * 3, 1e-6f, &cases[0].mesh) ==
+                  GEOMLIB_MESH_SUCCESS, "premesh: cube welds");
+        geomlib_trimesh_free(&soup);
+        geomlib_create_sphere(&cases[1].mesh, 1.0f, 64, 32);
+    }
+    for (Case &c : cases) {
+        geomlib_quadmesh out = {};
+        geomlib_quadmesh_stats st = {};
+        p.target_edge_length = c.target;
+        int rc = geomlib_remesh_to_quads(&c.mesh, &p, &out);
+        check(rc == GEOMLIB_MESH_SUCCESS, c.name);
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            float mean = mean_quadmesh_edge(out);
+            std::printf("%s: T=%zu -> Q=%zu T=%zu mean edge %.3f (target %.3f)\n",
+                        c.name, c.mesh.triangle_count, out.quad_count,
+                        out.triangle_count, mean, c.target);
+            check(mean > 0.75f * c.target && mean < 1.25f * c.target,
+                  "premesh: mean edge is near the target");
+            check(geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS,
+                  "premesh: output is valid");
+            check(st.euler_characteristic == c.chi, "premesh: topology is kept");
+            check((st.boundary_edges == 0) == (c.chi != 1),
+                  "premesh: closed inputs stay closed");
+        }
+        geomlib_quadmesh_free(&out);
+    }
+
+    /* Creases survive: every cube output vertex lies on the cube surface and
+     * all eight corners are still present. */
+    {
+        geomlib_quadmesh out = {};
+        p.target_edge_length = 0.1f;
+        check(geomlib_remesh_to_quads(&cases[0].mesh, &p, &out) == GEOMLIB_MESH_SUCCESS,
+              "premesh: cube remesh succeeds");
+        size_t corners = 0, off = 0;
+        for (size_t i = 0; i < out.vertex_count; ++i) {
+            float x = std::fabs(out.vertices[i].x), y = std::fabs(out.vertices[i].y),
+                  z = std::fabs(out.vertices[i].z);
+            corners += x > 0.4999f && y > 0.4999f && z > 0.4999f;
+            off += std::fabs(std::max(x, std::max(y, z)) - 0.5f) > 1e-4f;
+        }
+        check(corners == 8, "premesh: cube corners are kept");
+        check(off == 0, "premesh: cube vertices stay on the surface");
+        geomlib_quadmesh_free(&out);
+
+        /* An unreachable target is refused instead of exhausting memory. */
+        p.target_edge_length = 1e-4f;
+        p.max_memory_bytes = (size_t)64 << 20;
+        check(geomlib_remesh_to_quads(&cases[0].mesh, &p, &out) ==
+                  GEOMLIB_MESH_ERROR_MEMORY, "premesh: tiny target hits the memory cap");
+        check(out.vertices == NULL && out.quads == NULL,
+              "premesh: refused call leaves an empty output");
+    }
+    for (Case &c : cases) geomlib_trimesh_free(&c.mesh);
+}
+
 /* The cone cut graph: spans every cone, no cycle, and a sphere cut along it
  * is a disk (chi = 1). */
 static void test_cone_cut_graph(void)
@@ -1796,6 +1883,7 @@ int main(void)
     test_matching_cap();
     test_odd_fan();
     test_cylinder_and_premesh();
+    test_premesh_target();
     test_field_quadrangulation();
     test_field_highres_patch();
     test_cone_cut_graph();

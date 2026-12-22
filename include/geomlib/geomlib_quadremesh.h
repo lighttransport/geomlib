@@ -48,7 +48,13 @@ typedef struct {
     int project_to_surface;    /* Project relaxed vertices back to the input surface */
     int planarize_iterations;  /* Best-fit-plane projection iterations for quads */
 
-    /* Optional isotropic pre-remesh. target_edge_length == 0 disables it. */
+    /* Optional isotropic pre-remesh toward this edge length (it refines and
+     * coarsens). 0 disables it. preserve_features keeps creases in place and
+     * preserve_boundaries keeps every boundary vertex, so boundaries are
+     * refined but never coarsened. pre_remesh_passes is the number of
+     * split / collapse / flip rounds; 0 selects 4. The call fails with
+     * GEOMLIB_MESH_ERROR_MEMORY when the target needs more triangles than
+     * max_memory_bytes allows. */
     float target_edge_length;
     int pre_remesh_passes;
 

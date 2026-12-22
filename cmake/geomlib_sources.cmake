@@ -45,6 +45,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_deform.c
     ${GEOMLIB_ROOT}/src/geomlib_harmonics.c
     ${GEOMLIB_ROOT}/src/geomlib_shape_detection.c
+    ${GEOMLIB_ROOT}/src/geomlib_premesh.c
     ${GEOMLIB_ROOT}/src/geomlib_quadremesh.c
     ${GEOMLIB_ROOT}/src/geomlib_anisotropic.c
     ${GEOMLIB_ROOT}/src/geomlib_marching_tets.c

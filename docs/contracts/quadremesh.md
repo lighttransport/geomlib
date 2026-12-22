@@ -22,8 +22,13 @@ resulting meshes numerically.
 
 ## Approach
 
-1. **Pre-remesh (optional).** When `target_edge_length > 0`, split long edges,
-   collapse short edges (boundary-preserving) and run quality flips.
+1. **Pre-remesh (optional).** When `target_edge_length > 0`, run
+   `pre_remesh_passes` rounds of split (> 4/3 target), collapse (< 4/5 target)
+   and min-angle edge flips (Botsch and Kobbelt, SGP 2004) in
+   `src/geomlib_premesh.c`. Creases and boundaries stay in place, collapses
+   need the link condition and may not turn a face over, and the triangle count
+   is bounded by `max_memory_bytes`. The public one-operation-per-pass
+   primitives (`geomlib_refine_edges`, `geomlib_coarsen_edges`) are not used.
 2. **Topology cleanup.** Remove duplicate faces, orient consistently, drop
    isolated vertices, then build the unique undirected edge set. Edges with
    more than two incident faces are excluded from pairing.
@@ -175,8 +180,8 @@ for large inputs.
 - Exact minimum-cost matching (Blossom-Quad) was measured and not adopted: on
   irregular meshes it lowers the pairing cost by 1-3% and pairs 1-7 more quads
   for 7-12x the matching time (see `goal.md`).
-- `target_edge_length` has almost no effect here: `geomlib_refine_edges`
-  splits one edge per pass and `pre_remesh_passes` defaults to 4.
+- With `preserve_boundaries` the pre-remesh refines boundary edges but never
+  coarsens them, so a much larger target leaves a dense boundary ring.
 - Field-aligned resampling (Instant Meshes / QuadriFlow-style) is a separate
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
