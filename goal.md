@@ -86,11 +86,14 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   Result: met with a hash grid. 10,000 random soups give the same bytes as the
   old code; 100k points 0.11 s (was 8.9 s), 783k points 1.3 s. Out-of-range
   indices now return an error instead of reading past the array.
-- **G8 (stretch) Sharp features in ACVD** (75 min). `geomlib_remesh_acvd` rounds
+- **G8 (stretch, done) Sharp features in ACVD** (75 min). `geomlib_remesh_acvd` rounds
   creases: a cube loses 4% of its area at 600 vertices. Keep crease vertices in
   crease clusters and corners fixed, as an opt-in parameter. Exit: cube area
   within 0.5% at 600 vertices, topology still always kept, default output
   unchanged. If it does not work within its time, record why and drop it.
+  Result: met with `feature_angle`. A cube keeps its area to 1e-4 at 10 to 2,000
+  vertices (default: 4% loss at 600); 720 warped boxes, cylinders, spheres and
+  planes keep their topology; the default output has the same bytes as before.
 - **G9 Close-out** (40 min). Update the contracts, the README and this file, run
   the full verification, then run the `AGENTS.md` push audit and ask before
   pushing.

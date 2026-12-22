@@ -59,9 +59,11 @@ static float signed_volume(const geomlib_trimesh &m)
 }
 
 /* Remesh and check everything that holds for any input; frees the input. */
-static void run(const char *label, geomlib_trimesh in, uint32_t target, long chi, bool closed)
+static void run(const char *label, geomlib_trimesh in, uint32_t target, long chi, bool closed,
+                float feature_angle = 0.0f, double area_tolerance = 0.06)
 {
     geomlib_acvd_params params = geomlib_acvd_params_default(target);
+    params.feature_angle = feature_angle;
     geomlib_trimesh out = {}, again = {};
     int rc = geomlib_remesh_acvd(&in, &params, &out);
     check(rc == GEOMLIB_MESH_SUCCESS, label, "succeeds");
@@ -77,7 +79,7 @@ static void run(const char *label, geomlib_trimesh in, uint32_t target, long chi
         check(t.misoriented == 0, label, "consistently oriented");
         check(t.chi == chi, label, "Euler characteristic is kept");
         check((t.boundary == 0) == closed, label, "boundary is kept");
-        check(std::fabs(a1 - a0) < 0.06 * a0, label, "area is near the input");
+        check(std::fabs(a1 - a0) < area_tolerance * a0, label, "area is near the input");
         if (closed)
             check((signed_volume(in) > 0.0f) == (signed_volume(out) > 0.0f), label,
                   "orientation is kept");
@@ -131,6 +133,17 @@ int main(void)
     run("box soup", m, 600, 2, true);
     geomlib_create_plane(&m, 2.0f, 2.0f, 6);
     run("plane", m, 300, 1, false);
+
+    /* Creases, corners and open edges are kept exactly where they are straight. */
+    geomlib_create_box(&m, 1.0f, 1.0f, 1.0f);
+    run("sharp box", m, 600, 2, true, 40.0f, 1e-4);
+    geomlib_create_box(&m, 1.0f, 1.0f, 1.0f);
+    run("sharp box, few vertices", m, 20, 2, true, 40.0f, 1e-4);
+    geomlib_create_plane(&m, 2.0f, 2.0f, 6);
+    run("sharp plane", m, 300, 1, false, 40.0f, 1e-4);
+    /* Two closed crease lines without corners. */
+    geomlib_create_cylinder(&m, 0.5f, 2.0f, 64);
+    run("sharp cylinder", m, 500, 2, true, 40.0f, 0.006);
 
     /* A reversed input stays reversed. */
     geomlib_create_sphere(&m, 1.0f, 16, 8);

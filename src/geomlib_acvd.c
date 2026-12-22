@@ -24,6 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define ACVD_NONE UINT32_MAX
 /* Dense edges are at most this fraction of the site spacing. */
 #define ACVD_DENSITY 4.0
@@ -37,6 +41,7 @@ geomlib_acvd_params geomlib_acvd_params_default(uint32_t target_vertices)
     p.target_vertices = target_vertices;
     p.lloyd_iterations = 5;
     p.seed = 0x12345678u;
+    p.feature_angle = 0.0f;
     return p;
 }
 
@@ -236,6 +241,14 @@ typedef struct acvd_cluster {
     uint32_t count;
 } acvd_cluster;
 
+/* Clusters on creases and corners, made before all others: cluster i has its
+ * vertex at dense vertex site[i], and the pinned vertices never change cluster. */
+typedef struct acvd_features {
+    uint8_t *pinned;
+    uint32_t *site;
+    uint32_t count;
+} acvd_features;
+
 static void acvd_add(acvd_cluster *c, geomlib_vec3 p, double w, int sign)
 {
     c->x += sign * w * p.x;
@@ -251,19 +264,36 @@ static double acvd_energy(const acvd_cluster *c)
     return c->w > 0.0 ? -(c->x * c->x + c->y * c->y + c->z * c->z) / c->w : 0.0;
 }
 
+/* The same measure for a cluster whose vertex is fixed at s. */
+static double acvd_site_energy(const acvd_cluster *c, geomlib_vec3 s)
+{
+    double sx = s.x, sy = s.y, sz = s.z;
+    return c->w * (sx * sx + sy * sy + sz * sz) -
+           2.0 * (sx * c->x + sy * c->y + sz * c->z);
+}
+
+static double acvd_label_energy(const geomlib_trimesh *m, const acvd_features *ft,
+                                uint32_t label, const acvd_cluster *c)
+{
+    return label < ft->count ? acvd_site_energy(c, m->vertices[ft->site[label]])
+                             : acvd_energy(c);
+}
+
 /* Move border vertices to the neighbouring cluster while that lowers the
  * energy. Returns the number of moves. */
 static size_t acvd_sweep(const geomlib_trimesh *m, const acvd_graph *g,
-                         const double *weight, uint32_t *label, acvd_cluster *cl)
+                         const double *weight, const acvd_features *ft,
+                         uint32_t *label, acvd_cluster *cl)
 {
     size_t v, moves = 0;
     for (v = 0; v < m->vertex_count; ++v) {
         uint32_t from = label[v], best = from, j, last = from;
         double base, best_gain = 0.0;
         acvd_cluster without = cl[from];
-        if (cl[from].count <= 1) continue;
+        if (cl[from].count <= 1 || (ft->pinned && ft->pinned[v])) continue;
         acvd_add(&without, m->vertices[v], weight[v], -1);
-        base = acvd_energy(&cl[from]) - acvd_energy(&without);
+        base = acvd_label_energy(m, ft, from, &cl[from]) -
+               acvd_label_energy(m, ft, from, &without);
         for (j = g->off[v]; j < g->off[v + 1]; ++j) {
             uint32_t to = label[g->nbr[j]];
             acvd_cluster with;
@@ -272,7 +302,8 @@ static size_t acvd_sweep(const geomlib_trimesh *m, const acvd_graph *g,
             last = to;
             with = cl[to];
             acvd_add(&with, m->vertices[v], weight[v], 1);
-            gain = base + acvd_energy(&cl[to]) - acvd_energy(&with);
+            gain = base + acvd_label_energy(m, ft, to, &cl[to]) -
+                   acvd_label_energy(m, ft, to, &with);
             if (gain > best_gain + 1e-12 * fabs(base)) {
                 best_gain = gain;
                 best = to;
@@ -288,10 +319,11 @@ static size_t acvd_sweep(const geomlib_trimesh *m, const acvd_graph *g,
     return moves;
 }
 
-/* Keep only the heaviest connected piece of every cluster and hand the rest to
- * its neighbours. queue and comp hold V entries each. */
+/* Keep only the heaviest connected piece of every cluster, or the one with its
+ * pinned vertices, and hand the rest to its neighbours. queue and comp hold V entries each. */
 static void acvd_reconnect(const geomlib_trimesh *m, const acvd_graph *g,
-                           const double *weight, uint32_t *label, uint32_t nlabels,
+                           const double *weight, const acvd_features *ft,
+                           uint32_t *label, uint32_t nlabels,
                            double *best_w, uint32_t *best_comp, uint32_t *comp,
                            uint32_t *queue, acvd_heap *h)
 {
@@ -310,7 +342,7 @@ static void acvd_reconnect(const geomlib_trimesh *m, const acvd_graph *g,
         queue[tail++] = (uint32_t)v;
         while (head < tail) {
             uint32_t x = queue[head++], j;
-            w += weight[x];
+            w += ft->pinned && ft->pinned[x] ? 1e30 : weight[x];
             for (j = g->off[x]; j < g->off[x + 1]; ++j) {
                 uint32_t y = g->nbr[j];
                 if (comp[y] != ACVD_NONE || label[y] != label[v]) continue;
@@ -329,34 +361,38 @@ static void acvd_reconnect(const geomlib_trimesh *m, const acvd_graph *g,
 }
 
 /* Place each surviving vertex at its cluster centroid, projected onto the part
- * of the dense surface the cluster covers. Boundary clusters use their
- * boundary vertices only, so open edges do not shrink. */
+ * of the dense surface the cluster covers. Clusters with vertices on a line (a
+ * boundary or a crease) use only those, so open edges and creases do not
+ * shrink. Feature clusters end up at their site. */
 static int acvd_place(const geomlib_trimesh *dense, const double *weight,
-                      const uint8_t *boundary, const uint32_t *root,
+                      const uint8_t *line, const acvd_features *ft,
+                      const uint32_t *root,
                       geomlib_vec3 *out)
 {
     size_t V = dense->vertex_count, i;
     acvd_cluster *c = (acvd_cluster *)calloc(V, sizeof(acvd_cluster));
     float *best = (float *)malloc(V * sizeof(float));
+    uint8_t *on_line = (uint8_t *)calloc(V, 1);
     int k;
-    if (!c || !best) {
+    if (!c || !best || !on_line) {
         free(c);
         free(best);
+        free(on_line);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
+    for (i = 0; i < V; ++i) on_line[root[i]] |= line[i];
     for (i = 0; i < V; ++i) {
         uint32_t r = root[i];
         out[i] = dense->vertices[i];
         best[i] = FLT_MAX;
-        /* A boundary vertex always survives an interior one. */
-        if (boundary[r] && !boundary[i]) continue;
-        acvd_add(&c[r], dense->vertices[i], boundary[r] ? 1.0 : weight[i] + 1e-30, 1);
+        if (on_line[r] && !line[i]) continue;
+        acvd_add(&c[r], dense->vertices[i], on_line[r] ? 1.0 : weight[i] + 1e-30, 1);
     }
     for (i = 0; i < V; ++i) {
         uint32_t r = root[i];
         geomlib_vec3 p;
         float d;
-        if (!boundary[r] || !boundary[i]) continue;
+        if (!on_line[r] || !line[i]) continue;
         p = geomlib_vec3_create((float)(c[r].x / c[r].w), (float)(c[r].y / c[r].w),
                                 (float)(c[r].z / c[r].w));
         d = geomlib_vec3_length(geomlib_vec3_sub(p, dense->vertices[i]));
@@ -371,7 +407,7 @@ static int acvd_place(const geomlib_trimesh *dense, const double *weight,
             uint32_t r = root[f[k]];
             geomlib_vec3 p, q;
             float d;
-            if (boundary[r] || (k > 0 && r == root[f[0]]) || (k > 1 && r == root[f[1]]))
+            if (on_line[r] || (k > 0 && r == root[f[0]]) || (k > 1 && r == root[f[1]]))
                 continue;
             p = geomlib_vec3_create((float)(c[r].x / c[r].w), (float)(c[r].y / c[r].w),
                                     (float)(c[r].z / c[r].w));
@@ -385,9 +421,192 @@ static int acvd_place(const geomlib_trimesh *dense, const double *weight,
             }
         }
     }
+    for (i = 0; i < ft->count; ++i) out[root[ft->site[i]]] = dense->vertices[ft->site[i]];
     free(c);
     free(best);
+    free(on_line);
     return GEOMLIB_MESH_SUCCESS;
+}
+
+typedef struct acvd_edge {
+    uint32_t a, b, t;
+} acvd_edge;
+
+static int acvd_cmp_edge(const void *pa, const void *pb)
+{
+    const acvd_edge *x = (const acvd_edge *)pa, *y = (const acvd_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return (x->t > y->t) - (x->t < y->t);
+}
+
+/* Whether the dihedral or turning angle between two directions is sharp. */
+static int acvd_sharp(geomlib_vec3 u, geomlib_vec3 v, double cosine)
+{
+    double l = (double)geomlib_vec3_length(u) * geomlib_vec3_length(v);
+    return l > 0.0 && geomlib_vec3_dot(u, v) < cosine * l;
+}
+
+static geomlib_vec3 acvd_normal(const geomlib_trimesh *m, uint32_t t)
+{
+    const uint32_t *f = &m->indices[3 * (size_t)t];
+    return geomlib_vec3_cross(geomlib_vec3_sub(m->vertices[f[1]], m->vertices[f[0]]),
+                              geomlib_vec3_sub(m->vertices[f[2]], m->vertices[f[0]]));
+}
+
+/* Cut one crease line, a path of n + 1 vertices, into pieces of about `spacing`
+ * with a cluster around each cut. The ends have their clusters already. */
+static void acvd_cut_line(const geomlib_trimesh *m, const uint32_t *path, size_t n,
+                          double spacing, acvd_features *ft, uint32_t *label)
+{
+    double length = 0.0, at = 0.0, pieces;
+    uint32_t first = ft->count, last = label[path[n]], current = label[path[0]];
+    size_t i;
+    for (i = 0; i < n; ++i)
+        length += geomlib_vec3_length(geomlib_vec3_sub(m->vertices[path[i + 1]],
+                                                       m->vertices[path[i]]));
+    pieces = floor(length / spacing + 0.5);
+    /* A closed line needs three vertices to stay one. */
+    if (path[0] == path[n] && pieces < 3.0) pieces = 3.0;
+    if (pieces < 1.0) pieces = 1.0;
+    /* `at` runs in units of a piece; the cell around k spans k - 1/2 to k + 1/2. */
+    for (i = 1; i < n; ++i) {
+        double before = at, k;
+        at += geomlib_vec3_length(geomlib_vec3_sub(m->vertices[path[i]],
+                                                   m->vertices[path[i - 1]])) *
+              pieces / length;
+        k = floor(at + 0.5);
+        if (k >= pieces) {
+            current = last;
+        } else if (k > floor(before + 0.5)) {
+            current = ft->count++;
+            ft->site[current] = path[i];
+        }
+        label[path[i]] = current;
+        /* The site is the vertex closest to the cut. */
+        if (current >= first && current != last &&
+            fabs(at - k) < fabs(before - k) && floor(before + 0.5) == k)
+            ft->site[current] = path[i];
+    }
+}
+
+/* Find creases and boundaries, and give their vertices fixed clusters: one per
+ * corner and evenly spaced ones along the lines between corners. */
+static int acvd_find_features(const geomlib_trimesh *m, float angle, double spacing,
+                              acvd_features *ft, uint32_t *label)
+{
+    size_t V = m->vertex_count, nc = 3 * m->triangle_count, i, j, n = 0;
+    double cosine = cos((double)angle * (M_PI / 180.0));
+    acvd_edge *edge = (acvd_edge *)malloc(nc * sizeof(acvd_edge));
+    uint32_t *degree = (uint32_t *)calloc(V, sizeof(uint32_t));
+    uint32_t *next = NULL, *path = NULL; /* next: two line edges per vertex */
+    uint8_t *used = NULL;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY, pass;
+    ft->pinned = (uint8_t *)calloc(V, 1);
+    ft->site = (uint32_t *)malloc(V * sizeof(uint32_t));
+    if (!edge || !degree || !ft->pinned || !ft->site) goto done;
+    for (i = 0; i < nc; ++i) {
+        uint32_t a = m->indices[i], b = m->indices[i / 3 * 3 + (i + 1) % 3];
+        edge[i].a = a < b ? a : b;
+        edge[i].b = a < b ? b : a;
+        edge[i].t = (uint32_t)(i / 3);
+    }
+    qsort(edge, nc, sizeof(acvd_edge), acvd_cmp_edge);
+    for (i = 0; i < nc; i = j) {
+        for (j = i + 1; j < nc && edge[j].a == edge[i].a && edge[j].b == edge[i].b; ++j) {}
+        if (j - i == 2 && !acvd_sharp(acvd_normal(m, edge[i].t), acvd_normal(m, edge[i + 1].t),
+                                      cosine)) continue;
+        edge[n] = edge[i];
+        ++degree[edge[n].a];
+        ++degree[edge[n++].b];
+    }
+    next = (uint32_t *)malloc(2 * V * sizeof(uint32_t));
+    path = (uint32_t *)malloc((n + 1) * sizeof(uint32_t));
+    used = (uint8_t *)calloc(n ? n : 1, 1);
+    if (!next || !path || !used) goto done;
+    memset(next, 0xff, 2 * V * sizeof(uint32_t));
+    /* next holds the line edges of ordinary line vertices. */
+    for (i = 0; i < n; ++i) {
+        uint32_t end[2];
+        int k;
+        end[0] = edge[i].a;
+        end[1] = edge[i].b;
+        for (k = 0; k < 2; ++k)
+            if (degree[end[k]] == 2)
+                next[2 * (size_t)end[k] + (next[2 * (size_t)end[k]] != ACVD_NONE)] = (uint32_t)i;
+    }
+    for (i = 0; i < V; ++i) {
+        int corner = degree[i] != 2;
+        if (!degree[i]) continue;
+        ft->pinned[i] = 1;
+        if (!corner) {
+            const acvd_edge *e = &edge[next[2 * i]], *f = &edge[next[2 * i + 1]];
+            geomlib_vec3 in = geomlib_vec3_sub(m->vertices[i],
+                                               m->vertices[e->a == i ? e->b : e->a]);
+            geomlib_vec3 out = geomlib_vec3_sub(m->vertices[f->a == i ? f->b : f->a],
+                                                m->vertices[i]);
+            corner = acvd_sharp(in, out, cosine);
+        }
+        if (corner) {
+            next[2 * i] = ACVD_NONE;
+            ft->site[ft->count] = (uint32_t)i;
+            label[i] = ft->count++;
+        }
+    }
+    /* Lines between corners first, then closed lines from any vertex. */
+    for (pass = 0; pass < 2; ++pass)
+        for (i = 0; i < n; ++i) {
+            int side;
+            for (side = 0; side < 2 && !used[i]; ++side) {
+                uint32_t v = side ? edge[i].b : edge[i].a, e = (uint32_t)i;
+                size_t length = 0;
+                if (pass == 0 && label[v] == ACVD_NONE) continue;
+                if (label[v] == ACVD_NONE) {
+                    next[2 * (size_t)v] = ACVD_NONE;
+                    ft->site[ft->count] = v;
+                    label[v] = ft->count++;
+                }
+                path[length++] = v;
+                for (;;) {
+                    used[e] = 1;
+                    v = edge[e].a == v ? edge[e].b : edge[e].a;
+                    path[length++] = v;
+                    if (label[v] != ACVD_NONE) break;
+                    e = next[2 * (size_t)v] == e ? next[2 * (size_t)v + 1]
+                                                 : next[2 * (size_t)v];
+                }
+                acvd_cut_line(m, path, length - 1, spacing, ft, label);
+            }
+        }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(edge);
+    free(degree);
+    free(next);
+    free(path);
+    free(used);
+    return rc;
+}
+
+/* Stratified seeds for the clusters left over by the features. */
+static void acvd_seed_smooth(const geomlib_trimesh *m, const double *weight,
+                             const acvd_features *ft, uint32_t nsites, geomlib_pcg32 *rng,
+                             uint32_t *label, uint32_t *nlabels)
+{
+    double total = 0.0, acc = 0.0, step, next;
+    uint32_t wanted = nsites > ft->count ? nsites - ft->count : 0, made = 0;
+    size_t v;
+    for (v = 0; v < m->vertex_count; ++v) if (label[v] == ACVD_NONE) total += weight[v];
+    if (!wanted || !(total > 0.0)) return;
+    step = total / wanted;
+    next = geomlib_pcg32_nextd(rng) * step;
+    for (v = 0; v < m->vertex_count && made < wanted; ++v) {
+        if (label[v] != ACVD_NONE) continue;
+        acc += weight[v];
+        if (acc <= next) continue;
+        label[v] = (*nlabels)++;
+        next = (++made + geomlib_pcg32_nextd(rng)) * step;
+    }
 }
 
 /* Drop unreferenced vertices. */
@@ -418,10 +637,12 @@ int geomlib_remesh_acvd(const geomlib_trimesh *input,
     geomlib_pcg32 rng;
     acvd_graph g;
     acvd_heap heap;
+    acvd_features ft;
     acvd_cluster *cl = NULL;
     double *weight = NULL, *best_w = NULL, area = 0.0, diag, spacing;
     uint32_t *label = NULL, *root = NULL, *scratch = NULL, *best_comp = NULL;
     uint8_t *boundary = NULL;
+    float angle;
     uint32_t nsites, nlabels = 0, i;
     size_t V, T, t, v;
     int rc, iters, sweep;
@@ -440,6 +661,9 @@ int geomlib_remesh_acvd(const geomlib_trimesh *input,
     memset(&coarse, 0, sizeof(coarse));
     memset(&g, 0, sizeof(g));
     memset(&heap, 0, sizeof(heap));
+    memset(&ft, 0, sizeof(ft));
+    angle = params ? params->feature_angle : 0.0f;
+    if (!(angle > 0.0f && angle < 180.0f)) angle = 0.0f;
 
     /* Weld first: split seams would otherwise become open boundaries. */
     lo = geomlib_vec3_create(FLT_MAX, FLT_MAX, FLT_MAX);
@@ -510,7 +734,13 @@ int geomlib_remesh_acvd(const geomlib_trimesh *input,
      * that got no seed becomes one extra cluster. */
     geomlib_pcg32_init(&rng, params ? params->seed : 0x12345678u, 0x9e3779b9u);
     for (v = 0; v < V; ++v) label[v] = ACVD_NONE;
-    {
+    if (angle > 0.0f) {
+        rc = acvd_find_features(&dense, angle, spacing, &ft, label);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        nlabels = ft.count;
+        acvd_seed_smooth(&dense, weight, &ft, nsites, &rng, label, &nlabels);
+    } else {
         double acc = 0.0, step = area / nsites, next = geomlib_pcg32_nextd(&rng) * step;
         for (v = 0; v < V && nlabels < nsites; ++v) {
             acc += weight[v];
@@ -539,9 +769,9 @@ int geomlib_remesh_acvd(const geomlib_trimesh *input,
             for (v = 0; v < V; ++v)
                 acvd_add(&cl[label[v]], dense.vertices[v], weight[v], 1);
             for (sweep = 0; sweep < ACVD_SWEEPS; ++sweep)
-                if (!acvd_sweep(&dense, &g, weight, label, cl)) break;
+                if (!acvd_sweep(&dense, &g, weight, &ft, label, cl)) break;
         }
-        acvd_reconnect(&dense, &g, weight, label, nlabels, best_w, best_comp,
+        acvd_reconnect(&dense, &g, weight, &ft, label, nlabels, best_w, best_comp,
                        scratch, scratch + V, &heap);
     }
 
@@ -555,11 +785,12 @@ int geomlib_remesh_acvd(const geomlib_trimesh *input,
     coarse.triangle_count = coarse.triangle_capacity = T;
     rc = geomlib_premesh_contract(&coarse, label, root);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-    rc = acvd_place(&dense, weight, boundary, root, placed);
+    /* Every boundary vertex is pinned too when features are on. */
+    rc = acvd_place(&dense, weight, ft.pinned ? ft.pinned : boundary, &ft, root, placed);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     memcpy(coarse.vertices, placed, V * sizeof(geomlib_vec3));
     rc = acvd_compact(&coarse);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_premesh_flip(&coarse);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_premesh_flip(&coarse, angle);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     geomlib_trimesh_compute_normals(&coarse);
     *output = coarse;
@@ -571,6 +802,8 @@ cleanup:
     free(root);
     free(scratch);
     free(boundary);
+    free(ft.pinned);
+    free(ft.site);
     free(placed);
     free(heap.a);
     free(cl);

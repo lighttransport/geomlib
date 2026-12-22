@@ -39,7 +39,8 @@ int geomlib_premesh_split(geomlib_trimesh *mesh, float max_len, size_t max_tris)
 int geomlib_premesh_contract(geomlib_trimesh *mesh, const uint32_t *label,
                              uint32_t *root);
 
-/* Flip interior edges while that increases the smallest angle. */
-int geomlib_premesh_flip(geomlib_trimesh *mesh);
+/* Flip interior edges while that increases the smallest angle. Edges with a
+ * dihedral above feature_angle degrees are kept; <= 0 flips any edge. */
+int geomlib_premesh_flip(geomlib_trimesh *mesh, float feature_angle);
 
 #endif /* GEOMLIB_PREMESH_H */

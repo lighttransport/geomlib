@@ -622,15 +622,21 @@ static int pm_flip(geomlib_trimesh *m, float crease_cos)
     return GEOMLIB_MESH_SUCCESS;
 }
 
-int geomlib_premesh_flip(geomlib_trimesh *mesh)
+static float pm_crease_cos(float feature_angle)
 {
-    return pm_flip(mesh, -2.0f);
+    return feature_angle > 0.0f && feature_angle < 180.0f
+               ? cosf(feature_angle * (float)(M_PI / 180.0)) : -2.0f;
+}
+
+int geomlib_premesh_flip(geomlib_trimesh *mesh, float feature_angle)
+{
+    return pm_flip(mesh, pm_crease_cos(feature_angle));
 }
 
 int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
                               const geomlib_premesh_params *params)
 {
-    float lo, hi, crease_cos = -2.0f;
+    float lo, hi, crease_cos;
     double area = 0.0, limit;
     size_t max_tris, i, w;
     int it, rc;
@@ -641,8 +647,7 @@ int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
         return GEOMLIB_MESH_ERROR_INVALID;
     lo = params->target_edge_length * (4.0f / 5.0f);
     hi = params->target_edge_length * (4.0f / 3.0f);
-    if (params->feature_angle > 0.0f && params->feature_angle < 180.0f)
-        crease_cos = cosf(params->feature_angle * (float)(M_PI / 180.0));
+    crease_cos = pm_crease_cos(params->feature_angle);
     max_tris = params->max_triangles;
     if (max_tris > UINT32_MAX / 4) max_tris = UINT32_MAX / 4;
     if (mesh->triangle_count > max_tris) return GEOMLIB_MESH_ERROR_MEMORY;

@@ -271,7 +271,7 @@ point query instead of scanning the first 100 original vertices.
   solving the discrete Poisson equation for an indicator field.
 - `geomlib_remesh_acvd` clusters the surface into centroidal Voronoi cells and
   contracts them, producing a near-uniform mesh with a target vertex count and
-  the topology of the input.
+  the topology of the input. Set `feature_angle` to keep creases and corners.
 - `geomlib_deform_arap` deforms a surface with position handles using the local/
   global as-rigid-as-possible solver.
 - `geomlib_compute_manifold_harmonics` returns the lowest Laplace-Beltrami
