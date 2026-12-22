@@ -1,7 +1,7 @@
 /*
  * geomlib - Anisotropic curvature-adaptive remeshing
  *
- * Uses a per-vertex symmetric metric tensor (2x2 in the tangent plane) to
+ * Uses a per-vertex symmetric metric tensor (3x3, from the curvature) to
  * measure edge length; remeshing splits edges that are too long in the metric
  * so vertices concentrate in high-curvature regions.
  */
@@ -17,8 +17,11 @@ extern "C" {
 #endif
 
 typedef struct {
-    float target_length;       /* Base metric edge length */
-    float curvature_scale;     /* How strongly curvature refines (default 2.0) */
+    float target_length;       /* Wanted edge length where the surface is flat. Edges
+                                * more than a third longer are split */
+    float curvature_scale;     /* How strongly curvature k refines (default 2.0): the
+                                * wanted length along a direction is target_length /
+                                * (1 + curvature_scale*target_length*k) */
     int iterations;            /* Remeshing iterations (default 5) */
     bool preserve_features;    /* Never split sharp edges (default true) */
     float feature_angle;       /* An edge is sharp if its two face normals differ by
