@@ -68,6 +68,23 @@ int main(void)
             }
             geomlib_trimesh_free(&loaded);
         }
+        if (std::strcmp(formats[f], "plyb") == 0) {
+            /* The file ends with the last face, so a cut-off file or a face longer than the file must be refused,
+             * without reading past the end. */
+            bool refused = true;
+            for (size_t cut = 1; cut < size; ++cut)
+                if (geomlib_mesh_load_mem(&loaded, "plyb", buf, cut) == GEOMLIB_IO_SUCCESS) {
+                    refused = false;
+                    geomlib_trimesh_free(&loaded);
+                }
+            check(refused, "cut-off binary ply is refused");
+            unsigned char *bytes = static_cast<unsigned char *>(buf);
+            bytes[size - 13] = 63;
+            if (geomlib_mesh_load_mem(&loaded, "plyb", buf, size) == GEOMLIB_IO_SUCCESS) {
+                check(false, "too long binary ply face is refused");
+                geomlib_trimesh_free(&loaded);
+            }
+        }
         free(buf);
     }
 

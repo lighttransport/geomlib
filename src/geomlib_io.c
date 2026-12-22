@@ -504,7 +504,7 @@ static int load_ply_binary(geomlib_trimesh *mesh, const char *text, size_t size)
 {
     linescan ls = { text, text + size };
     const char *b, *e, *data_start = NULL;
-    size_t nv = 0, nf = 0, i, off;
+    size_t nv = 0, nf = 0, i, left;
     vertex_list vl = {0};
     uint32_t *idx = NULL;
     size_t icount = 0, icap = 0;
@@ -528,9 +528,11 @@ static int load_ply_binary(geomlib_trimesh *mesh, const char *text, size_t size)
         }
     }
     if (!data_start || !nv) return GEOMLIB_IO_ERROR_INVALID;
-    off = (size_t)(data_start - text);
-    if (off + nv*12 + nf*4 > size) return GEOMLIB_IO_ERROR_INVALID;
-    cur = (const unsigned char *)text + off;
+    if (data_start > text + size) return GEOMLIB_IO_ERROR_INVALID;
+    left = size - (size_t)(data_start - text);
+    if (nv > left / 12) return GEOMLIB_IO_ERROR_INVALID;
+    left -= nv*12;
+    cur = (const unsigned char *)data_start;
     for (i = 0; i < nv; ++i) {
         float v[3];
         memcpy(v, cur + i*12, 12);
@@ -539,12 +541,14 @@ static int load_ply_binary(geomlib_trimesh *mesh, const char *text, size_t size)
     }
     cur += nv*12;
     for (i = 0; i < nf; ++i) {
-        uint32_t n = cur[0];
-        const uint32_t *fi;
+        uint32_t n, fi[63];
         size_t k;
-        cur++;
-        if (n < 3 || n > 63) { rc = GEOMLIB_IO_ERROR_INVALID; goto done; }
-        fi = (const uint32_t *)cur;
+        if (left < 1) { rc = GEOMLIB_IO_ERROR_INVALID; goto done; }
+        n = *cur++;
+        left--;
+        if (n < 3 || n > 63 || left < n*4) { rc = GEOMLIB_IO_ERROR_INVALID; goto done; }
+        memcpy(fi, cur, n*4);   /* the indices need not be aligned */
+        left -= n*4;
         for (k = 1; k + 1 < n; ++k) {
             uint32_t a = ntohl32(fi[0]);
             uint32_t c = ntohl32(fi[k]);
@@ -668,7 +672,7 @@ int geomlib_mesh_save_mem(const geomlib_trimesh *mesh, const char *format,
         char htext[512];
         hlen = (size_t)snprintf(htext, sizeof(htext), header,
                                 mesh->vertex_count, mesh->triangle_count);
-        total = hlen + mesh->vertex_count*12 + mesh->triangle_count*16;
+        total = hlen + mesh->vertex_count*12 + mesh->triangle_count*13;
         bin = (unsigned char *)malloc(total);
         if (!bin) { rc = GEOMLIB_IO_ERROR_MEMORY; goto done; }
         memcpy(bin, htext, hlen);

@@ -927,3 +927,9 @@ add_test(NAME test_mcgp2d COMMAND test_mcgp2d)
 add_executable(test_lcqremesh test_lcqremesh.cpp)
 target_link_libraries(test_lcqremesh PRIVATE geomlib)
 add_test(NAME test_lcqremesh COMMAND test_lcqremesh)
+
+# In a sanitizer build, make reports of undefined behavior fail the test instead
+# of only being printed. Other builds ignore this.
+get_property(all_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${all_tests} PROPERTIES
+    ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
