@@ -117,10 +117,10 @@ typedef struct geomlib_orientation_params {
 
     /* Inside/outside detection parameters */
     int ray_samples;              /* Number of ray samples (default 32) */
-    float ray_offset;             /* Ray origin offset from surface (default 0.001) */
+    float ray_offset;             /* Unused: rays start on the surface */
 
     /* Propagation parameters */
-    bool flip_if_majority_inside; /* Flip all faces if majority point inward */
+    bool flip_if_majority_inside; /* Turn connected parts that face inward */
 } geomlib_orientation_params;
 
 /**
@@ -136,8 +136,9 @@ geomlib_orientation_params geomlib_orientation_params_default(
 /**
  * Fix face orientations to be consistent
  *
- * Uses half-edge structure to propagate consistent winding order.
- * Optionally uses ray casting to determine inside/outside.
+ * Every connected part gets the winding of its first face. INSIDE_OUT and
+ * HYBRID then cast rays to make each part face out of the solid, so the walls
+ * of a cavity face into the cavity.
  *
  * @param mesh      Mesh to fix (will be modified in-place)
  * @param params    Orientation parameters
@@ -153,12 +154,12 @@ int geomlib_fix_face_orientation(
 /**
  * Detect if face is pointing inward or outward
  *
- * Uses Monte Carlo ray casting to estimate if face normal
- * points toward interior or exterior of mesh.
+ * Casts random rays from the face on the side of its normal and checks whether
+ * they start inside or outside of the solid, at any scale.
  *
  * @param mesh          Mesh containing face
  * @param face_idx      Face index to test
- * @param bvh           Optional BVH for acceleration (can be NULL)
+ * @param bvh           Optional BVH of this mesh for acceleration (can be NULL)
  * @param ray_samples   Number of ray samples
  * @return              Positive if outward, negative if inward, 0 if uncertain
  */

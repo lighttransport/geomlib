@@ -205,92 +205,76 @@ void geomlib_halfedge_get_stats(
  * Face Orientation Detection
  * ============================================================================ */
 
+static bool ray_hits_face(const geomlib_trimesh *mesh, const geomlib_ray *ray, uint32_t face)
+{
+    geomlib_vec3 a, b, c;
+    float t, u, v;
+    geomlib_trimesh_get_triangle_vertices(mesh, face, &a, &b, &c);
+    return geomlib_ray_triangle_intersect(ray, a, b, c, &t, &u, &v);
+}
+
+/* Number of faces other than `skip` below a BVH node that the ray crosses. */
+static size_t count_node_hits(const geomlib_bvh *bvh, uint32_t index,
+                              const geomlib_ray *ray, uint32_t skip)
+{
+    const geomlib_bvh_node *node = &bvh->nodes[index];
+    size_t hits = 0;
+    if (!geomlib_ray_aabb_intersect(ray, &node->bounds)) return 0;
+    if (!node->is_leaf)
+        return count_node_hits(bvh, node->data.interior.left_child, ray, skip) +
+               count_node_hits(bvh, node->data.interior.right_child, ray, skip);
+    for (uint32_t i = 0; i < node->data.leaf.primitive_count; i++) {
+        uint32_t face = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
+        if (face != skip && ray_hits_face(bvh->mesh, ray, face)) hits++;
+    }
+    return hits;
+}
+
 int geomlib_detect_face_orientation(
     const geomlib_trimesh *mesh,
     uint32_t face_idx,
     const geomlib_bvh *bvh,
     int ray_samples
 ) {
-    (void)bvh;
     if (!mesh || face_idx >= mesh->triangle_count) return 0;
 
-    // Get face vertices
-    uint32_t i0 = mesh->indices[face_idx * 3 + 0];
-    uint32_t i1 = mesh->indices[face_idx * 3 + 1];
-    uint32_t i2 = mesh->indices[face_idx * 3 + 2];
+    geomlib_vec3 v0, v1, v2;
+    geomlib_trimesh_get_triangle_vertices(mesh, face_idx, &v0, &v1, &v2);
+    geomlib_vec3 normal = geomlib_vec3_cross(geomlib_vec3_sub(v1, v0), geomlib_vec3_sub(v2, v0));
+    float length = geomlib_vec3_length(normal);
+    if (!(length > 0.0f) || !isfinite(length)) return 0;
 
-    geomlib_vec3 v0 = mesh->vertices[i0];
-    geomlib_vec3 v1 = mesh->vertices[i1];
-    geomlib_vec3 v2 = mesh->vertices[i2];
+    /* Rays start on the face and leave on the side of its normal, so the face
+     * itself is never crossed and no offset is needed. */
+    geomlib_ray ray;
+    ray.origin = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(v0, v1), v2), 1.0f / 3.0f);
+    ray.t_min = 0.0f;
+    ray.t_max = INFINITY;
 
-    // Compute face center and normal
-    geomlib_vec3 center = geomlib_vec3_mul(
-        geomlib_vec3_add(geomlib_vec3_add(v0, v1), v2), 1.0f / 3.0f
-    );
-
-    geomlib_vec3 e1 = geomlib_vec3_sub(v1, v0);
-    geomlib_vec3 e2 = geomlib_vec3_sub(v2, v0);
-    geomlib_vec3 normal = geomlib_vec3_normalize(geomlib_vec3_cross(e1, e2));
-
-    // Cast rays from slightly offset position in normal direction
     geomlib_pcg32 rng;
     geomlib_pcg32_init(&rng, face_idx, 12345);
+    if (bvh && (bvh->mesh != mesh || !bvh->node_count)) bvh = NULL;
 
-    int inside_count = 0;
-    int outside_count = 0;
-
+    int balance = 0;
     for (int i = 0; i < ray_samples; i++) {
-        // Random ray direction
         float theta = geomlib_pcg32_nextf(&rng) * 2.0f * (float)M_PI;
         float phi = acosf(2.0f * geomlib_pcg32_nextf(&rng) - 1.0f);
+        ray.direction = geomlib_vec3_create(sinf(phi) * cosf(theta), sinf(phi) * sinf(theta),
+                                            cosf(phi));
+        if (geomlib_vec3_dot(ray.direction, normal) < 0.0f)
+            ray.direction = geomlib_vec3_mul(ray.direction, -1.0f);
 
-        geomlib_vec3 ray_dir = geomlib_vec3_create(
-            sinf(phi) * cosf(theta),
-            sinf(phi) * sinf(theta),
-            cosf(phi)
-        );
-
-        // Offset origin slightly along normal
-        geomlib_vec3 ray_origin = geomlib_vec3_add(center, geomlib_vec3_mul(normal, 0.001f));
-
-        // Count intersections
-        geomlib_ray ray;
-        ray.origin = ray_origin;
-        ray.direction = ray_dir;
-        ray.t_min = 0.001f;
-        ray.t_max = 1000.0f;
-
-        // Simple ray casting without BVH for now
-        // In production, would use BVH if available
-        int hit_count = 0;
-
-        for (size_t f = 0; f < mesh->triangle_count; f++) {
-            if (f == face_idx) continue;
-
-            uint32_t fi0 = mesh->indices[f * 3 + 0];
-            uint32_t fi1 = mesh->indices[f * 3 + 1];
-            uint32_t fi2 = mesh->indices[f * 3 + 2];
-
-            float t, u, v;
-            if (geomlib_ray_triangle_intersect(&ray,
-                mesh->vertices[fi0],
-                mesh->vertices[fi1],
-                mesh->vertices[fi2],
-                &t, &u, &v)) {
-                hit_count++;
-            }
-        }
-
-        // Odd number of intersections = inside
-        if (hit_count % 2 == 1) {
-            inside_count++;
+        size_t hits = 0;
+        if (bvh) {
+            hits = count_node_hits(bvh, 0, &ray, face_idx);
         } else {
-            outside_count++;
+            for (size_t f = 0; f < mesh->triangle_count; f++)
+                if (f != face_idx && ray_hits_face(mesh, &ray, (uint32_t)f)) hits++;
         }
+        /* An odd number of crossings leads out of the solid. */
+        balance += hits % 2 ? -1 : 1;
     }
-
-    // If majority of rays from normal direction are inside, face points inward
-    return outside_count - inside_count;
+    return balance;
 }
 
 /* ============================================================================
@@ -311,17 +295,20 @@ geomlib_orientation_params geomlib_orientation_params_default(
     return params;
 }
 
+/* Make every connected part consistent with its first face. With ray samples,
+ * then turn each part so that its largest face points out of the solid. */
 static int fix_orientation_propagation(
     geomlib_trimesh *mesh,
     geomlib_halfedge_mesh *hemesh,
-    bool flip_if_inside,
     int ray_samples
 ) {
     if (!hemesh) return GEOMLIB_MESH_ERROR_INVALID;
+    size_t count = mesh->triangle_count;
+    if (!count) return 0;
 
-    bool *visited = (bool*)calloc(mesh->triangle_count, sizeof(bool));
-    bool *should_flip = (bool*)calloc(mesh->triangle_count, sizeof(bool));
-    uint32_t *queue = (uint32_t*)malloc(mesh->triangle_count * sizeof(uint32_t));
+    bool *visited = (bool*)calloc(count, sizeof(bool));
+    bool *should_flip = (bool*)calloc(count, sizeof(bool));
+    uint32_t *queue = (uint32_t*)malloc(count * sizeof(uint32_t));
 
     if (!visited || !should_flip || !queue) {
         free(visited);
@@ -330,65 +317,68 @@ static int fix_orientation_propagation(
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
 
-    // Start from face 0 (arbitrary seed)
-    uint32_t seed_face = 0;
+    geomlib_bvh bvh;
+    bool has_bvh = ray_samples > 0 &&
+        geomlib_bvh_build(&bvh, mesh, GEOMLIB_BVH_QUALITY_MEDIUM) == GEOMLIB_MESH_SUCCESS;
 
-    // Optionally check if seed face points inward
-    if (flip_if_inside && ray_samples > 0) {
-        int orientation = geomlib_detect_face_orientation(mesh, seed_face, NULL, ray_samples);
-        should_flip[seed_face] = (orientation < 0);
-    }
+    size_t queue_front = 0, queue_back = 0;
+    for (size_t seed = 0; seed < count; seed++) {
+        if (visited[seed]) continue;
+        size_t part_begin = queue_back;
+        queue[queue_back++] = (uint32_t)seed;
+        visited[seed] = true;
 
-    // BFS to propagate orientation
-    int queue_front = 0, queue_back = 0;
-    queue[queue_back++] = seed_face;
-    visited[seed_face] = true;
+        while (queue_front < queue_back) {
+            uint32_t face = queue[queue_front++];
+            uint32_t he_idx = hemesh->face_halfedge[face];
 
-    while (queue_front < queue_back) {
-        uint32_t face = queue[queue_front++];
-        uint32_t he_idx = hemesh->face_halfedge[face];
-
-        // Visit three edges of this face
-        for (int e = 0; e < 3; e++) {
-            uint32_t he = (uint32_t)(he_idx + e);
-            uint32_t twin = hemesh->halfedges[he].twin;
-
-            if (twin != INVALID_INDEX) {
+            for (uint32_t e = 0; e < 3; e++) {
+                uint32_t he = he_idx + e;
+                uint32_t twin = hemesh->halfedges[he].twin;
+                if (twin == INVALID_INDEX) continue;
                 uint32_t neighbor_face = hemesh->halfedges[twin].face;
+                if (visited[neighbor_face]) continue;
+                visited[neighbor_face] = true;
 
-                if (!visited[neighbor_face]) {
-                    visited[neighbor_face] = true;
+                /* A half-edge runs from the vertex of the preceding half-edge
+                 * of its face to its own vertex. Adjacent faces agree when they
+                 * traverse the shared edge in opposite directions. */
+                uint32_t he_prev = (he % 3 == 0) ? (he + 2) : (he - 1);
+                uint32_t twin_prev = (twin % 3 == 0) ? (twin + 2) : (twin - 1);
+                bool consistent =
+                    hemesh->halfedges[he_prev].vertex == hemesh->halfedges[twin].vertex &&
+                    hemesh->halfedges[he].vertex == hemesh->halfedges[twin_prev].vertex;
 
-                    /* A half-edge spans from halfedges[prev].vertex to
-                     * halfedges[he].vertex, where prev is the preceding
-                     * half-edge of the same face (3f+0/1/2 cycle). Two adjacent
-                     * faces are consistently oriented when they traverse their
-                     * shared edge in opposite directions (from_he == to_twin and
-                     * to_he == from_twin); if they traverse it the same way the
-                     * neighbour must be flipped. Deriving "from" from he[i+1]
-                     * (the *next* half-edge's target) made this always report
-                     * consistent, so nothing was ever flipped. */
-                    uint32_t he_prev = (he % 3 == 0) ? (he + 2) : (he - 1);
-                    uint32_t twin_prev = (twin % 3 == 0) ? (twin + 2) : (twin - 1);
-
-                    uint32_t he_v0 = hemesh->halfedges[he_prev].vertex;   /* from */
-                    uint32_t he_v1 = hemesh->halfedges[he].vertex;        /* to   */
-                    uint32_t twin_v0 = hemesh->halfedges[twin_prev].vertex;
-                    uint32_t twin_v1 = hemesh->halfedges[twin].vertex;
-
-                    bool inconsistent = !(he_v0 == twin_v1 && he_v1 == twin_v0);
-
-                    should_flip[neighbor_face] = should_flip[face] ^ inconsistent;
-
-                    queue[queue_back++] = neighbor_face;
-                }
+                should_flip[neighbor_face] = should_flip[face] ^ !consistent;
+                queue[queue_back++] = neighbor_face;
             }
         }
+
+        if (ray_samples > 0) {
+            uint32_t largest = queue[part_begin];
+            float largest_area = -1.0f;
+            for (size_t i = part_begin; i < queue_back; i++) {
+                geomlib_vec3 a, b, c;
+                geomlib_trimesh_get_triangle_vertices(mesh, queue[i], &a, &b, &c);
+                float area = geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(b, a),
+                                                                    geomlib_vec3_sub(c, a)));
+                if (area > largest_area) {
+                    largest_area = area;
+                    largest = queue[i];
+                }
+            }
+            int balance = geomlib_detect_face_orientation(mesh, largest, has_bvh ? &bvh : NULL,
+                                                          ray_samples);
+            if (balance != 0 && should_flip[largest] != (balance < 0))
+                for (size_t i = part_begin; i < queue_back; i++)
+                    should_flip[queue[i]] = !should_flip[queue[i]];
+        }
     }
+    if (has_bvh) geomlib_bvh_free(&bvh);
 
     // Apply flips
     int flipped_count = 0;
-    for (size_t f = 0; f < mesh->triangle_count; f++) {
+    for (size_t f = 0; f < count; f++) {
         if (should_flip[f]) {
             // Swap indices to flip face
             uint32_t tmp = mesh->indices[f * 3 + 1];
@@ -427,18 +417,17 @@ int geomlib_fix_face_orientation(
 
     switch (params->strategy) {
         case GEOMLIB_ORIENT_PROPAGATION:
-            flipped_count = fix_orientation_propagation(mesh, hemesh, false, 0);
+            flipped_count = fix_orientation_propagation(mesh, hemesh, 0);
             break;
 
         case GEOMLIB_ORIENT_INSIDE_OUT:
         case GEOMLIB_ORIENT_HYBRID:
             flipped_count = fix_orientation_propagation(mesh, hemesh,
-                params->flip_if_majority_inside, params->ray_samples);
+                params->flip_if_majority_inside ? params->ray_samples : 0);
             break;
 
         case GEOMLIB_ORIENT_MAJORITY_VOTE:
-            // Simple majority vote: count consistent vs inconsistent neighbors
-            flipped_count = fix_orientation_propagation(mesh, hemesh, false, 0);
+            flipped_count = fix_orientation_propagation(mesh, hemesh, 0);
             break;
     }
 

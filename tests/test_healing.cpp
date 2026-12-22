@@ -7,6 +7,7 @@
  * actually gone from the vertex array (not just remapped), degenerate faces are
  * removed, and a repaired closed mesh reports no duplicates or degenerates.
  */
+#include <initializer_list>
 #include <geomlib/geomlib_healing.h>
 #include <geomlib/geomlib_mesh.h>
 
@@ -153,6 +154,58 @@ int main(void)
         geomlib_analyze_mesh_topology(&m, &is);
         check(is.is_oriented && is.inconsistent_faces == 0,
               "fan is consistently oriented after repair");
+        geomlib_trimesh_free(&m);
+    }
+
+    /* --- Inside-out repair works at any scale and on every connected part --- */
+    for (float scale : {1e-4f, 1.0f, 1e4f}) {
+        /* Outer sphere, cavity, and a second solid, each welded and inverted. */
+        const float radius[3] = {1.0f, 0.5f, 0.7f}, offset[3] = {0.0f, 0.0f, 3.0f};
+        const double sign[3] = {1.0, -1.0, 1.0};
+        geomlib_trimesh m;
+        geomlib_trimesh_init(&m, 16, 16);
+        size_t first[4] = {0, 0, 0, 0};
+        for (int s = 0; s < 3; ++s) {
+            geomlib_trimesh part;
+            geomlib_create_sphere(&part, radius[s], 16, 8);
+            geomlib_remove_duplicate_vertices(&part, 1e-5f);
+            geomlib_remove_degenerate_triangles(&part, 1e-9f);
+            uint32_t base = (uint32_t)m.vertex_count;
+            for (size_t i = 0; i < part.vertex_count; ++i) {
+                geomlib_vec3 p = part.vertices[i];
+                p.x += offset[s];
+                geomlib_trimesh_add_vertex(&m, geomlib_vec3_mul(p, scale), NULL, NULL);
+            }
+            for (size_t t = 0; t < part.triangle_count; ++t) {
+                uint32_t a = base + part.indices[t*3], b = base + part.indices[t*3+1],
+                         c = base + part.indices[t*3+2];
+                /* Inverted as a whole, with a few faces the other way. */
+                if ((s == 1) == (t % 7 != 0)) add_tri(&m, a, b, c); else add_tri(&m, a, c, b);
+            }
+            first[s+1] = m.triangle_count;
+            geomlib_trimesh_free(&part);
+        }
+        geomlib_orientation_params params = geomlib_orientation_params_default(
+            GEOMLIB_ORIENT_INSIDE_OUT);
+        geomlib_fix_face_orientation(&m, &params, NULL);
+        for (int s = 0; s < 3; ++s) {
+            double volume = 0.0;
+            for (size_t t = first[s]; t < first[s+1]; ++t) {
+                geomlib_vec3 a = m.vertices[m.indices[t*3]], b = m.vertices[m.indices[t*3+1]],
+                             c = m.vertices[m.indices[t*3+2]];
+                volume += geomlib_vec3_dot(a, geomlib_vec3_cross(b, c)) / 6.0;
+            }
+            double r = radius[s] * scale, ratio = sign[s] * volume / (4.18879 * r * r * r);
+            check(ratio > 0.85 && ratio < 1.0, "solids face out and the cavity wall faces in");
+        }
+        geomlib_bvh bvh;
+        geomlib_bvh_build(&bvh, &m, GEOMLIB_BVH_QUALITY_MEDIUM);
+        for (uint32_t f = 0; f < m.triangle_count; f += 5) {
+            int plain = geomlib_detect_face_orientation(&m, f, NULL, 32);
+            check(plain > 0 && geomlib_detect_face_orientation(&m, f, &bvh, 32) > 0,
+                  "every repaired face votes outward, with and without a BVH");
+        }
+        geomlib_bvh_free(&bvh);
         geomlib_trimesh_free(&m);
     }
 
