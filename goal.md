@@ -1,8 +1,93 @@
-# Goal: seamless quad remeshing (Track B) — status and remaining work
+# Goal: point-cloud reconstruction that works, and a faster test loop
 
-This file replaces the former `plan.md` (merged 2026-12-21) and the earlier
-P5-hardening goal. History is condensed; measured tables live in
-`docs/contracts/quadremesh.md` and `docs/contracts/cross_field.md`.
+This is the single live plan. Section 0 is the current goal (set 2026-12-22,
+budget 6 hours). Sections 1-5 record the finished quad-remeshing work and its
+measured negatives; section 6 holds the constraints, which apply to everything.
+
+## 0. Current goal
+
+Make every method of `geomlib_reconstruct_surface` return a correct surface on
+clean input with default parameters, make normal estimation usable on 100,000
+points, and cut the time of a full test run. Work through G1-G7 in order. Take
+G8 only if at least 90 minutes remain. Reserve the last 40 minutes for G9.
+
+Baseline (2026-12-22, `build-strict` library, evenly spaced points on a unit
+sphere; a closed result has chi 2, 0 open edges and area 12.5):
+
+| Case | Now |
+|---|---|
+| `geomlib_pointcloud_estimate_normals`, k=12 | 10k points 1.6 s, 30k 13.2 s (quadratic) |
+| Marching cubes, 500 points, no normals | area 128.6, chi -640 (with normals: 12.53, chi 2) |
+| Ball pivoting, 500 points, with normals | 520 open edges, chi -145 |
+| Ball pivoting, 500 points, no normals | also 849 misoriented edges |
+| Alpha shape, 200 and 500 points | success with 0 triangles |
+| `geomlib_soup_to_mesh` | 10k points 0.3 s, 40k 4.5 s (quadratic) |
+| Slowest tests, release | `test_quadremesh` 173 s, `test_mcgp` 88 s, `test_remeshing` 45 s |
+| Slowest tests, ASan | `test_mcgp` 854 s, `test_remeshing` 411 s, `test_swept_volume` 399 s (`test_quadremesh` runs separately) |
+
+### Tasks
+
+- **G1 Split the slow tests** (30 min; first, because it shortens every later
+  check). Let `test_quadremesh`, `test_mcgp` and `test_remeshing` run one named
+  group of cases per process and register each group with ctest; no argument
+  still runs everything. Split `test_swept_volume` too if it divides cleanly.
+  Exit: the same checks run in total (count them before and after), and no
+  registered release test takes over 60 s, unless one single case does.
+- **G2 Fast normal estimation** (30 min). Replace the all-pairs neighbor search
+  in `geomlib_pointcloud_estimate_normals` with a spatial search (look at
+  `geomlib_kdtree.h` first). Keep the neighbor choice, including the order of
+  equal distances, so the normals stay bit-identical. Exit: identical output to
+  the old code on random, grid, sphere, repeated-point, collinear and
+  far-outlier clouds; 100k points under 2 s.
+- **G3 Marching cubes without normals** (20 min). It uses the unoriented
+  `estimate_point_normal`; use the oriented estimator, then delete the old
+  helper if nothing else needs it. Exit: sphere and torus clouds without
+  normals give the right chi and an area within 5%; results with supplied
+  normals unchanged.
+- **G4 Ball pivoting** (60 min). Accepting every empty-ball triangle and then
+  deleting faces on over-used edges tears holes. Pivot from a seed triangle
+  over an advancing front (Bernardini et al. 1999), orient by the normals, and
+  choose the automatic radius deterministically. Exit: sphere, torus and
+  genus-2 clouds are closed with the right chi, with and without normals; the
+  plane grid is one disk; all output is an oriented manifold.
+- **G5 Alpha shape** (40 min). Find out why the default alpha gives an empty
+  mesh. Fix the automatic alpha, and return an error instead of success when
+  nothing is built. Exit: sphere clouds of 200, 500 and 5,000 points give a
+  closed, outward surface with the default alpha; the coplanar case still
+  returns `GEOMLIB_MESH_ERROR_DEGENERATE`.
+- **G6 Deterministic spacing** (15 min). `geomlib_pointcloud_get_stats` samples
+  with `rand()`, so results depend on global state. Use a fixed, evenly spread
+  sample. Exit: no `rand()` left in `src/`; repeated calls agree.
+- **G7 Faster `geomlib_soup_to_mesh`** (25 min). Weld by a sorted or grid search
+  with the same result as now, including which point represents a group. Exit:
+  identical output to the old code on random soups with near-duplicates; 100k
+  points under 0.5 s.
+- **G8 (stretch) Sharp features in ACVD** (75 min). `geomlib_remesh_acvd` rounds
+  creases: a cube loses 4% of its area at 600 vertices. Keep crease vertices in
+  crease clusters and corners fixed, as an opt-in parameter. Exit: cube area
+  within 0.5% at 600 vertices, topology still always kept, default output
+  unchanged. If it does not work within its time, record why and drop it.
+- **G9 Close-out** (40 min). Update the contracts, the README and this file, run
+  the full verification, then run the `AGENTS.md` push audit and ask before
+  pushing.
+
+### Working rules
+
+- One local commit per task, each with its tests, after the release suites pass.
+- Before fixing, reproduce the baseline number; after, record the new one here.
+- Tests check topology, orientation, unused points and area, not only that
+  triangles exist. That weaker check is what hid these bugs.
+- Fuzz every rewritten function with random and broken input (repeated,
+  collinear, non-finite, huge and tiny scales), in release and under ASan.
+- If a task passes 1.5 times its estimate, commit what is correct, write down
+  what is missing, and go on to the next.
+- Per task: strict, `build-be`, `build-nobe` and `web/build` without warnings,
+  the three release suites, the WebAssembly smoke test, and the affected tests
+  under ASan. At close-out: the whole ASan suite, and `field_bench --p5 --time`
+  output unchanged apart from times.
+
+Not in this goal: the P5 continuation (R2, R3). It needs a new per-stage solver
+and only helps genus-2 warps of 0.035 and above.
 
 ## 1. Status summary
 
@@ -80,12 +165,12 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   winding defect persists on 0.03+ fixed-cone maps.
 - Exact blossom matching for the default pairing path (2026-12-22): see R8.
 
-## 5. Remaining tasks (current goal)
+## 5. Completed and deferred tasks (R1-R12)
 
 - **R1 (done) Land `FQ_CONT_PEN` safely**: clean the diff (dead code, unused fields,
   frees on all paths), keep it strictly behind the env switch, confirm default
   and default-P5 output bit-identical (`field_bench --p5 --time`). Commit locally.
-- **R2 Speed the continuation** (decision: keep opt-in; measured 2026-12-21, bound not met): field
+- **R2 (deferred) Speed the continuation** (decision: keep opt-in; measured 2026-12-21, bound not met): field
   ~50 s / MIQ ~38 s on the 0.035 warp. Each transition candidate costs
   18-20 s of L-BFGS (14 penalty + 10 cone-lattice stages, ~450 its each;
   `atan2` in the angular-defect term ~36% of the profile); the candidate
@@ -107,7 +192,7 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   short partial continuation).
   The continuation path does not print the `fq: P4 post flips=0` marker
   `run_p5_fixture` checks; emit it before adding a test.
-- **R3** (blocked on R2) If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
+- **R3 (deferred)** (blocked on R2) If R2 meets the bound: add a 0.035 warp field+MIQ test (closed,
   chi=-2, irr=8, jacmin>0.2, mean>=pairing) and consider enabling the
   continuation as the final P5 retry; otherwise keep opt-in and document.
 - **R4 (done)** `FQ_CONT_PEN` on stronger warps (field/MIQ): 0.04 field
@@ -194,7 +279,8 @@ the numbers above.
 - Clean-room: papers only; never read CGAL, libigl or Geogram source.
 - C11 core, wasm32 safe, no new dependencies; experiments behind `getenv`
   switches until they win; never weaken validation gates.
-- At most 8 threads; bench/temp files in `/mnt/nvme02/tmp/opencode`.
+- At most 8 threads; bench/temp files in the session scratch
+  directory, never in the repository.
 - Builds green (`build-be`, `build-nobe`, `build-asan`, `web/build`, strict)
   before commit; local commits only; no push without explicit approval.
 
