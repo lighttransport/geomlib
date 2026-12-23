@@ -55,7 +55,8 @@ typedef struct geomlib_param_params {
     int max_iterations;        /* Max iterations for iterative solvers */
 
     /* Normalization */
-    bool normalize_uvs;        /* Normalize UVs to [0,1] range */
+    bool normalize_uvs;        /* Normalize UVs to [0,1] range. LSCM with a natural
+                                * boundary keeps its aspect ratio. */
 } geomlib_param_params;
 
 /* UV coordinates storage */
@@ -66,7 +67,7 @@ typedef struct geomlib_uv_coords {
     size_t triangle_count;
 } geomlib_uv_coords;
 
-/* Default parameters */
+/* Default parameters: a natural boundary for LSCM, a circle for the others. */
 geomlib_param_params geomlib_param_params_default(geomlib_param_method method);
 
 /* Main parameterization function */
@@ -76,7 +77,9 @@ int geomlib_parameterize(
     geomlib_uv_coords *uvs
 );
 
-/* LSCM parameterization (conformal mapping) */
+/* LSCM parameterization (conformal mapping). Only GEOMLIB_BOUNDARY_NATURAL is
+ * conformal: with a pinned circle or square this is the harmonic map. The free
+ * boundary can overlap itself on strongly curved surfaces. */
 int geomlib_parameterize_lscm(
     const geomlib_trimesh *mesh,
     geomlib_boundary_shape boundary,

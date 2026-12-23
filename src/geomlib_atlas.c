@@ -191,6 +191,87 @@ static int segment_by_normals(
     return rc;
 }
 
+typedef struct { uint32_t a, b; } chart_edge;
+
+static int compare_chart_edges(const void *pa, const void *pb)
+{
+    const chart_edge *x = (const chart_edge *)pa, *y = (const chart_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    return x->b < y->b ? -1 : x->b > y->b;
+}
+
+/* A boundary edge in UV space, with p.x <= q.x. */
+typedef struct { geomlib_vec2 p, q; uint32_t a, b; } uv_segment;
+
+static int compare_segments(const void *pa, const void *pb)
+{
+    float x = ((const uv_segment *)pa)->p.x, y = ((const uv_segment *)pb)->p.x;
+    return x < y ? -1 : x > y;
+}
+
+static double uv_cross(geomlib_vec2 a, geomlib_vec2 b, geomlib_vec2 c)
+{
+    return ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
+}
+
+/* Whether the UVs neither fold over nor let the chart overlap itself: all
+ * triangles face the same way and no two boundary edges cross. */
+static int check_injective(const geomlib_trimesh *chart, const geomlib_vec2 *uvs, bool *injective)
+{
+    size_t n = chart->triangle_count * 3, boundary = 0;
+    bool positive = false, negative = false;
+    chart_edge *edges;
+    uv_segment *segments;
+
+    *injective = false;
+    for (size_t t = 0; t < chart->triangle_count; ++t) {
+        const uint32_t *v = &chart->indices[t * 3];
+        double area = uv_cross(uvs[v[0]], uvs[v[1]], uvs[v[2]]);
+        if (!isfinite(area)) return GEOMLIB_MESH_SUCCESS;
+        if (area > 1e-9) positive = true;       /* the UVs span about one unit; */
+        else if (area < -1e-9) negative = true; /* ignore slivers */
+    }
+    if (positive == negative) return GEOMLIB_MESH_SUCCESS;
+
+    edges = (chart_edge *)malloc((n + 1) * sizeof(*edges));
+    segments = (uv_segment *)malloc((n + 1) * sizeof(*segments));
+    if (!edges || !segments) {
+        free(edges);
+        free(segments);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t a = chart->indices[i], b = chart->indices[i - i % 3 + (i + 1) % 3];
+        edges[i] = a < b ? (chart_edge){a, b} : (chart_edge){b, a};
+    }
+    qsort(edges, n, sizeof(*edges), compare_chart_edges);
+    for (size_t i = 0, j; i < n; i = j) {
+        for (j = i + 1; j < n && !compare_chart_edges(&edges[i], &edges[j]); ++j) {}
+        if (j - i == 1) {
+            uint32_t a = edges[i].a, b = edges[i].b;
+            if (uvs[a].x > uvs[b].x) { uint32_t t = a; a = b; b = t; }
+            segments[boundary++] = (uv_segment){uvs[a], uvs[b], a, b};
+        }
+    }
+    qsort(segments, boundary, sizeof(*segments), compare_segments);
+    *injective = true;
+    for (size_t i = 0; i < boundary && *injective; ++i) {
+        const uv_segment *s = &segments[i];
+        for (size_t j = i + 1; j < boundary && segments[j].p.x <= s->q.x; ++j) {
+            const uv_segment *r = &segments[j];
+            if (s->a == r->a || s->a == r->b || s->b == r->a || s->b == r->b) continue;
+            if (uv_cross(s->p, s->q, r->p) * uv_cross(s->p, s->q, r->q) < 0.0 &&
+                uv_cross(r->p, r->q, s->p) * uv_cross(r->p, r->q, s->q) < 0.0) {
+                *injective = false;
+                break;
+            }
+        }
+    }
+    free(edges);
+    free(segments);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 /* Parameterize a single chart */
 static int parameterize_chart(
     const geomlib_trimesh *mesh,
@@ -250,6 +331,17 @@ static int parameterize_chart(
                                                            chart->triangle_count);
 
     int result = geomlib_parameterize(&chart_mesh, &uv_params, &uv_coords);
+    if (method == GEOMLIB_PARAM_LSCM && result != GEOMLIB_MESH_ERROR_MEMORY) {
+        bool injective = false;
+        if (result == GEOMLIB_MESH_SUCCESS)
+            result = check_injective(&chart_mesh, uv_coords.uvs, &injective);
+        if (!injective && result != GEOMLIB_MESH_ERROR_MEMORY) {
+            uv_params = geomlib_param_params_default(GEOMLIB_PARAM_HARMONIC);
+            /* The harmonic solver starts from the UVs it is given. */
+            memset(uv_coords.uvs, 0, vertex_count * sizeof(geomlib_vec2));
+            result = geomlib_parameterize(&chart_mesh, &uv_params, &uv_coords);
+        }
+    }
 
     if (result == GEOMLIB_MESH_SUCCESS && uv_coords.uvs) {
         /* Copy UVs */

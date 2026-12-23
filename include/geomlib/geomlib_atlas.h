@@ -49,7 +49,9 @@ typedef struct geomlib_atlas_chart {
 typedef struct geomlib_atlas_params {
     geomlib_atlas_segmentation segmentation;
     geomlib_atlas_packing packing;
-    geomlib_param_method parameterization;  /* LSCM or Harmonic */
+    geomlib_param_method parameterization;  /* LSCM or Harmonic. LSCM charts
+                                             * that fold or overlap themselves
+                                             * use the harmonic map instead. */
 
     /* Segmentation parameters */
     float normal_threshold;           /* Normal angle threshold (degrees) */

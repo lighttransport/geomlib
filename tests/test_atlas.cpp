@@ -286,6 +286,69 @@ int main() {
         geomlib_trimesh_free(&m);
     }
 
+    /* Flat charts are not distorted at all. */
+    {
+        geomlib_trimesh box;
+        geomlib_create_box(&box, 4.0f, 1.0f, 0.3f);
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        geomlib_atlas a = geomlib_atlas_create(8);
+        CHECK(geomlib_generate_atlas(&box, &params, &a) == GEOMLIB_MESH_SUCCESS, "box atlas succeeds");
+        std::printf("  box stretch: avg %.4f, max %.4f\n", a.avg_stretch, a.max_stretch);
+        CHECK(std::fabs(a.avg_stretch - 1.0f) < 1e-3f && a.max_stretch < 1.001f, "the faces of a box are not stretched");
+        geomlib_atlas_free(&a);
+        geomlib_trimesh_free(&box);
+    }
+
+    /* A closed tube with a cap cannot be unfolded by LSCM: the fallback starts
+     * afresh and succeeds. */
+    {
+        geomlib_trimesh tube;
+        geomlib_create_cylinder(&tube, 0.5f, 1.0f, 8);
+        geomlib_remove_duplicate_vertices(&tube, 1e-5f);
+        geomlib_remove_degenerate_triangles(&tube, 1e-12f);
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        params.segmentation = GEOMLIB_ATLAS_SEG_DISTORTION;
+        params.parameterization = GEOMLIB_PARAM_HARMONIC;
+        geomlib_atlas a = geomlib_atlas_create(4);
+        int harmonic = geomlib_generate_atlas(&tube, &params, &a);
+        geomlib_atlas_free(&a);
+        params.parameterization = GEOMLIB_PARAM_LSCM;
+        a = geomlib_atlas_create(4);
+        int lscm = geomlib_generate_atlas(&tube, &params, &a);
+        std::printf("  tube with distortion charts: harmonic rc %d, lscm rc %d\n", harmonic, lscm);
+        CHECK(lscm == GEOMLIB_MESH_SUCCESS || lscm == harmonic, "lscm charts succeed where harmonic ones do");
+        geomlib_atlas_free(&a);
+        geomlib_trimesh_free(&tube);
+    }
+
+    /* A flat spiral ramp with two turns: LSCM lays its turns on top of each
+     * other, so the atlas uses the harmonic map. */
+    {
+        const int n = 80;
+        geomlib_trimesh ramp;
+        geomlib_trimesh_init(&ramp, 2 * (n + 1), 2 * n);
+        for (int i = 0; i <= n; ++i) {
+            float angle = 4.0f * 3.14159265f * (float)i / n;
+            for (int j = 0; j < 2; ++j)
+                geomlib_trimesh_add_vertex(&ramp, {(1.0f + j) * std::cos(angle), (1.0f + j) * std::sin(angle), 0.002f * i}, nullptr, nullptr);
+        }
+        for (uint32_t i = 0; i < (uint32_t)n; ++i) {
+            geomlib_trimesh_add_triangle(&ramp, 2 * i, 2 * i + 1, 2 * i + 3);
+            geomlib_trimesh_add_triangle(&ramp, 2 * i, 2 * i + 3, 2 * i + 2);
+        }
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        params.normalize_charts = false;
+        params.optimize_rotation = false;
+        geomlib_atlas lscm = geomlib_atlas_create(1), harmonic = geomlib_atlas_create(1);
+        CHECK(geomlib_generate_atlas(&ramp, &params, &lscm) == GEOMLIB_MESH_SUCCESS && lscm.chart_count == 1, "ramp atlas succeeds");
+        params.parameterization = GEOMLIB_PARAM_HARMONIC;
+        CHECK(geomlib_generate_atlas(&ramp, &params, &harmonic) == GEOMLIB_MESH_SUCCESS, "harmonic ramp atlas succeeds");
+        CHECK(!std::memcmp(lscm.uvs, harmonic.uvs, ramp.vertex_count * sizeof(geomlib_vec2)), "an overlapping chart uses the harmonic map");
+        geomlib_atlas_free(&lscm);
+        geomlib_atlas_free(&harmonic);
+        geomlib_trimesh_free(&ramp);
+    }
+
     std::printf("\n=== ALL TESTS PASSED ===\n");
     return 0;
 }

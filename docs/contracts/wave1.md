@@ -8,7 +8,8 @@
   growing with acceptance predicates), shelf, MaxRects best-short-side-fit and
   guillotine packing at one common scale inside the unit square, equal texel
   density per chart (`normalize_charts`), chart rotation optimization, one copy of
-  a border vertex per chart that uses it (vertices are appended), and a true coverage
+  a border vertex per chart that uses it (vertices are appended), LSCM charts that fold
+  or overlap themselves replaced by the harmonic map, and a true coverage
   percentage (packed chart area / atlas extent).
 - **Catmull–Clark subdivision** — face points, edge points and the valence
   vertex rule, generalized to triangular faces; each face splits into 3 quads

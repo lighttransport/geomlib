@@ -16,6 +16,7 @@
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_healing.h"
 #include "geomlib/geomlib_sparse.h"
+#include "geomlib_sparse_chol.h"
 
 #include <float.h>
 #include <math.h>
@@ -335,6 +336,56 @@ static int ls_solve(ls_system *s, size_t nrows, double *x)
                                         : GEOMLIB_MESH_ERROR_INVALID;
 }
 
+/* Solve the normal equations by factorization. Fails when they are singular. */
+static int ls_solve_direct(const ls_system *s, size_t nrows, double *x)
+{
+    geomlib_spmat a = {0}, ata = {0};
+    geomlib_chol chol;
+    uint32_t *rows = NULL, *cols = NULL;
+    double *vals = NULL, *rhs = NULL;
+    size_t r, i, j, n = 0, cap = 0;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    if (geomlib_spmat_from_triplets(s->rows, s->cols, s->vals, s->count, nrows,
+                                    s->ncols, &a) != GEOMLIB_SPARSE_SUCCESS)
+        return GEOMLIB_MESH_ERROR_INVALID;
+    for (r = 0; r < nrows; ++r) {
+        size_t len = a.rowptr[r + 1] - a.rowptr[r];
+        cap += len * len;
+    }
+    rows = (uint32_t *)malloc((cap + 1) * sizeof(uint32_t));
+    cols = (uint32_t *)malloc((cap + 1) * sizeof(uint32_t));
+    vals = (double *)malloc((cap + 1) * sizeof(double));
+    rhs = (double *)calloc(s->ncols + 1, sizeof(double));
+    if (!rows || !cols || !vals || !rhs) goto cleanup;
+    for (r = 0; r < nrows; ++r) {
+        for (i = a.rowptr[r]; i < a.rowptr[r + 1]; ++i) {
+            rhs[a.colidx[i]] += a.values[i] * s->b[r];
+            for (j = a.rowptr[r]; j < a.rowptr[r + 1]; ++j) {
+                rows[n] = a.colidx[i];
+                cols[n] = a.colidx[j];
+                vals[n++] = a.values[i] * a.values[j];
+            }
+        }
+    }
+    rc = GEOMLIB_MESH_ERROR_INVALID;
+    if (geomlib_spmat_from_triplets(rows, cols, vals, n, s->ncols, s->ncols, &ata) !=
+        GEOMLIB_SPARSE_SUCCESS) goto cleanup;
+    if (geomlib_chol_factor(&ata, &chol) == GEOMLIB_SPARSE_SUCCESS) {
+        geomlib_chol_solve(&chol, rhs, x);
+        geomlib_chol_free(&chol);
+        rc = GEOMLIB_MESH_SUCCESS;
+        for (i = 0; i < s->ncols; ++i)
+            if (!isfinite(x[i])) rc = GEOMLIB_MESH_ERROR_INVALID;
+    }
+
+cleanup:
+    free(rows); free(cols); free(vals); free(rhs);
+    geomlib_spmat_free(&a);
+    geomlib_spmat_free(&ata);
+    return rc;
+}
+
 static void ls_free(ls_system *s)
 {
     free(s->rows); free(s->cols); free(s->vals); free(s->b);
@@ -345,9 +396,10 @@ static void ls_free(ls_system *s)
 /* Free-boundary LSCM                                                        */
 /* ------------------------------------------------------------------------- */
 
-int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
-                                   uint32_t pin_a, uint32_t pin_b,
-                                   geomlib_uv_coords *uvs)
+/* `direct` factorizes the system. The iterative solver is slower and loses
+ * accuracy on meshes with many thousands of triangles. */
+static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b,
+                     int direct, geomlib_uv_coords *uvs)
 {
     uint32_t *bverts = NULL;
     size_t bcount = 0;
@@ -451,7 +503,11 @@ int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
         ls_add(&s, row+3, 2*pin_b+1, weight); s.b[row+3] = 0.0;
     }
 
-    rc = ls_solve(&s, nrows, x);
+    rc = direct ? ls_solve_direct(&s, nrows, x) : GEOMLIB_MESH_ERROR_INVALID;
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        memset(x, 0, mesh->vertex_count * 2 * sizeof(double));
+        rc = ls_solve(&s, nrows, x);
+    }
     if (rc == GEOMLIB_MESH_SUCCESS) {
         for (i = 0; i < mesh->vertex_count; ++i) {
             uvs->uvs[i].x = (float)x[2*i];
@@ -460,6 +516,15 @@ int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
     }
     ls_free(&s); free(x); free(bverts);
     return rc;
+}
+
+/* Explicit pins keep the iterative solver: the quad pipeline calls this and
+ * depends on its exact output. */
+int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
+                                   uint32_t pin_a, uint32_t pin_b,
+                                   geomlib_uv_coords *uvs)
+{
+    return lscm_free(mesh, pin_a, pin_b, 0, uvs);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -699,7 +764,7 @@ int geomlib_parameterize_lscm(const geomlib_trimesh *mesh,
 {
     if (!mesh || !uvs) return GEOMLIB_MESH_ERROR_INVALID;
     if (boundary == GEOMLIB_BOUNDARY_NATURAL)
-        return geomlib_parameterize_lscm_free(mesh, UINT32_MAX, UINT32_MAX, uvs);
+        return lscm_free(mesh, UINT32_MAX, UINT32_MAX, 1, uvs);
     return geomlib_parameterize_harmonic(mesh, boundary, uvs);
 }
 
@@ -707,12 +772,38 @@ geomlib_param_params geomlib_param_params_default(geomlib_param_method method)
 {
     geomlib_param_params p;
     p.method = method;
-    p.boundary = GEOMLIB_BOUNDARY_CIRCLE;
+    /* A pinned boundary would turn LSCM into the harmonic map. */
+    p.boundary = method == GEOMLIB_PARAM_LSCM ? GEOMLIB_BOUNDARY_NATURAL
+                                              : GEOMLIB_BOUNDARY_CIRCLE;
     p.pin_vertex_0 = UINT32_MAX;
     p.pin_vertex_1 = UINT32_MAX;
     p.max_iterations = 10;
     p.normalize_uvs = true;
     return p;
+}
+
+/* Fit the UVs into [0,1]. With `keep_aspect` both axes get the same scale, which
+ * keeps the angles; the shorter side then ends below 1. */
+static void normalize_uvs(geomlib_uv_coords *uvs, int keep_aspect)
+{
+    if (!uvs || !uvs->uvs || uvs->vertex_count == 0) return;
+    float min_u = FLT_MAX, min_v = FLT_MAX, max_u = -FLT_MAX, max_v = -FLT_MAX;
+    for (size_t i = 0; i < uvs->vertex_count; ++i) {
+        if (uvs->uvs[i].x < min_u) min_u = uvs->uvs[i].x;
+        if (uvs->uvs[i].y < min_v) min_v = uvs->uvs[i].y;
+        if (uvs->uvs[i].x > max_u) max_u = uvs->uvs[i].x;
+        if (uvs->uvs[i].y > max_v) max_v = uvs->uvs[i].y;
+    }
+    float su = (max_u > min_u) ? 1.0f / (max_u - min_u) : 1.0f;
+    float sv = (max_v > min_v) ? 1.0f / (max_v - min_v) : 1.0f;
+    if (keep_aspect) {
+        float range = max_u - min_u > max_v - min_v ? max_u - min_u : max_v - min_v;
+        su = sv = range > 0.0f ? 1.0f / range : 1.0f;
+    }
+    for (size_t i = 0; i < uvs->vertex_count; ++i) {
+        uvs->uvs[i].x = (uvs->uvs[i].x - min_u) * su;
+        uvs->uvs[i].y = (uvs->uvs[i].y - min_v) * sv;
+    }
 }
 
 int geomlib_parameterize(const geomlib_trimesh *mesh,
@@ -724,8 +815,7 @@ int geomlib_parameterize(const geomlib_trimesh *mesh,
     switch (params->method) {
         case GEOMLIB_PARAM_LSCM:
             if (params->boundary == GEOMLIB_BOUNDARY_NATURAL)
-                rc = geomlib_parameterize_lscm_free(mesh, params->pin_vertex_0,
-                                                    params->pin_vertex_1, uvs);
+                rc = lscm_free(mesh, params->pin_vertex_0, params->pin_vertex_1, 1, uvs);
             else
                 rc = geomlib_parameterize_harmonic(mesh, params->boundary, uvs);
             break;
@@ -740,26 +830,14 @@ int geomlib_parameterize(const geomlib_trimesh *mesh,
             return GEOMLIB_MESH_ERROR_INVALID;
     }
     if (rc == GEOMLIB_MESH_SUCCESS && params->normalize_uvs)
-        geomlib_normalize_uvs(uvs);
+        normalize_uvs(uvs, params->method == GEOMLIB_PARAM_LSCM &&
+                           params->boundary == GEOMLIB_BOUNDARY_NATURAL);
     return rc;
 }
 
 void geomlib_normalize_uvs(geomlib_uv_coords *uvs)
 {
-    if (!uvs || !uvs->uvs || uvs->vertex_count == 0) return;
-    float min_u = FLT_MAX, min_v = FLT_MAX, max_u = -FLT_MAX, max_v = -FLT_MAX;
-    for (size_t i = 0; i < uvs->vertex_count; ++i) {
-        if (uvs->uvs[i].x < min_u) min_u = uvs->uvs[i].x;
-        if (uvs->uvs[i].y < min_v) min_v = uvs->uvs[i].y;
-        if (uvs->uvs[i].x > max_u) max_u = uvs->uvs[i].x;
-        if (uvs->uvs[i].y > max_v) max_v = uvs->uvs[i].y;
-    }
-    float su = (max_u > min_u) ? 1.0f / (max_u - min_u) : 1.0f;
-    float sv = (max_v > min_v) ? 1.0f / (max_v - min_v) : 1.0f;
-    for (size_t i = 0; i < uvs->vertex_count; ++i) {
-        uvs->uvs[i].x = (uvs->uvs[i].x - min_u) * su;
-        uvs->uvs[i].y = (uvs->uvs[i].y - min_v) * sv;
-    }
+    normalize_uvs(uvs, 0);
 }
 
 geomlib_uv_coords geomlib_uv_coords_create(size_t vertex_count, size_t triangle_count)

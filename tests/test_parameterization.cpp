@@ -219,6 +219,38 @@ int main(void)
         geomlib_uv_coords_free(&uv);
     }
 
+    /* LSCM flattens a flat sheet without distortion, whatever its size and
+     * direction. The iterative solver got the large one wrong. */
+    for (int k = 0; k < 6; ++k) {
+        geomlib_trimesh sheet;
+        geomlib_create_plane(&sheet, 4.0f, 1.0f, k < 3 ? 1 : k < 5 ? 12 : 90);
+        for (size_t i = 0; i < sheet.vertex_count; ++i) {
+            geomlib_vec3 p = sheet.vertices[i];
+            float c = std::cos(0.7f * k), s = std::sin(0.7f * k);
+            sheet.vertices[i] = {c * p.x - s * p.z, 0.3f * p.x + p.y, s * p.x + c * p.z};
+        }
+        geomlib_uv_coords uv = geomlib_uv_coords_create(sheet.vertex_count, sheet.triangle_count);
+        geomlib_param_params params = geomlib_param_params_default(GEOMLIB_PARAM_LSCM);
+        int rc = k == 1 ? geomlib_parameterize_lscm(&sheet, GEOMLIB_BOUNDARY_NATURAL, &uv)
+                        : geomlib_parameterize(&sheet, &params, &uv);
+        check(rc == GEOMLIB_MESH_SUCCESS, "lscm of a flat sheet rc");
+        float lo = 1e9f, hi = 0.0f, range = 0.0f;
+        for (size_t t = 0; t < sheet.triangle_count; ++t)
+            for (int j = 0; j < 3; ++j) {
+                uint32_t a = sheet.indices[3 * t + j], b = sheet.indices[3 * t + (j + 1) % 3];
+                float scale = std::hypot(uv.uvs[a].x - uv.uvs[b].x, uv.uvs[a].y - uv.uvs[b].y) /
+                              geomlib_vec3_length(geomlib_vec3_sub(sheet.vertices[a], sheet.vertices[b]));
+                lo = std::fmin(lo, scale); hi = std::fmax(hi, scale);
+                range = std::fmax(range, std::fmax(uv.uvs[a].x, uv.uvs[a].y));
+                if (k != 1) check(uv.uvs[a].x >= 0.0f && uv.uvs[a].y >= 0.0f, "normalized lscm starts at 0");
+            }
+        std::printf("lscm flat sheet %zu triangles: edge scale %.5f to %.5f\n", sheet.triangle_count, lo, hi);
+        check(hi < 1.001f * lo, "lscm of a flat sheet is a similarity");
+        if (k != 1) check(std::fabs(range - 1.0f) < 1e-4f, "normalized lscm reaches 1");
+        geomlib_uv_coords_free(&uv);
+        geomlib_trimesh_free(&sheet);
+    }
+
     /* ARAP with boundary pinned to a circle. */
     {
         geomlib_uv_coords uv = geomlib_uv_coords_create(disk.vertex_count, disk.triangle_count);
