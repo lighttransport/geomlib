@@ -7,7 +7,8 @@
 - **Texture atlas** — planarity and distortion chart segmentation (region
   growing with acceptance predicates), shelf, MaxRects best-short-side-fit and
   guillotine packing at one common scale inside the unit square, equal texel
-  density per chart (`normalize_charts`), chart rotation optimization, and a true coverage
+  density per chart (`normalize_charts`), chart rotation optimization, one copy of
+  a border vertex per chart that uses it (vertices are appended), and a true coverage
   percentage (packed chart area / atlas extent).
 - **Catmull–Clark subdivision** — face points, edge points and the valence
   vertex rule, generalized to triangular faces; each face splits into 3 quads
@@ -29,7 +30,8 @@ C11, no external dependencies; memory-buffer friendly; WASM: yes for all.
 ## Acceptance
 
 - `tests/test_atlas.cpp`: all segmentation × packing combinations, coverage
-  in (0,100], finite UVs.
+  in (0,100], finite UVs; on welded meshes every triangle keeps its chart's UVs,
+  and positions, normals and triangle order stay.
 - `tests/test_subdivision.cpp`: closed manifold preserved, 6 triangles per
   input face.
 - `tests/test_repair.cpp`: soup reconstruction yields a closed oriented

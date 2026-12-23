@@ -691,16 +691,99 @@ int geomlib_atlas_pack_charts(
     return place_charts(atlas, params);
 }
 
+/* A vertex holds one UV, so a vertex used by several charts gets a copy for
+ * every chart after the first. The triangles and the vertex map of those charts
+ * then refer to the copies. On failure the mesh keeps its vertices. */
+static int split_shared_vertices(geomlib_trimesh *mesh, geomlib_atlas *atlas)
+{
+    size_t n = mesh->vertex_count, total = n, capacity;
+    uint32_t *used_by, *copy;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+
+    if (!n) return GEOMLIB_MESH_SUCCESS;
+    used_by = (uint32_t *)calloc(n, sizeof(uint32_t)); /* last chart + 1 */
+    copy = (uint32_t *)malloc(n * sizeof(uint32_t));   /* the vertex in that chart */
+    if (!used_by || !copy) goto cleanup;
+
+    for (size_t c = 0; c < atlas->chart_count; ++c) {
+        const geomlib_atlas_chart *chart = &atlas->charts[c];
+        if (!chart->uvs) continue;
+        for (size_t i = 0; i < chart->vertex_count; ++i) {
+            if (chart->vertex_map[i] >= n) { rc = GEOMLIB_MESH_ERROR_INVALID; goto cleanup; }
+            if (used_by[chart->vertex_map[i]]) total++;
+            used_by[chart->vertex_map[i]] = 1;
+        }
+    }
+    if (total == n) { rc = GEOMLIB_MESH_SUCCESS; goto cleanup; }
+    if (total > UINT32_MAX || total > SIZE_MAX / sizeof(geomlib_vec3)) goto cleanup;
+
+    /* The optional arrays may be shorter than vertex_capacity: resize them all. */
+    capacity = total > mesh->vertex_capacity ? total : mesh->vertex_capacity;
+    {
+        geomlib_vec3 *grown = (geomlib_vec3 *)realloc(mesh->vertices, capacity * sizeof(*grown));
+        if (!grown) goto cleanup;
+        mesh->vertices = grown;
+    }
+    if (mesh->normals) {
+        geomlib_vec3 *grown = (geomlib_vec3 *)realloc(mesh->normals, capacity * sizeof(*grown));
+        if (!grown) goto cleanup;
+        mesh->normals = grown;
+    }
+    if (mesh->texcoords) {
+        geomlib_vec2 *grown = (geomlib_vec2 *)realloc(mesh->texcoords, capacity * sizeof(*grown));
+        if (!grown) goto cleanup;
+        mesh->texcoords = grown;
+    }
+    mesh->vertex_capacity = capacity;
+
+    memset(used_by, 0, n * sizeof(uint32_t));
+    for (size_t c = 0; c < atlas->chart_count; ++c) {
+        geomlib_atlas_chart *chart = &atlas->charts[c];
+        if (!chart->uvs) continue;
+        for (size_t i = 0; i < chart->vertex_count; ++i) {
+            uint32_t v = chart->vertex_map[i];
+            copy[v] = v;
+            if (used_by[v]) {
+                copy[v] = (uint32_t)mesh->vertex_count++;
+                mesh->vertices[copy[v]] = mesh->vertices[v];
+                if (mesh->normals) mesh->normals[copy[v]] = mesh->normals[v];
+                if (mesh->texcoords) mesh->texcoords[copy[v]] = mesh->texcoords[v];
+                chart->vertex_map[i] = copy[v];
+            }
+            used_by[v] = (uint32_t)(c + 1);
+        }
+        for (size_t t = 0; t < chart->triangle_count; ++t) {
+            uint32_t *corner;
+            if (chart->triangles[t] >= mesh->triangle_count) continue;
+            corner = &mesh->indices[(size_t)chart->triangles[t] * 3];
+            for (int k = 0; k < 3; ++k)
+                if (corner[k] < n && used_by[corner[k]] == c + 1) corner[k] = copy[corner[k]];
+        }
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+
+cleanup:
+    free(used_by);
+    free(copy);
+    return rc;
+}
+
 /* Apply atlas UVs to mesh */
 int geomlib_atlas_apply_to_mesh(
     geomlib_trimesh *mesh,
     geomlib_atlas *atlas
 ) {
+    int rc;
     if (!mesh || !atlas) return GEOMLIB_MESH_ERROR_INVALID;
+
+    rc = split_shared_vertices(mesh, atlas);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
 
     /* Allocate UV array */
     if (!mesh->texcoords) {
-        mesh->texcoords = calloc(mesh->vertex_count, sizeof(geomlib_vec2));
+        size_t capacity = mesh->vertex_capacity > mesh->vertex_count ? mesh->vertex_capacity
+                                                                     : mesh->vertex_count;
+        mesh->texcoords = calloc(capacity, sizeof(geomlib_vec2));
         if (!mesh->texcoords) return GEOMLIB_MESH_ERROR_MEMORY;
     }
 

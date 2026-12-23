@@ -1074,6 +1074,12 @@ const floor = m.loadMeshFromString(floorObj, 'obj');
 const nav = m.navmeshFindPath(floor, -5, -5, 0, 5, 5, 0, 0.2, 0.4);
 check(nav.built && nav.found && Math.abs(nav.length - Math.hypot(10, 10)) < 0.5,
       'navmesh path across an open floor is straight');
+const atlasBox = m.weldVertices(m.createBox(1, 1, 1), 1e-5);
+const atlasBefore = atlasBox.getVertexCount();
+const boxAtlas = m.generateTextureAtlas(atlasBox);
+check(atlasBefore === 8 && boxAtlas.success && boxAtlas.chartCount === 6 &&
+      atlasBox.getVertexCount() === 24 && boxAtlas.uvs.length === 48,
+      'atlas of a welded box gives each chart its own vertices');
 
 if (failures) {
   console.error(`\n${failures} WebAssembly check(s) failed`);

@@ -91,7 +91,10 @@ geomlib_atlas geomlib_atlas_create(size_t max_charts);
 /* Free atlas */
 void geomlib_atlas_free(geomlib_atlas *atlas);
 
-/* Generate texture atlas for mesh */
+/* Generate texture atlas for mesh. A vertex holds one UV, so vertices on the
+ * border between charts are duplicated: vertex_count can grow and indices change,
+ * while triangle order, positions and normals stay. See
+ * geomlib_atlas_apply_to_mesh. */
 int geomlib_generate_atlas(
     geomlib_trimesh *mesh,
     const geomlib_atlas_params *params,
@@ -121,7 +124,10 @@ int geomlib_atlas_pack_charts(
 );
 
 /* Apply atlas UVs to mesh and publish the whole-mesh UV array on `atlas`
- * (atlas->uvs / atlas->uv_count). */
+ * (atlas->uvs / atlas->uv_count). A vertex used by several charts keeps the UV of
+ * the first one; each further chart gets a copy, appended after the existing
+ * vertices. The indices and the charts' vertex_map refer to the copies. To get a
+ * connected surface again, weld the mesh by position. */
 int geomlib_atlas_apply_to_mesh(
     geomlib_trimesh *mesh,
     geomlib_atlas *atlas

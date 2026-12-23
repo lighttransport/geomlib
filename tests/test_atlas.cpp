@@ -226,6 +226,66 @@ int main() {
         }
     }
 
+    /* Welded meshes: a vertex on a chart border gets one copy per chart, so every
+     * corner has the UV its own chart gave it, and the surface stays the same. */
+    for (int k = 0; k < 6; ++k) {
+        geomlib_trimesh m;
+        if (k % 3 == 0) geomlib_create_box(&m, 4.0f, 1.0f, 0.3f);
+        else if (k % 3 == 1) geomlib_create_cylinder(&m, 0.5f, 1.0f, 24);
+        else geomlib_create_sphere(&m, 1.0f, 24, 12);
+        geomlib_remove_duplicate_vertices(&m, 1e-5f);
+        geomlib_remove_degenerate_triangles(&m, 1e-12f);
+        if (k < 3) geomlib_trimesh_compute_normals(&m);
+        else { free(m.normals); m.normals = nullptr; free(m.texcoords); m.texcoords = nullptr; }
+        const size_t before = m.vertex_count, corners = m.triangle_count * 3;
+        std::vector<geomlib_vec3> position(corners), normal(corners);
+        for (size_t i = 0; i < corners; ++i) {
+            position[i] = m.vertices[m.indices[i]];
+            if (m.normals) normal[i] = m.normals[m.indices[i]];
+        }
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        geomlib_atlas a = geomlib_atlas_create(8);
+        CHECK(geomlib_generate_atlas(&m, &params, &a) == GEOMLIB_MESH_SUCCESS && a.chart_count > 1,
+              "a welded mesh gets several charts");
+        size_t chart_vertices = 0;
+        for (size_t c = 0; c < a.chart_count; ++c) chart_vertices += a.charts[c].vertex_count;
+        CHECK(m.vertex_count == chart_vertices && m.vertex_count > before,
+              "every chart has its own vertices");
+        if (k % 3 == 0) CHECK(before == 8 && m.vertex_count == 24, "a welded box has 8 vertices, then 24");
+        CHECK(m.triangle_count * 3 == corners && a.uv_count == m.vertex_count, "sizes match");
+        for (size_t i = 0; i < corners; ++i) {
+            CHECK(m.indices[i] < m.vertex_count, "indices are valid");
+            CHECK(!std::memcmp(&position[i], &m.vertices[m.indices[i]], sizeof(geomlib_vec3)), "corners keep their positions");
+            CHECK((m.normals != nullptr) == (k < 3), "normals are neither added nor dropped");
+            if (m.normals)
+                CHECK(!std::memcmp(&normal[i], &m.normals[m.indices[i]], sizeof(geomlib_vec3)), "corners keep their normals");
+        }
+        std::vector<int> owner(m.vertex_count, -1);
+        for (size_t c = 0; c < a.chart_count; ++c) {
+            const geomlib_atlas_chart &p = a.charts[c];
+            for (size_t i = 0; i < p.vertex_count; ++i) {
+                CHECK(owner[p.vertex_map[i]] == -1, "no vertex belongs to two charts");
+                owner[p.vertex_map[i]] = (int)c;
+                geomlib_vec2 uv = m.texcoords[p.vertex_map[i]];
+                CHECK(std::fabs(uv.x - (p.uvs[i].x - p.uv_min.x) * p.atlas_scale.x - p.atlas_offset.x) < 1e-6f &&
+                      std::fabs(uv.y - (p.uvs[i].y - p.uv_min.y) * p.atlas_scale.y - p.atlas_offset.y) < 1e-6f,
+                      "vertices have the UVs of their chart");
+            }
+            for (size_t t = 0; t < p.triangle_count; ++t)
+                for (int j = 0; j < 3; ++j)
+                    CHECK(owner[m.indices[p.triangles[t] * 3 + j]] == (int)c, "triangles use the vertices of their chart");
+        }
+        const size_t split = m.vertex_count;
+        CHECK(geomlib_atlas_apply_to_mesh(&m, &a) == GEOMLIB_MESH_SUCCESS && m.vertex_count == split,
+              "applying again adds nothing");
+        geomlib_vec2 uv = {0.5f, 0.5f};
+        for (int i = 0; i < 100; ++i)
+            CHECK(geomlib_trimesh_add_vertex(&m, {0, 0, 0}, nullptr, &uv) == GEOMLIB_MESH_SUCCESS, "the mesh can still grow");
+        std::printf("  welded shape %d: %zu -> %zu vertices, max stretch %.2f\n", k, before, split, a.max_stretch);
+        geomlib_atlas_free(&a);
+        geomlib_trimesh_free(&m);
+    }
+
     std::printf("\n=== ALL TESTS PASSED ===\n");
     return 0;
 }
