@@ -17,7 +17,6 @@
 #include "geomlib/geomlib_healing.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib_sparse_chol.h"
-#include "geomlib_parameterization_internal.h"
 
 #include <float.h>
 #include <math.h>
@@ -397,8 +396,9 @@ static void ls_free(ls_system *s)
 /* Free-boundary LSCM                                                        */
 /* ------------------------------------------------------------------------- */
 
-static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b,
-                     int direct, geomlib_uv_coords *uvs)
+int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
+                                   uint32_t pin_a, uint32_t pin_b,
+                                   geomlib_uv_coords *uvs)
 {
     uint32_t *bverts = NULL;
     size_t bcount = 0;
@@ -504,7 +504,7 @@ static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b
 
     /* The iterative solver loses accuracy on meshes with many thousands of
      * triangles. It is only for singular systems, such as loose vertices. */
-    rc = direct ? ls_solve_direct(&s, nrows, x) : GEOMLIB_MESH_ERROR_INVALID;
+    rc = ls_solve_direct(&s, nrows, x);
     if (rc != GEOMLIB_MESH_SUCCESS) {
         memset(x, 0, mesh->vertex_count * 2 * sizeof(double));
         rc = ls_solve(&s, nrows, x);
@@ -517,20 +517,6 @@ static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b
     }
     ls_free(&s); free(x); free(bverts);
     return rc;
-}
-
-int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
-                                   uint32_t pin_a, uint32_t pin_b,
-                                   geomlib_uv_coords *uvs)
-{
-    return lscm_free(mesh, pin_a, pin_b, 1, uvs);
-}
-
-int geomlib_parameterize_lscm_iterative(const geomlib_trimesh *mesh,
-                                        uint32_t pin_a, uint32_t pin_b,
-                                        geomlib_uv_coords *uvs)
-{
-    return lscm_free(mesh, pin_a, pin_b, 0, uvs);
 }
 
 /* ------------------------------------------------------------------------- */

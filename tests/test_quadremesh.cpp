@@ -1320,7 +1320,7 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh,
 
 /* The seam translations of a torus fix how many cells the grid has. Rounding them
  * from a map that ignores the seams left a few large, skewed quads. */
-static void test_p5_torus_grid(bool fine)
+static void test_p5_torus_grid(bool fine, int miq)
 {
     struct Case { const char *name; int nu, nv; float r; int shape; bool fine; };
     const Case cases[] = {
@@ -1356,22 +1356,22 @@ static void test_p5_torus_grid(bool fine)
         const double wanted = area / (size * size);
         geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
         p.field_p5 = 1;
-        p.use_miq = 1;
+        p.use_miq = miq;
         geomlib_quadmesh out = {};
         geomlib_quadmesh_stats st = {};
         int rc = geomlib_quadrangulate_field(&torus, &p, &out);
         bool ok = rc == GEOMLIB_MESH_SUCCESS &&
                   geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS;
-        std::printf("torus grid %s: rc=%d quads=%zu (wanted %.0f) angles %.1f..%.1f, mean deviation %.2f\n", c.name,
-                    rc, out.quad_count, wanted, st.min_angle, st.max_angle, st.mean_angle_deviation);
+        std::printf("torus grid %s%s: rc=%d quads=%zu (wanted %.0f) angles %.1f..%.1f, mean deviation %.2f\n", c.name,
+                    miq ? " MIQ" : "", rc, out.quad_count, wanted, st.min_angle, st.max_angle, st.mean_angle_deviation);
         char msg[96];
-        std::snprintf(msg, sizeof(msg), "torus grid %.16s: closed, regular quad mesh", c.name);
+        std::snprintf(msg, sizeof(msg), "torus grid %.16s%s: closed, regular quad mesh", c.name, miq ? " MIQ" : "");
         check(ok && out.triangle_count == 0 && st.boundary_edges == 0 && st.is_manifold &&
               st.euler_characteristic == 0 && st.irregular_vertices == 0, msg);
-        std::snprintf(msg, sizeof(msg), "torus grid %.16s: quads have the requested size", c.name);
+        std::snprintf(msg, sizeof(msg), "torus grid %.16s%s: quads have the requested size", c.name, miq ? " MIQ" : "");
         check(ok && (double)out.quad_count > 0.75 * wanted && (double)out.quad_count < 1.33 * wanted, msg);
         if (c.r > 0.1f) { /* a slim tube has room for only a few skewed cells */
-            std::snprintf(msg, sizeof(msg), "torus grid %.16s: corners are close to right angles", c.name);
+            std::snprintf(msg, sizeof(msg), "torus grid %.16s%s: corners are close to right angles", c.name, miq ? " MIQ" : "");
             check(ok && st.min_angle > 72.0f && st.max_angle < 108.0f && st.mean_angle_deviation < 8.0f, msg);
         }
         geomlib_quadmesh_free(&out);
@@ -1980,8 +1980,8 @@ int main(int argc, char **argv)
         test_open_cone_cut_graph();
     }
     if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
-    if (test_group("p5_torus")) test_p5_torus_grid(false);
-    if (test_group("p5_torus_fine")) test_p5_torus_grid(true);
+    if (test_group("p5_torus")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(false, miq);
+    if (test_group("p5_torus_fine")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(true, miq);
     if (test_group("open")) test_hard_seam_open_p5();
     if (test_group("stress")) test_p5_stress();
     test_p5_closed_robustness();

@@ -20,7 +20,6 @@
  * C11, no external dependencies, wasm32 safe.
  */
 
-#include "geomlib_parameterization_internal.h"
 #include "geomlib/geomlib_quadremesh.h"
 
 #include "geomlib/geomlib_accel.h"
@@ -5513,7 +5512,7 @@ search_cleanup:
  * With all seam rotations zero, u and v are functions with two integer periods
  * each, and these four numbers alone fix the number and the shape of the grid
  * cells. Rounding them from a map that ignores the seams can shrink the grid to a
- * few cells. Fitting them to the field does not work either: the MIQ field turns
+ * few cells. Fitting them to the field does not work either: both fields turn
  * once around the hole, in opposite directions on the two halves of the torus, so
  * its best fit has almost no periods.
  *
@@ -8147,8 +8146,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
             free(mu); free(dux); free(duy);
         }
         if (!metric_uv_applied) {
-            int lsrc = geomlib_parameterize_lscm_iterative(&cut, (uint32_t)pin0,
-                                                           (uint32_t)pin1, &lscm);
+            int lsrc = geomlib_parameterize_lscm_free(&cut, (uint32_t)pin0,
+                                                      (uint32_t)pin1, &lscm);
             if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: lscm rc=%d\n", lsrc);
             if (lsrc != GEOMLIB_MESH_SUCCESS) {
                 /* Tiny or degenerate cut meshes can fail the LSCM solve (e.g. the
@@ -8671,7 +8670,7 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                     }
                                     {
                                         int crc = GEOMLIB_MESH_SUCCESS;
-                                        if (gate_p5 && p->use_miq && chi0 == 0)
+                                        if (gate_p5 && chi0 == 0)
                                             crc = fq_p4_torus_translations(&cut, &work, orig, beta, quad, &lscm,
                                                                            pairs, np, sidx, nsvert, ptx, pty,
                                                                            &cand_tx, &cand_ty, &ncand);
