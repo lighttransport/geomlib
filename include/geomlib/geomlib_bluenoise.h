@@ -1,9 +1,9 @@
 /*
  * geomlib - Blue-noise surface sampling
  *
- * Bridson's Poisson-disk sampling generalized to triangle meshes: candidate
- * points are generated in triangles with area-weighted selection and rejected
- * if they are too close to an accepted sample (spatial hash acceleration).
+ * Poisson-disk sampling of triangle meshes by dart throwing: random points,
+ * uniform over the surface, are rejected if they are too close to an accepted
+ * sample. A hash grid finds the samples near a point.
  */
 
 #ifndef GEOMLIB_BLUENOISE_H

@@ -4,10 +4,13 @@
 
 ## Source (paper only)
 
+- Robert L. Cook, "Stochastic Sampling in Computer Graphics", ACM Transactions
+  on Graphics 5(1), 1986: dart throwing, here with area-weighted triangle
+  selection.
 - Robert Bridson, "Fast Poisson Disk Sampling in Arbitrary Dimensions",
-  SIGGRAPH 2007 Technical Sketch. Adapted to triangle meshes with
-  area-weighted triangle selection; the spatial-hash acceleration is a future
-  optimization (current implementation uses brute-force separation checks).
+  SIGGRAPH 2007 Technical Sketch: the background grid. It is a hash grid, so it
+  needs no bounds, and each dart costs O(log triangles + 1) whatever the number of
+  samples.
 
 ## API / constraints
 
@@ -17,9 +20,10 @@ C11, wasm32 safe.
 
 ## Acceptance
 
-`tests/test_bluenoise.cpp`: 572 samples on a unit sphere at min_distance 0.12;
-separation respected; deterministic for a fixed seed. WASM smoke checks the
-returned point array.
+`tests/test_bluenoise.cpp`: 562 samples on a unit sphere (24 segments, 12 rings,
+seed 42) at min_distance 0.12; separation respected on meshes of many sizes and
+positions, for distances from far below to far above the mesh size; deterministic
+for a fixed seed. WASM smoke checks the returned point array.
 
 ## Lean target
 
