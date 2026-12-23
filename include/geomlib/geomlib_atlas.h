@@ -104,7 +104,8 @@ int geomlib_generate_atlas(
 );
 
 /* Chart segmentation - segment mesh into charts. Every triangle ends up in
- * exactly one chart. Charts already in `atlas` are replaced. */
+ * exactly one chart. Charts already in `atlas` are replaced. Takes about linear time.
+ * Returns GEOMLIB_MESH_ERROR_INVALID if an index is out of range. */
 int geomlib_atlas_segment_mesh(
     const geomlib_trimesh *mesh,
     const geomlib_atlas_params *params,

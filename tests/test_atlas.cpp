@@ -35,8 +35,115 @@ static geomlib_atlas make_atlas_for_all_triangles(const geomlib_trimesh *mesh) {
     return atlas;
 }
 
+/* Charts as their definition says, looking at all triangles for every one: `normals`
+ * joins neighbours with a normal close to that of the first triangle, otherwise all
+ * triangles whose anisotropy is close to that of a member join. */
+static std::vector<std::vector<uint32_t>> reference_charts(const geomlib_trimesh &m, bool normals,
+                                                           const geomlib_atlas_params &params) {
+    const size_t count = m.triangle_count;
+    std::vector<geomlib_vec3> normal(count);
+    std::vector<float> ratio(count);
+    for (size_t t = 0; t < count; ++t) {
+        float lo = 1e30f, hi = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            float length = geomlib_vec3_length(geomlib_vec3_sub(m.vertices[m.indices[t * 3 + (k + 1) % 3]],
+                                                                m.vertices[m.indices[t * 3 + k]]));
+            lo = std::fmin(lo, length); hi = std::fmax(hi, length);
+        }
+        normal[t] = geomlib_trimesh_triangle_normal(&m, t);
+        ratio[t] = lo > 1e-8f ? hi / lo : 1.0f;
+    }
+    const float cosine = std::cos(params.normal_threshold * 3.14159265358979 / 180.0);
+    const float limit = 1.0f + 0.5f * (params.distortion_threshold - 1.0f);
+    std::vector<bool> used(count);
+    std::vector<std::vector<uint32_t>> charts;
+    for (uint32_t seed = 0; seed < count; ++seed) {
+        if (used[seed]) continue;
+        std::vector<uint32_t> stack = {seed}, members;
+        used[seed] = true;
+        while (!stack.empty()) {
+            uint32_t s = stack.back();
+            stack.pop_back();
+            members.push_back(s);
+            for (uint32_t t = 0; t < count; ++t) {
+                int shared = 0;
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t v = m.indices[t * 3 + k];
+                    shared += v == m.indices[s * 3] || v == m.indices[s * 3 + 1] || v == m.indices[s * 3 + 2];
+                }
+                bool joins = normals ? shared >= 2 && geomlib_vec3_dot(normal[seed], normal[t]) >= cosine
+                                     : ratio[s] <= ratio[t] * limit && ratio[t] <= ratio[s] * limit;
+                if (used[t] || !joins) continue;
+                used[t] = true;
+                stack.push_back(t);
+            }
+        }
+        charts.push_back(members);
+    }
+    return charts;
+}
+
+static int test_reference_charts() {
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 5, 5);
+    for (int round = 0; round < 60; ++round) {
+        /* Random triangles on few vertices: edges with many triangles, triangles
+         * that repeat a vertex, and duplicates. Every third mesh is a sphere. */
+        geomlib_trimesh m;
+        if (round % 3 == 0) {
+            geomlib_create_sphere(&m, 1.0f, 5 + round / 3, 6 + round / 5);
+        } else {
+            const int vertices = 5 + round, triangles = 4 * round;
+            geomlib_trimesh_init(&m, vertices, triangles);
+            for (int i = 0; i < vertices; ++i)
+                geomlib_trimesh_add_vertex(&m, {geomlib_pcg32_nextf(&rng), geomlib_pcg32_nextf(&rng),
+                                                round % 3 == 1 ? 0.0f : geomlib_pcg32_nextf(&rng)}, nullptr, nullptr);
+            for (int i = 0; i < triangles; ++i) {
+                uint32_t v[3];
+                for (uint32_t &x : v) x = geomlib_pcg32_next(&rng) % (uint32_t)vertices;
+                geomlib_trimesh_add_triangle(&m, v[0], v[1], v[2]);
+            }
+        }
+        for (int mode = 0; mode < 2; ++mode) {
+            geomlib_atlas_params params = geomlib_atlas_params_default();
+            params.segmentation = mode ? GEOMLIB_ATLAS_SEG_DISTORTION : GEOMLIB_ATLAS_SEG_AUTO;
+            params.normal_threshold = round % 2 ? 60.0f : 25.0f;
+            params.distortion_threshold = round % 2 ? 2.0f : 1.1f;
+            geomlib_atlas a = geomlib_atlas_create(1);
+            CHECK(geomlib_atlas_segment_mesh(&m, &params, &a) == GEOMLIB_MESH_SUCCESS, "segmentation succeeds");
+            const auto expected = reference_charts(m, mode == 0, params);
+            CHECK(a.chart_count == expected.size(), "as many charts as defined");
+            for (size_t c = 0; c < a.chart_count; ++c)
+                CHECK(a.charts[c].triangle_count == expected[c].size() &&
+                      !std::memcmp(a.charts[c].triangles, expected[c].data(), expected[c].size() * sizeof(uint32_t)),
+                      "charts have the triangles their definition says, in order");
+            geomlib_atlas_free(&a);
+        }
+        geomlib_trimesh_free(&m);
+    }
+
+    /* 50,000 triangles around one vertex. */
+    const uint32_t n = 50000;
+    geomlib_trimesh fan;
+    geomlib_trimesh_init(&fan, n + 1, n);
+    geomlib_trimesh_add_vertex(&fan, {0, 0.1f, 0}, nullptr, nullptr);
+    for (uint32_t i = 0; i < n; ++i)
+        geomlib_trimesh_add_vertex(&fan, {std::cos(6.2831853f * i / n), 0, std::sin(6.2831853f * i / n)}, nullptr, nullptr);
+    for (uint32_t i = 0; i < n; ++i) geomlib_trimesh_add_triangle(&fan, 0, 1 + (i + 1) % n, 1 + i);
+    geomlib_atlas_params params = geomlib_atlas_params_default();
+    geomlib_atlas a = geomlib_atlas_create(1);
+    CHECK(geomlib_atlas_segment_mesh(&fan, &params, &a) == GEOMLIB_MESH_SUCCESS && a.chart_count == 1,
+          "a large fan is one chart");
+    fan.indices[7] = n + 1;
+    CHECK(geomlib_atlas_segment_mesh(&fan, &params, &a) == GEOMLIB_MESH_ERROR_INVALID, "bad indices are refused");
+    geomlib_atlas_free(&a);
+    geomlib_trimesh_free(&fan);
+    return 0;
+}
+
 int main() {
     std::printf("=== Atlas Test Suite ===\n\n");
+    if (test_reference_charts()) return 1;
 
     geomlib_trimesh isometric = make_square(1.0f, 1.0f);
     geomlib_atlas atlas = make_atlas_for_all_triangles(&isometric);
