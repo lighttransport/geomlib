@@ -17,6 +17,7 @@
 #include "geomlib/geomlib_healing.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib_sparse_chol.h"
+#include "geomlib_parameterization_internal.h"
 
 #include <float.h>
 #include <math.h>
@@ -396,8 +397,6 @@ static void ls_free(ls_system *s)
 /* Free-boundary LSCM                                                        */
 /* ------------------------------------------------------------------------- */
 
-/* `direct` factorizes the system. The iterative solver is slower and loses
- * accuracy on meshes with many thousands of triangles. */
 static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b,
                      int direct, geomlib_uv_coords *uvs)
 {
@@ -503,6 +502,8 @@ static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b
         ls_add(&s, row+3, 2*pin_b+1, weight); s.b[row+3] = 0.0;
     }
 
+    /* The iterative solver loses accuracy on meshes with many thousands of
+     * triangles. It is only for singular systems, such as loose vertices. */
     rc = direct ? ls_solve_direct(&s, nrows, x) : GEOMLIB_MESH_ERROR_INVALID;
     if (rc != GEOMLIB_MESH_SUCCESS) {
         memset(x, 0, mesh->vertex_count * 2 * sizeof(double));
@@ -518,11 +519,16 @@ static int lscm_free(const geomlib_trimesh *mesh, uint32_t pin_a, uint32_t pin_b
     return rc;
 }
 
-/* Explicit pins keep the iterative solver: the quad pipeline calls this and
- * depends on its exact output. */
 int geomlib_parameterize_lscm_free(const geomlib_trimesh *mesh,
                                    uint32_t pin_a, uint32_t pin_b,
                                    geomlib_uv_coords *uvs)
+{
+    return lscm_free(mesh, pin_a, pin_b, 1, uvs);
+}
+
+int geomlib_parameterize_lscm_iterative(const geomlib_trimesh *mesh,
+                                        uint32_t pin_a, uint32_t pin_b,
+                                        geomlib_uv_coords *uvs)
 {
     return lscm_free(mesh, pin_a, pin_b, 0, uvs);
 }
@@ -764,7 +770,7 @@ int geomlib_parameterize_lscm(const geomlib_trimesh *mesh,
 {
     if (!mesh || !uvs) return GEOMLIB_MESH_ERROR_INVALID;
     if (boundary == GEOMLIB_BOUNDARY_NATURAL)
-        return lscm_free(mesh, UINT32_MAX, UINT32_MAX, 1, uvs);
+        return geomlib_parameterize_lscm_free(mesh, UINT32_MAX, UINT32_MAX, uvs);
     return geomlib_parameterize_harmonic(mesh, boundary, uvs);
 }
 
@@ -815,7 +821,8 @@ int geomlib_parameterize(const geomlib_trimesh *mesh,
     switch (params->method) {
         case GEOMLIB_PARAM_LSCM:
             if (params->boundary == GEOMLIB_BOUNDARY_NATURAL)
-                rc = lscm_free(mesh, params->pin_vertex_0, params->pin_vertex_1, 1, uvs);
+                rc = geomlib_parameterize_lscm_free(mesh, params->pin_vertex_0,
+                                                    params->pin_vertex_1, uvs);
             else
                 rc = geomlib_parameterize_harmonic(mesh, params->boundary, uvs);
             break;

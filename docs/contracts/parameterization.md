@@ -18,11 +18,13 @@
   triangle, solved as a real sparse least-squares system with two pinned
   vertices (removed translation/rotation/scale nullspace).
 - LSCM is conformal only with a natural boundary, which is its default. With a
-  circle or square it is the harmonic map. `geomlib_parameterize` and
-  `geomlib_parameterize_lscm` factorize the system; `geomlib_parameterize_lscm_free`
-  keeps the iterative solver, because the quad pipeline depends on its output. That
-  solver is inaccurate on large meshes (a flat 16,200-triangle sheet comes out
-  distorted), so prefer the other two.
+  circle or square it is the harmonic map. The system is factorized; the iterative
+  solver is only the fallback for singular systems, because it is inaccurate on
+  large meshes (a flat 16,200-triangle sheet came out distorted).
+- The quad pipeline still starts from the iterative solver, through the internal
+  `geomlib_parameterize_lscm_iterative`. With the accurate UVs the P5 stage with the
+  MIQ field drops from 1,304 to 100 quads on a 64x32 torus, so its grid choice has
+  to become stable first.
 - `geomlib_parameterize_arap`: local best-fit rotations and a global sparse
   least-squares solve, initialized from the harmonic solution with a uniform
   local tangent frame per vertex and rest edges scaled to the [0,1] atlas.

@@ -251,6 +251,33 @@ int main(void)
         geomlib_trimesh_free(&sheet);
     }
 
+    /* Explicit pins are as accurate: the pins are met exactly and a large flat
+     * sheet stays a similarity, wherever the pins are. */
+    for (int k = 0; k < 3; ++k) {
+        geomlib_trimesh sheet;
+        geomlib_create_plane(&sheet, 4.0f, 1.0f, k == 0 ? 6 : 90);
+        const uint32_t last = (uint32_t)sheet.vertex_count - 1;
+        const uint32_t p0 = k == 2 ? last / 2 : 0, p1 = k == 2 ? last / 2 + 40 : last;
+        geomlib_uv_coords uv = geomlib_uv_coords_create(sheet.vertex_count, sheet.triangle_count);
+        check(geomlib_parameterize_lscm_free(&sheet, p0, p1, &uv) == GEOMLIB_MESH_SUCCESS, "pinned lscm rc");
+        check(std::hypot(uv.uvs[p0].x, uv.uvs[p0].y) < 1e-4f &&
+              std::hypot(uv.uvs[p1].x - 1.0f, uv.uvs[p1].y) < 1e-4f, "pinned lscm meets both pins");
+        float expected = 1.0f / geomlib_vec3_length(geomlib_vec3_sub(sheet.vertices[p0], sheet.vertices[p1]));
+        float lo = 1e9f, hi = 0.0f;
+        for (size_t t = 0; t < sheet.triangle_count; ++t)
+            for (int j = 0; j < 3; ++j) {
+                uint32_t a = sheet.indices[3 * t + j], b = sheet.indices[3 * t + (j + 1) % 3];
+                float scale = std::hypot(uv.uvs[a].x - uv.uvs[b].x, uv.uvs[a].y - uv.uvs[b].y) /
+                              geomlib_vec3_length(geomlib_vec3_sub(sheet.vertices[a], sheet.vertices[b]));
+                lo = std::fmin(lo, scale); hi = std::fmax(hi, scale);
+            }
+        std::printf("pinned lscm %zu triangles: edge scale %.5f to %.5f, expected %.5f\n",
+                    sheet.triangle_count, lo, hi, expected);
+        check(lo > 0.998f * expected && hi < 1.002f * expected, "pinned lscm of a flat sheet is a similarity");
+        geomlib_uv_coords_free(&uv);
+        geomlib_trimesh_free(&sheet);
+    }
+
     /* ARAP with boundary pinned to a circle. */
     {
         geomlib_uv_coords uv = geomlib_uv_coords_create(disk.vertex_count, disk.triangle_count);

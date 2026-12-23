@@ -20,6 +20,7 @@
  * C11, no external dependencies, wasm32 safe.
  */
 
+#include "geomlib_parameterization_internal.h"
 #include "geomlib/geomlib_quadremesh.h"
 
 #include "geomlib/geomlib_accel.h"
@@ -7886,8 +7887,8 @@ static int fq_field_attempt(const geomlib_trimesh *input,
             free(mu); free(dux); free(duy);
         }
         if (!metric_uv_applied) {
-            int lsrc = geomlib_parameterize_lscm_free(&cut, (uint32_t)pin0,
-                                                      (uint32_t)pin1, &lscm);
+            int lsrc = geomlib_parameterize_lscm_iterative(&cut, (uint32_t)pin0,
+                                                           (uint32_t)pin1, &lscm);
             if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: lscm rc=%d\n", lsrc);
             if (lsrc != GEOMLIB_MESH_SUCCESS) {
                 /* Tiny or degenerate cut meshes can fail the LSCM solve (e.g. the
