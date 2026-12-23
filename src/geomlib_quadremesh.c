@@ -5508,6 +5508,266 @@ search_cleanup:
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Seam translations of a closed torus.
+ *
+ * With all seam rotations zero, u and v are functions with two integer periods
+ * each, and these four numbers alone fix the number and the shape of the grid
+ * cells. Rounding them from a map that ignores the seams can shrink the grid to a
+ * few cells. Fitting them to the field does not work either: the MIQ field turns
+ * once around the hole, in opposite directions on the two halves of the torus, so
+ * its best fit has almost no periods.
+ *
+ * The surface itself fixes them up to a rotation. With harmonic 1-forms h_j of
+ * integer periods and M_ij = <h_i, h_j>, u and v with periods n_u and n_v have the
+ * Dirichlet energy n_u^T M n_u + n_v^T M n_v, which is at least twice the area of
+ * the grid, with equality for a conformal map. The candidates are ranked by this
+ * excess, by the deviation from the area that the quad size asks for, and by the
+ * angle to the field, averaged with its 90 degree symmetry so it needs no periods.
+ *
+ * On success the best translations are in ptx and pty, all candidates, best first,
+ * in alt_tx and alt_ty, and `lscm` becomes the harmonic map with the best periods.
+ * n_alt stays 0 when this does not apply; the caller then uses the general search. */
+#define FQ_TORUS_MAX_CAND 16
+
+typedef struct {
+    double cost;
+    int n[4]; /* periods of u, then of v */
+} fq_torus_cand;
+
+static int fq_torus_cand_cmp(const void *pa, const void *pb)
+{
+    const fq_torus_cand *a = (const fq_torus_cand *)pa, *b = (const fq_torus_cand *)pb;
+    int i;
+    if (a->cost != b->cost) return a->cost < b->cost ? -1 : 1;
+    for (i = 0; i < 4; ++i)
+        if (a->n[i] != b->n[i]) return a->n[i] < b->n[i] ? -1 : 1;
+    return 0;
+}
+
+static int fq_p4_torus_translations(const geomlib_trimesh *cut, const geomlib_trimesh *work,
+                                    const uint32_t *orig, const float *beta, double quad,
+                                    geomlib_uv_coords *lscm,
+                                    const fq_seam_pair *pairs, size_t np,
+                                    const int *sidx, size_t nsvert,
+                                    double *ptx, double *pty,
+                                    double **alt_tx, double **alt_ty, int *n_alt)
+{
+    const size_t V = cut->vertex_count, T = cut->triangle_count, W = work->vertex_count;
+    double *A = NULL, *w = NULL, *b = NULL, *shift = NULL, *form = NULL, *tx = NULL, *zero = NULL;
+    int *B = NULL, *parent = NULL;
+    fq_xform *topar = NULL, fx, fy, req;
+    uint8_t *is_tree = NULL;
+    fq_torus_cand best[FQ_TORUS_MAX_CAND + 1];
+    double M[2][2] = {{0, 0}, {0, 0}}, det, root, want = 0.0, wedge = 0.0, area = 0.0;
+    double align_re = 0.0, align_im = 0.0, align, side, len2;
+    int dim = 0, ncand = 0, a, a2, e, rx, ry, x, y, xmax, ymax, finer, rc;
+    size_t i, j, t, row = 0;
+
+    *n_alt = 0;
+    for (i = 0; i < np; ++i)
+        if (pairs[i].k & 3) return GEOMLIB_MESH_SUCCESS;
+    if (np == 0 || W < 2 || work->triangle_count != T || np > SIZE_MAX / (16 * np))
+        return GEOMLIB_MESH_SUCCESS;
+    for (i = 0; i < 3 * T; ++i)
+        if (orig[cut->indices[i]] != work->indices[i]) return GEOMLIB_MESH_SUCCESS;
+
+    A = (double *)calloc(2 * np * np, sizeof(double));
+    tx = (double *)calloc(np, sizeof(double));
+    zero = (double *)calloc(np, sizeof(double));
+    parent = (int *)malloc((nsvert + 1) * sizeof(int));
+    topar = (fq_xform *)malloc((nsvert + 1) * sizeof(fq_xform));
+    is_tree = (uint8_t *)calloc(2 * np, 1);
+    w = (double *)malloc(3 * T * sizeof(double));
+    b = (double *)malloc(W * sizeof(double));
+    shift = (double *)calloc(2 * V, sizeof(double));
+    form = (double *)malloc(2 * W * sizeof(double));
+    if (!A || !tx || !zero || !parent || !topar || !is_tree || !w || !b || !shift || !form) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+
+    /* Integer basis of the translations that close up around every vertex. */
+    fq_dsu_build(pairs, np, sidx, zero, zero, parent, topar, nsvert, is_tree);
+    for (j = 0; j < np; ++j) {
+        tx[j] = 1.0;
+        fq_dsu_build(pairs, np, sidx, tx, zero, parent, topar, nsvert, NULL);
+        for (i = 0, row = 0; i < np; ++i)
+            for (e = 0; e < 2; ++e) {
+                if (is_tree[2 * i + (size_t)e]) continue;
+                fq_dsu_constraint_xforms(pairs, sidx, i, e, tx, zero, parent, topar,
+                                         &fx, &fy, &req, &rx, &ry);
+                A[row * np + j] = fx.x - req.x;
+                ++row;
+            }
+        tx[j] = 0.0;
+    }
+    rc = fq_p4_nullspace(A, row, np, &B, &dim);
+    if (rc != GEOMLIB_MESH_SUCCESS || dim != 2) goto done;
+
+    /* shift[a][v]: how far the copies of a vertex lie apart for period a. */
+    for (a = 0; a < 2; ++a) {
+        for (i = 0; i < np; ++i) tx[i] = (double)B[(size_t)a * np + i];
+        fq_dsu_build(pairs, np, sidx, tx, zero, parent, topar, nsvert, NULL);
+        for (i = 0; i < V; ++i)
+            if (sidx[i] >= 0) {
+                fq_dsu_find(parent, topar, sidx[i], &fx);
+                shift[(size_t)a * V + i] = fx.x;
+            }
+    }
+
+    /* Half cotangents of the angles at corners 0, 1 and 2, and the wanted area. */
+    for (t = 0; t < T; ++t) {
+        const uint32_t *c = &cut->indices[3 * t];
+        geomlib_vec3 p0 = cut->vertices[c[0]];
+        geomlib_vec3 e1 = geomlib_vec3_sub(cut->vertices[c[1]], p0);
+        geomlib_vec3 e2 = geomlib_vec3_sub(cut->vertices[c[2]], p0);
+        double d11 = geomlib_vec3_dot(e1, e1), d12 = geomlib_vec3_dot(e1, e2);
+        double d22 = geomlib_vec3_dot(e2, e2);
+        double twice = geomlib_vec3_length(geomlib_vec3_cross(e1, e2));
+        if (!(twice > 1e-20)) goto done;
+        w[t] = 0.5 * d12 / twice;
+        w[T + t] = 0.5 * (d11 - d12) / twice;
+        w[2 * T + t] = 0.5 * (d22 - d12) / twice;
+        area += 0.5 * twice;
+    }
+    /* Every unit cell becomes 2x2 quads. */
+    want = 0.25 * area / (quad * quad);
+    if (!(want > 0.0) || !(want < 1e6)) goto done;
+
+    /* Harmonic representative of each period. */
+    for (a = 0; a < 2; ++a) {
+        const double *s = shift + (size_t)a * V;
+        memset(b, 0, W * sizeof(double));
+        for (t = 0; t < T; ++t)
+            for (e = 0; e < 3; ++e) {
+                uint32_t p = cut->indices[3 * t + (size_t)(e + 1) % 3];
+                uint32_t q = cut->indices[3 * t + (size_t)(e + 2) % 3];
+                double flux = w[(size_t)e * T + t] * (s[q] - s[p]);
+                b[orig[p]] += flux;
+                b[orig[q]] -= flux;
+            }
+        if (fq_vs_solve_direct(work, w, w + T, w + 2 * T, b, form + (size_t)a * W) !=
+            GEOMLIB_SPARSE_SUCCESS) goto done;
+    }
+#define FQ_TORUS_FORM(a, c) (shift[(size_t)(a) * V + (c)] + form[(size_t)(a) * W + orig[c]])
+    for (t = 0; t < T; ++t) {
+        const uint32_t *c = &cut->indices[3 * t];
+        double h[2][3];
+        for (a = 0; a < 2; ++a)
+            for (e = 0; e < 3; ++e) h[a][e] = FQ_TORUS_FORM(a, c[e]);
+        for (a = 0; a < 2; ++a)
+            for (a2 = 0; a2 < 2; ++a2)
+                for (e = 0; e < 3; ++e)
+                    M[a][a2] += w[(size_t)e * T + t] * (h[a][(e + 2) % 3] - h[a][(e + 1) % 3]) *
+                                (h[a2][(e + 2) % 3] - h[a2][(e + 1) % 3]);
+        wedge += 0.5 * ((h[0][1] - h[0][0]) * (h[1][2] - h[1][0]) -
+                        (h[0][2] - h[0][0]) * (h[1][1] - h[1][0]));
+    }
+    det = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+    if (!(M[0][0] > 0.0) || !(det > 1e-12 * M[0][0] * M[1][1]) || !(fabs(wedge) > 1e-6)) goto done;
+    root = sqrt(det);
+    side = wedge > 0.0 ? 1.0 : -1.0;
+
+    /* Mean direction of the field against the gradient of the first form. */
+    for (t = 0; t < T; ++t) {
+        const uint32_t *c = &cut->indices[3 * t];
+        geomlib_vec3 p0 = cut->vertices[c[0]];
+        geomlib_vec3 e1 = geomlib_vec3_sub(cut->vertices[c[1]], p0);
+        geomlib_vec3 e2 = geomlib_vec3_sub(cut->vertices[c[2]], p0);
+        double l1 = geomlib_vec3_length(e1), qx, qy, h1, h2, angle, size;
+        if (!(l1 > 0.0)) continue;
+        qx = geomlib_vec3_dot(e1, e2) / l1;
+        qy = geomlib_vec3_length(geomlib_vec3_cross(e1, e2)) / l1;
+        h1 = FQ_TORUS_FORM(0, c[1]) - FQ_TORUS_FORM(0, c[0]);
+        h2 = FQ_TORUS_FORM(0, c[2]) - FQ_TORUS_FORM(0, c[0]);
+        angle = 4.0 * (beta[t] - atan2(h2 * l1 - h1 * qx, h1 * qy));
+        size = 0.5 * l1 * qy;
+        align_re += size * cos(angle);
+        align_im += size * sin(angle);
+    }
+    align = hypot(align_re, align_im) / area; /* 1: the field has one direction */
+
+    /* n_u of about the right length, and n_v near the vector that completes it to a
+     * square. In the coordinates X = (M00 x + M01 y) / sqrt(M00) and
+     * Y = det y / sqrt(M00) the energy is the squared length and X points along the
+     * gradient of the first form. A torus too thin for quads of the wanted size
+     * gets smaller ones. */
+    for (finer = 0; finer < 4 && !ncand; ++finer, want *= 2.0) {
+        xmax = (int)ceil(1.2 * sqrt(want * M[1][1] / det));
+        ymax = (int)ceil(1.2 * sqrt(want * M[0][0] / det));
+        for (x = -xmax; x <= xmax; ++x)
+            for (y = -ymax; y <= ymax; ++y) {
+                double X = (M[0][0] * x + M[0][1] * y) / sqrt(M[0][0]);
+                double Y = side * root * y / sqrt(M[0][0]);
+                double vx, vy, phi, turn;
+                int dx, dy;
+                len2 = X * X + Y * Y;
+                if (len2 < 0.5 * want - 1.0 || len2 > 1.44 * want + 1.0 || len2 <= 0.0) continue;
+                phi = atan2(Y, X);
+                turn = align - (align_re * cos(4.0 * phi) + align_im * sin(4.0 * phi)) / area;
+                /* (-Y, X) scaled to the wanted area, back in period coordinates. */
+                vy = side * (X * want / len2) * sqrt(M[0][0]) / root;
+                vx = ((-Y * want / len2) * sqrt(M[0][0]) - M[0][1] * vy) / M[0][0];
+                for (dx = 0; dx < 2; ++dx)
+                    for (dy = 0; dy < 2; ++dy) {
+                        fq_torus_cand c;
+                        double got, energy, off;
+                        int k;
+                        c.n[0] = x; c.n[1] = y;
+                        c.n[2] = (int)floor(vx) + dx; c.n[3] = (int)floor(vy) + dy;
+                        got = wedge * ((double)x * c.n[3] - (double)y * c.n[2]);
+                        if (got < 0.5 * want || got > 2.0 * want) continue;
+                        /* A loop of one cell, two quads, would use edges twice. */
+                        k = (int)fabs(floor((double)x * c.n[3] - (double)y * c.n[2] + 0.5));
+                        if (k < 1 || (x % k == 0 && y % k == 0) || (c.n[2] % k == 0 && c.n[3] % k == 0)) continue;
+                        energy = len2 + M[0][0] * c.n[2] * c.n[2] + 2.0 * M[0][1] * c.n[2] * c.n[3] +
+                                 M[1][1] * c.n[3] * c.n[3];
+                        off = log(got / want);
+                        c.cost = (0.5 * energy / got - 1.0) + off * off + 0.25 * turn;
+                        for (k = ncand; k > 0 && fq_torus_cand_cmp(&c, &best[k - 1]) < 0; --k)
+                            best[k] = best[k - 1];
+                        best[k] = c;
+                        if (ncand < FQ_TORUS_MAX_CAND) ++ncand;
+                    }
+            }
+    }
+    if (!ncand) goto done;
+
+    *alt_tx = (double *)malloc((size_t)ncand * np * sizeof(double));
+    *alt_ty = (double *)malloc((size_t)ncand * np * sizeof(double));
+    if (!*alt_tx || !*alt_ty) {
+        free(*alt_tx); free(*alt_ty);
+        *alt_tx = *alt_ty = NULL;
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (j = 0; j < (size_t)ncand; ++j)
+        for (i = 0; i < np; ++i) {
+            (*alt_tx)[j * np + i] = (double)best[j].n[0] * B[i] + (double)best[j].n[1] * B[np + i];
+            (*alt_ty)[j * np + i] = (double)best[j].n[2] * B[i] + (double)best[j].n[3] * B[np + i];
+        }
+    memcpy(ptx, *alt_tx, np * sizeof(double));
+    memcpy(pty, *alt_ty, np * sizeof(double));
+    /* The offset keeps grid points off the mesh edges of symmetric inputs. */
+    for (i = 0; i < V; ++i) {
+        double h0 = FQ_TORUS_FORM(0, i), h1 = FQ_TORUS_FORM(1, i);
+        lscm->uvs[i].x = (float)(best[0].n[0] * h0 + best[0].n[1] * h1 + 0.1370);
+        lscm->uvs[i].y = (float)(best[0].n[2] * h0 + best[0].n[3] * h1 + 0.2110);
+    }
+#undef FQ_TORUS_FORM
+    *n_alt = ncand;
+    if (getenv("FQ_DEBUG"))
+        fprintf(stderr, "fq: torus translations u=(%d,%d) v=(%d,%d) cells=%.0f wanted=%.1f cost=%.4f align=%.2f flips=%zu\n",
+                best[0].n[0], best[0].n[1], best[0].n[2], best[0].n[3],
+                wedge * ((double)best[0].n[0] * best[0].n[3] - (double)best[0].n[1] * best[0].n[2]),
+                want, best[0].cost, align, fq_uv_flip_count(lscm, cut));
+
+done:
+    free(A); free(tx); free(zero); free(parent); free(topar); free(is_tree);
+    free(w); free(b); free(shift); free(form); free(B);
+    return rc;
+}
+
 static int fq_p4_init_candidate(const geomlib_trimesh *cut,
                                 const geomlib_uv_coords *lscm,
                                 const geomlib_trimesh *work,
@@ -8410,7 +8670,13 @@ static int fq_field_attempt(const geomlib_trimesh *input,
                                         fq_dsu_build(pairs, np, sidx, ptx, pty, parent, topar, nsvert, NULL);
                                     }
                                     {
-                                        int crc = fq_p4_choose_transitions(&cut, &lscm, pairs, np,
+                                        int crc = GEOMLIB_MESH_SUCCESS;
+                                        if (gate_p5 && p->use_miq && chi0 == 0)
+                                            crc = fq_p4_torus_translations(&cut, &work, orig, beta, quad, &lscm,
+                                                                           pairs, np, sidx, nsvert, ptx, pty,
+                                                                           &cand_tx, &cand_ty, &ncand);
+                                        if (crc == GEOMLIB_MESH_SUCCESS && !ncand)
+                                            crc = fq_p4_choose_transitions(&cut, &lscm, pairs, np,
                                                                            sidx, sverts, nsvert, ptx, pty,
                                                                            &cand_tx, &cand_ty, &ncand);
                                         if (crc != GEOMLIB_MESH_SUCCESS) { rc = crc; goto done; }

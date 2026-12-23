@@ -1004,12 +1004,12 @@ table; `Q/T` = quads plus output triangles, time is wall-clock API time):
 | torus-16x8 | field | 67/0 | 0.045/0.704 | 0.01454 | 1.011(1.430) | 0 | 2 | 0 | 0.031s |
 | torus-16x8 | field-miq | 91/0 | 0.000/0.386 | 0.01940 | 0.512(0.915) | 0 | 1 | 0 | 0.023s |
 | torus-16x8 | p5 | 248/0 | 0.956/0.973 | 0.00915 | 0.068(0.622) | 0 | 0 | 1 | 0.211s |
-| torus-16x8 | p5-miq | 136/0 | 0.820/0.894 | 0.01438 | 0.131(0.658) | 0 | 0 | 1 | 0.115s |
+| torus-16x8 | p5-miq | 96/0 | 0.652/0.748 | 0.00045 | 0.148(0.681) | 0 | 0 | 1 | 0.115s |
 | torus-64x32 | pair | 2048/0 | 0.697/0.762 | 0.00000 | 0.001(0.151) | 0 | 0 | 1 | 0.039s |
 | torus-64x32 | field | 1348/0 | 0.011/0.756 | 0.00159 | 0.549(0.618) | 0 | -19 | 0 | 1.757s |
 | torus-64x32 | field-miq | 1505/0 | 0.001/0.503 | 0.00207 | 0.172(0.324) | 0 | 1 | 0 | 1.318s |
 | torus-64x32 | p5 | 4884/0 | 0.884/0.894 | 0.00066 | 0.005(0.153) | 0 | 0 | 1 | 2.265s |
-| torus-64x32 | p5-miq | 1304/0 | 0.752/0.773 | 0.00193 | 0.014(0.200) | 0 | 0 | 1 | 1.159s |
+| torus-64x32 | p5-miq | 1536/0 | 0.797/0.810 | 0.00000 | 0.008(0.186) | 0 | 0 | 1 | 1.159s |
 | genus-2 | pair | 2368/1112 | 0.223/0.770 | 0.00206 | 0.016(0.190) | 981 | -2 | 1 | 0.043s |
 | genus-2 | field | 1124/0 | 0.000/0.710 | 0.00053 | 2.174(2.324) | 0 | -15 | 0 | 4.338s |
 | genus-2 | field-miq | 2123/0 | 0.000/0.510 | 0.00222 | 0.702(0.786) | 0 | 1 | 0 | 2.966s |
@@ -1106,6 +1106,27 @@ Root-cause fixes from this coverage:
 - `fq_p4_choose_transitions` projects seam translations onto the integer
   cycle-constraint nullspace, so odd rounding defects no longer leave every
   candidate transition infeasible.
+- On a closed torus (`chi = 0`) with the MIQ field, `fq_p4_torus_translations`
+  chooses the seam translations instead. The four free integers alone fix the
+  number and the shape of the cells; rounding them from the seam-free LSCM map
+  gave far too few cells on most tori. They are now ranked by the Dirichlet energy
+  of the harmonic map they allow against its area, by the deviation from the cell
+  count that the quad size asks for, and by the angle to the field, and that map
+  is the starting point. Grids with a loop of a single cell are excluded, because
+  they cannot be extracted as a manifold; a torus too thin for the wanted size
+  gets smaller quads. Fitting the translations to the field does not work: the MIQ
+  field turns once around the hole, in opposite directions on the two halves of
+  the torus.
+  - Tori from 16x8 to 128x64 get within 9% of area / size^2 quads, with corners
+    76-105 degrees on 16x8 and 88-92 on 128x64. In 450 random tori (stretched,
+    noisy, 3-18 segments around the tube) none is open (6 before) and 2 are off
+    by more than a factor of 2.5 in count (254 before). About a third of those
+    still have a mean corner deviation above 15 degrees.
+  - The default field, other topologies and inputs with several closed components
+    keep the general search.
+  - The scaled Jacobian reported here is a triangle measure: 0.828 for a square,
+    higher for some skewed quads. On torus-16x8 it fell from 0.820/0.894 to
+    0.652/0.748 although the corner angles improved from 62-129 to 76-105 degrees.
 - The P5 shape optimizer has a min-focused weighted-gradient repair pass
   (60 iterations, accepted only when both min and mean Jacobian do not
   regress), lifting low-min outputs such as the open plane from ~0.02 to ~0.74.

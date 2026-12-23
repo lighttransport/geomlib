@@ -32,7 +32,7 @@
 #include <unistd.h>
 
 static int failures = 0;
-TEST_GROUPS("basic", "field", "seam", "p5_field", "p5_miq",
+TEST_GROUPS("basic", "field", "seam", "p5_field", "p5_miq", "p5_torus", "p5_torus_fine",
             "open", "stress", "rough", "highres", "perturbed",
             "warp", "warp_miq", "strong_warp", "strong_warp_miq", "finer",
             "finer_miq", "no_projection", "degenerate", "api", "memory");
@@ -1318,6 +1318,67 @@ static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh,
     geomlib_quadmesh_free(&gated);
 }
 
+/* The seam translations of a torus fix how many cells the grid has. Rounding them
+ * from a map that ignores the seams left a few large, skewed quads. */
+static void test_p5_torus_grid(bool fine)
+{
+    struct Case { const char *name; int nu, nv; float r; int shape; bool fine; };
+    const Case cases[] = {
+        {"16x8", 16, 8, 0.35f, 0, false},      {"24x12", 24, 12, 0.35f, 0, false},
+        {"32x16", 32, 16, 0.35f, 0, false},    {"48x24", 48, 24, 0.35f, 0, false},
+        {"40x32", 40, 32, 0.35f, 0, false},    {"64x32", 64, 32, 0.35f, 0, false},
+        {"thin", 24, 16, 0.2f, 0, false},      {"fat", 24, 16, 0.6f, 0, false},
+        {"uneven", 24, 16, 0.35f, 1, false},   {"twisted", 24, 16, 0.35f, 2, false},
+        {"slim", 24, 6, 0.06f, 0, false},
+        {"96x48", 96, 48, 0.35f, 0, true},     {"128x64", 128, 64, 0.35f, 0, true}};
+    for (const Case &c : cases) {
+        if (c.fine != fine) continue;
+        geomlib_trimesh torus = make_torus(1.0f, c.r, c.nu, c.nv);
+        for (int i = 0; c.shape && i < c.nu; ++i)
+            for (int j = 0; j < c.nv; ++j) {
+                float u = 2.0f * 3.14159265358979323846f * (float)i / (float)c.nu;
+                float v = 2.0f * 3.14159265358979323846f * (float)j / (float)c.nv;
+                float r = c.shape == 1 ? c.r * (1.0f + 0.25f * std::sin(3.0f * u)) : c.r;
+                if (c.shape == 2) v += u;
+                torus.vertices[i * c.nv + j] = geomlib_vec3_create(
+                    (1.0f + r * std::cos(v)) * std::cos(u), r * std::sin(v),
+                    (1.0f + r * std::cos(v)) * std::sin(u));
+            }
+        double area = 0.0, size = 0.0;
+        for (size_t t = 0; t < torus.triangle_count; ++t) {
+            const uint32_t *f = &torus.indices[3 * t];
+            geomlib_vec3 a = torus.vertices[f[0]], b = torus.vertices[f[1]], d = torus.vertices[f[2]];
+            area += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(d, a)));
+            size += geomlib_vec3_length(geomlib_vec3_sub(b, a)) + geomlib_vec3_length(geomlib_vec3_sub(d, b)) +
+                    geomlib_vec3_length(geomlib_vec3_sub(a, d));
+        }
+        size /= 3.0 * (double)torus.triangle_count;
+        const double wanted = area / (size * size);
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        p.field_p5 = 1;
+        p.use_miq = 1;
+        geomlib_quadmesh out = {};
+        geomlib_quadmesh_stats st = {};
+        int rc = geomlib_quadrangulate_field(&torus, &p, &out);
+        bool ok = rc == GEOMLIB_MESH_SUCCESS &&
+                  geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS;
+        std::printf("torus grid %s: rc=%d quads=%zu (wanted %.0f) angles %.1f..%.1f, mean deviation %.2f\n", c.name,
+                    rc, out.quad_count, wanted, st.min_angle, st.max_angle, st.mean_angle_deviation);
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "torus grid %.16s: closed, regular quad mesh", c.name);
+        check(ok && out.triangle_count == 0 && st.boundary_edges == 0 && st.is_manifold &&
+              st.euler_characteristic == 0 && st.irregular_vertices == 0, msg);
+        std::snprintf(msg, sizeof(msg), "torus grid %.16s: quads have the requested size", c.name);
+        check(ok && (double)out.quad_count > 0.75 * wanted && (double)out.quad_count < 1.33 * wanted, msg);
+        if (c.r > 0.1f) { /* a slim tube has room for only a few skewed cells */
+            std::snprintf(msg, sizeof(msg), "torus grid %.16s: corners are close to right angles", c.name);
+            check(ok && st.min_angle > 72.0f && st.max_angle < 108.0f && st.mean_angle_deviation < 8.0f, msg);
+        }
+        geomlib_quadmesh_free(&out);
+        geomlib_trimesh_free(&torus);
+    }
+}
+
 static void test_hard_seam_open_p5(void)
 {
     geomlib_trimesh plane, cylinder, disk, annulus, cone_disk, disk_xf;
@@ -1919,6 +1980,8 @@ int main(int argc, char **argv)
         test_open_cone_cut_graph();
     }
     if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
+    if (test_group("p5_torus")) test_p5_torus_grid(false);
+    if (test_group("p5_torus_fine")) test_p5_torus_grid(true);
     if (test_group("open")) test_hard_seam_open_p5();
     if (test_group("stress")) test_p5_stress();
     test_p5_closed_robustness();
