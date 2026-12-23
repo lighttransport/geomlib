@@ -281,8 +281,8 @@ point query instead of scanning the first 100 original vertices.
   clouds with deterministic seeded RANSAC.
 - `geomlib_remesh_to_quads` converts triangle meshes into mixed quad/triangle
   meshes with dihedral and angle quality constraints.
-- `geomlib_remesh_anisotropic` refines meshes adaptively using curvature-derived
-  metric tensors.
+- `geomlib_remesh_anisotropic` splits, collapses, flips and smooths toward edge
+  lengths from curvature-derived metric tensors.
 - `geomlib_sdf_marching_tets` extracts watertight isosurfaces via six tetrahedra
   per grid cube (no ambiguous faces).
 - `geomlib_sdf_dual_contouring` extracts isosurfaces with QEM-based vertex

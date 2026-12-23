@@ -121,14 +121,15 @@ sphere; a closed result has chi 2, 0 open edges and area 12.5):
   under ASan. At close-out: the whole ASan suite, and `field_bench --p5 --time`
   output unchanged apart from times.
 
-Not in this goal: the P5 continuation (R2, R3). It needs a new per-stage solver
-and only helps genus-2 warps of 0.035 and above.
+Not in this goal: the P5 continuation (R2, R3). Genus-2 warps of 0.035 and above no
+longer need it (section 7).
 
 ## 1. Status summary
 
-P5 is opt-in via `geomlib_quadremesh_params.field_p5 = 1` (plus `use_miq = 1`
-for the MIQ field). The pairing path stays the default: it is closed and
-chi-correct everywhere and much faster (0.000-0.043 s vs 0.02-1.7 s for P5).
+**Superseded for closed surfaces on 2026-12-23, see section 7.** Sections 1-5
+describe the earlier P5 path; its seam search, retries and fold repair are gone.
+`geomlib_remesh_to_quads` (pairing) stays the default quad method: it is closed
+and chi-correct everywhere and much faster than the field method.
 
 | Phase | Item | Final state |
 |---|---|---|
@@ -253,12 +254,10 @@ public call returns the validated open fallback mesh (`nm=0`, `bnd>0`).
   equal or slightly better, non-P5 `field_bench` rows identical.
   With `FQ_CONT_PEN` set P5 keeps CG: with the direct solves the 0.035 warp
   falls back in both modes. Its recoveries are tuned to those iterates.
-  Negatives: a direct LSCM solve makes torus-64x32 4x faster but the MIQ row
-  drops to Q=100, jac 0.080/0.338, also under 1e-6 input perturbations.
-  Likely cause: CGLS stops early (its tolerance is relative to a gradient
-  dominated by the x1000 pin rows) and later stages rely on that map.
-  Closest-point hints and fused L-BFGS sweeps gave no measurable gain, paired
-  SpMV rows about 5%; all dropped. CGLS in LSCM is now the largest torus cost.
+  Negatives: closest-point hints and fused L-BFGS sweeps gave no measurable gain,
+  paired SpMV rows about 5%; all dropped. (A direct LSCM solve first looked like a
+  negative as well: it gave torus-64x32 MIQ 100 quads. Since `8c9b1e7` LSCM is
+  solved directly everywhere, and torus grids no longer depend on it.)
 - **R8 (done)** Exact matching for the default pairing path (2026-12-22),
   measured with a scratch exact solver (max cardinality, then min cost;
   60,000 small graphs match brute force, dual certificate on every mesh).
@@ -333,3 +332,52 @@ N-Symmetry Fields (2008); Knöppel et al. Globally Optimal Direction Fields
 (2013); Myles & Zorin (2013); Campen et al. Seamless Parametrization with
 Arbitrary Cones (2019); Rabinovich et al. SLIM (2017); Ebke et al. QEx (2013);
 Erickson & Whittlesey (2005).
+
+## 7. Closed quad meshes and slow functions (done 2026-12-23)
+
+Closes the open list left by the work above. Details are in the contracts.
+
+| Item | Before | After |
+|---|---|---|
+| Closed input to `geomlib_quadrangulate_field`, 168 `quad_sweep` runs without the random tori | 64 open or failed | all closed, right genus |
+| Random tori with corners over 15 degrees off, of 600 | 32 (153 of 450 and 110 of 300 before `8c9b1e7`) | 7 |
+| Quads on sphere-64x32, 1,414 wanted | 2,386 | 1,441 |
+| 2D Delaunay, 8,000 points | 3.8 s | 0.03 s; 100,000 in 0.3 s |
+| 2D Voronoi, 8,000 sites | 12 s | 0.02 s |
+| Blue noise, sphere with 33,000 triangles | 123 s | 0.3 s, and the surface is covered |
+| Atlas segmentation, 33,000 triangles | 5.4 s | 0.01 s |
+| Anisotropic remeshing, edges of the wanted length, coarse sphere | 57% | 99.9% |
+| Decimating a flat sheet of 131,000 triangles to 10% | 99 s | 1.1 s |
+| Decimating a slightly tilted sheet: area against the input | 1.09 (3.18 at 50%) | 1.0000 |
+| Orientation field on 5,600 random soups | 233 errors | none, at any size |
+
+What explained the quad results:
+
+- Triangle frames ignored z, so size and direction were wrong on tilted surfaces.
+- The pullback makes four quads per UV cell, but the scale was set for one.
+- Seam translations came from a random search that preferred large maps. All integer
+  maps form a small lattice with quadratic energy and area, so the good ones can be
+  listed instead.
+- Cones have to satisfy a turning condition around every handle. Without it the best
+  map on genus 2 folds, whatever the translations are. Moving the cones fixed that
+  and made fold repair needless: in 91 traced runs it had never led to a result.
+
+Negatives:
+
+- Unfolding more than one map per field costs 9-18 s on tetrahedra and never won.
+- Smoothing before the square fit rounds the corners of a cube, so the plain grid
+  has to compete with it.
+
+Open:
+
+- Parts with a boundary still use the older single-patch method: tubes keep 52-68%
+  of the wanted quads, and tubes and domes can get extra holes.
+- Input with fewer than 6 quads wanted gets more than asked for. A tetrahedron falls
+  back to pairing after 3 s.
+- Decimation with kept borders and a target below what they allow now runs down to
+  that limit, so such results are coarser; `max_error` stops it earlier.
+- A constraint between two lined-up rows of points takes quadratic time in the 2D
+  triangulation (34 s for 100,000 points). `geomlib_refine2d` also refines outside
+  a concave outline.
+- `DISTORTION` atlas charts ignore connectivity and can fail to unfold.
+- `FQ_CONT_PEN` is no longer needed for the genus-2 warps and could be removed.
