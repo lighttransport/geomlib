@@ -7,7 +7,12 @@ cyclic Jacobi eigensolver. No external library source consulted.
 ## Specification
 
 - CSR construction from triplets with duplicate coalescing and sorted columns.
-- Jacobi-preconditioned CG for square SPD systems.
+- Jacobi-preconditioned CG for square SPD systems. It stops at the relative
+  residual `tolerance`, at the iteration limit, or when `p'Ap` or `r'z` is zero or
+  not finite, so convergence does not depend on the scale of `A` or `b` (only the
+  preconditioner skips diagonal entries below `DBL_EPSILON`). Negative definite
+  systems work as well, as all signs cancel. When it returns
+  `GEOMLIB_SPARSE_NO_CONVERGE`, `x` holds the last iterate.
 - CGLS for min ||Ax−b||; convergence measured on ||Aᵀr||, not ||b−Ax||.
 - Dense Householder QR least squares and symmetric Jacobi eigensolver.
 - `geomlib_cotmatrix` / `geomlib_massmatrix`: double-precision discrete
@@ -25,7 +30,8 @@ WASM: yes (32-bit `size_t` is sufficient for interactive meshes).
 
 ## Acceptance
 
-`tests/test_sparse.cpp`: duplicate coalescing, matvec, CG solve, CGLS normal
+`tests/test_sparse.cpp`: duplicate coalescing, matvec, CG solve, CG on one system
+at 24 scales of matrix and right-hand side, CGLS normal
 equations, QR/CGLS agreement, symmetric eigensystem, Laplacian row-sum zero,
 mass matrix total area.
 

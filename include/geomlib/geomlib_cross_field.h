@@ -51,7 +51,9 @@ void geomlib_orientation_field_free(geomlib_orientation_field *f);
 
 /* Compute the 4-RoSy orientation field: seeded from the bending along edges (or
  * the boundary direction on boundary vertices), then smoothed by iterated
- * parallel transport with the 90-degree symmetry quotient. */
+ * parallel transport with the 90-degree symmetry quotient. Succeeds on every
+ * finite mesh with unit directions at a right angle to the vertex normals, at any
+ * size. Non-finite coordinates and bad indices give GEOMLIB_MESH_ERROR_INVALID. */
 int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
                                       geomlib_orientation_field *out);
 

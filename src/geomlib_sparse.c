@@ -365,7 +365,9 @@ int geomlib_solve_cg_sparse_ws(const geomlib_spmat *a, const double *b, double *
         residual = sqrt(rnorm2);
         if (residual <= tol * bnorm) break;
         spmat_mult_vec_dot(a, p, ap, &denom);
-        if (fabs(denom) < DBL_EPSILON) break;
+        /* p'Ap scales with the matrix and with |r|^2, so no fixed limit fits. It
+         * is negative throughout for a negative definite matrix. */
+        if (denom == 0.0 || !isfinite(denom)) break;
         alpha = rz / denom;
         rnorm2 = 0.0;
         for (i = 0; i < n; ++i) {
@@ -375,7 +377,7 @@ int geomlib_solve_cg_sparse_ws(const geomlib_spmat *a, const double *b, double *
         }
         rzold = rz;
         apply_jacobi_diag_dot(diag, r, z, n, jacobi, &rz);
-        if (fabs(rzold) < DBL_EPSILON) break;
+        if (rzold == 0.0 || !isfinite(rzold)) break;
         beta = rz / rzold;
         for (i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
     }

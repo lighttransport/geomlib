@@ -4,6 +4,7 @@
  */
 #include <geomlib/geomlib_cross_field.h>
 #include <geomlib/geomlib_parameterization.h>
+#include <geomlib/geomlib_random.h>
 #include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
@@ -23,6 +24,124 @@ static float angle_diff(float a, float b)
     float q = 1.57079632679f;
     float d = std::fmod(std::fabs(a-b), q);
     return std::min(d, q-d);
+}
+
+static uint32_t pick(geomlib_pcg32 *rng, uint32_t n) { return geomlib_pcg32_next(rng) % n; }
+
+/* Many random triangles on a few vertices, some of them equal, some triangles
+ * repeating a vertex. The field exists on all of them. */
+static void test_soups(float scale)
+{
+    const int count = scale == 1.0f ? 3000 : 250;
+    int errors = 0, not_unit = 0, not_tangent = 0;
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 7, 11);
+    for (int k = 0; k < count; ++k) {
+        const uint32_t nv = 3 + pick(&rng, 6), nt = 1 + pick(&rng, 200);
+        geomlib_trimesh m;
+        geomlib_trimesh_init(&m, nv, nt);
+        for (uint32_t i = 0; i < nv; ++i) {
+            float x = geomlib_pcg32_nextf(&rng) - 0.5f, y = geomlib_pcg32_nextf(&rng) - 0.5f;
+            float z = k % 3 ? geomlib_pcg32_nextf(&rng) - 0.5f : 0.0f;
+            geomlib_vec3 p = {x * scale, y * scale, z * scale};
+            if (i && pick(&rng, 8) == 0) p = m.vertices[pick(&rng, i)];
+            geomlib_trimesh_add_vertex(&m, p, nullptr, nullptr);
+        }
+        for (uint32_t t = 0; t < nt; ++t) {
+            uint32_t a = pick(&rng, nv), b = pick(&rng, nv), c = pick(&rng, nv);
+            if (k % 2) {
+                b = (a + 1 + pick(&rng, nv - 1)) % nv;
+                while (c == a || c == b) c = pick(&rng, nv);
+            }
+            geomlib_trimesh_add_triangle(&m, a, b, c);
+        }
+        if (k % 5) geomlib_trimesh_compute_normals(&m);
+        else { std::free(m.normals); m.normals = NULL; }
+
+        /* Area-weighted normals, and the areas they are made of. */
+        std::vector<double> normal(3 * nv, 0.0), weight(nv, 0.0);
+        for (uint32_t t = 0; t < nt; ++t) {
+            const uint32_t *v = m.indices + 3 * t;
+            const geomlib_vec3 o = m.vertices[v[0]], p = m.vertices[v[1]], q = m.vertices[v[2]];
+            const double s = scale;
+            const double e[3] = {((double)p.x - o.x) / s, ((double)p.y - o.y) / s, ((double)p.z - o.z) / s};
+            const double f[3] = {((double)q.x - o.x) / s, ((double)q.y - o.y) / s, ((double)q.z - o.z) / s};
+            const double c[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2],
+                                 e[0] * f[1] - e[1] * f[0]};
+            for (int j = 0; j < 3; ++j) {
+                for (int i = 0; i < 3; ++i) normal[3 * v[j] + i] += c[i];
+                weight[v[j]] += std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            }
+        }
+        for (int miq = 0; miq < 2; ++miq) {
+            geomlib_orientation_field f = geomlib_orientation_field_create(0);
+            const int rc = miq ? geomlib_compute_orientation_field_miq(&m, &f)
+                               : geomlib_compute_orientation_field(&m, &f);
+            errors += rc != GEOMLIB_MESH_SUCCESS;
+            for (uint32_t i = 0; rc == GEOMLIB_MESH_SUCCESS && i < nv; ++i) {
+                const geomlib_vec3 d = f.directions[i];
+                const double *n = &normal[3 * i];
+                const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                not_unit += !(std::fabs(geomlib_vec3_length(d) - 1.0f) < 1e-3f);
+                /* Where the normals cancel there is no tangent plane. */
+                if (length > 1e-3 * weight[i] && length > 1e-6)
+                    not_tangent += !(std::fabs(n[0] * d.x + n[1] * d.y + n[2] * d.z) < 1e-2 * length);
+            }
+            geomlib_orientation_field_free(&f);
+        }
+        geomlib_trimesh_free(&m);
+    }
+    std::printf("soups at scale %g: %d of %d calls failed, %d directions not unit, %d not tangent\n",
+                scale, errors, 2 * count, not_unit, not_tangent);
+    check(errors == 0, "field accepts every triangle soup");
+    check(not_unit == 0, "soup directions are unit length");
+    check(not_tangent == 0, "soup directions are tangent");
+}
+
+/* The field does not depend on the unit of length. */
+static void test_scale()
+{
+    for (int miq = 0; miq < 2; ++miq) {
+        std::vector<geomlib_vec3> reference;
+        for (int exponent : {0, -100, -40, 40, 100, 126}) {
+            geomlib_trimesh m;
+            geomlib_create_sphere(&m, 1.0f, 16, 8);
+            for (size_t i = 0; i < m.vertex_count; ++i) {
+                geomlib_vec3 &p = m.vertices[i];
+                p = {std::ldexp(p.x + 0.1f * p.y * p.y, exponent), std::ldexp(p.y, exponent),
+                     std::ldexp(p.z, exponent)};
+            }
+            geomlib_trimesh_compute_normals(&m);
+            geomlib_orientation_field f = geomlib_orientation_field_create(0);
+            check((miq ? geomlib_compute_orientation_field_miq(&m, &f)
+                       : geomlib_compute_orientation_field(&m, &f)) == GEOMLIB_MESH_SUCCESS,
+                  "field succeeds at any scale");
+            float worst = 0.0f;
+            if (exponent == 0) reference.assign(f.directions, f.directions + f.count);
+            for (size_t i = 0; i < f.count; ++i)
+                worst = std::max(worst, geomlib_vec3_length(geomlib_vec3_sub(f.directions[i], reference[i])));
+            std::printf("field at 2^%d: differs by %g\n", exponent, worst);
+            check(worst < 1e-3f, "field is the same at any scale");
+            geomlib_orientation_field_free(&f);
+            geomlib_trimesh_free(&m);
+        }
+    }
+}
+
+static void test_invalid()
+{
+    geomlib_trimesh m;
+    geomlib_create_sphere(&m, 1.0f, 8, 4);
+    geomlib_orientation_field f = geomlib_orientation_field_create(0);
+    const float y = m.vertices[5].y;
+    m.vertices[5].y = NAN;
+    check(geomlib_compute_orientation_field(&m, &f) == GEOMLIB_MESH_ERROR_INVALID, "NaN is rejected");
+    check(geomlib_compute_orientation_field_miq(&m, &f) == GEOMLIB_MESH_ERROR_INVALID, "MIQ rejects NaN");
+    m.vertices[5].y = y;
+    m.indices[7] = (uint32_t)m.vertex_count;
+    check(geomlib_compute_orientation_field(&m, &f) == GEOMLIB_MESH_ERROR_INVALID, "bad index is rejected");
+    geomlib_orientation_field_free(&f);
+    geomlib_trimesh_free(&m);
 }
 
 int main(void)
@@ -430,6 +549,9 @@ int main(void)
         }
         geomlib_trimesh_free(&t);
     }
+    for (float scale : {1.0f, 1e-10f, 1e10f, 1e-30f, 1e30f}) test_soups(scale);
+    test_scale();
+    test_invalid();
     geomlib_trimesh_free(&sphere);
     if (failures != 0) {
         std::printf("%d cross field test(s) failed\n", failures);

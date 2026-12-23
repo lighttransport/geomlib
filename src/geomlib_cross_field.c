@@ -52,11 +52,41 @@ static float wrap90(float a)
     return a;
 }
 
+/* Check the triangles and pick a factor for the coordinates. Products of edge
+ * lengths leave the range of float on very large and very small meshes, so these
+ * are brought to a size of about 1. A power of two keeps their digits. */
+static int length_unit(const geomlib_trimesh *mesh, double *unit)
+{
+    double lo[3] = {DBL_MAX, DBL_MAX, DBL_MAX}, hi[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    double extent = 0.0;
+    size_t i;
+    int k;
+    for (i = 0; i < mesh->triangle_count * 3; ++i) {
+        geomlib_vec3 v;
+        if (mesh->indices[i] >= mesh->vertex_count) return GEOMLIB_MESH_ERROR_INVALID;
+        v = mesh->vertices[mesh->indices[i]];
+        if (!isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z)) return GEOMLIB_MESH_ERROR_INVALID;
+        lo[0] = fmin(lo[0], v.x); hi[0] = fmax(hi[0], v.x);
+        lo[1] = fmin(lo[1], v.y); hi[1] = fmax(hi[1], v.y);
+        lo[2] = fmin(lo[2], v.z); hi[2] = fmax(hi[2], v.z);
+    }
+    for (k = 0; k < 3; ++k) extent = fmax(extent, hi[k] - lo[k]);
+    *unit = extent > 0.0 && (extent < 1e-3 || extent > 1e6) ? ldexp(1.0, -ilogb(extent)) : 1.0;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static geomlib_vec3 scaled_vertex(const geomlib_trimesh *mesh, double unit, uint32_t i)
+{
+    geomlib_vec3 v = mesh->vertices[i];
+    return geomlib_vec3_create((float)(v.x * unit), (float)(v.y * unit), (float)(v.z * unit));
+}
+
 /* Starting directions for the field solvers: the weighted mean of the bending
  * along the edges at each vertex. Unlike the principal directions this follows
  * the layout of the triangles, which is a better start on a sphere, where no
  * direction bends more than another. `out` gets one unit vector per vertex. */
-static int layout_directions(const geomlib_trimesh *mesh, geomlib_vec3 *out)
+static int layout_directions(const geomlib_trimesh *mesh, double unit,
+                             const geomlib_vec3 *normals, geomlib_vec3 *out)
 {
     size_t V = mesh->vertex_count, t, c, v;
     size_t *voff = (size_t *)calloc(V + 1, sizeof(size_t));
@@ -75,7 +105,7 @@ static int layout_directions(const geomlib_trimesh *mesh, geomlib_vec3 *out)
             vtri[voff[vv] + cursor[vv]++] = (uint32_t)t;
         }
     for (v = 0; v < V; ++v) {
-        geomlib_vec3 normal = mesh->normals[v];
+        geomlib_vec3 normal = normals[v];
         geomlib_vec3 tangent1, tangent2;
         /* Choose axis least aligned with normal */
         geomlib_vec3 axis;
@@ -109,8 +139,8 @@ static int layout_directions(const geomlib_trimesh *mesh, geomlib_vec3 *out)
                 if (neighbor == v) continue;
                 if (neighbor_seen[neighbor] == (uint32_t)v + 1) continue;
                 neighbor_seen[neighbor] = (uint32_t)v + 1;
-                geomlib_vec3 edge = geomlib_vec3_sub(mesh->vertices[neighbor],
-                                                     mesh->vertices[v]);
+                geomlib_vec3 edge = geomlib_vec3_sub(scaled_vertex(mesh, unit, neighbor),
+                                                     scaled_vertex(mesh, unit, (uint32_t)v));
                 double length2 = (double)edge.x * edge.x + (double)edge.y * edge.y +
                                  (double)edge.z * edge.z;
                 if (!(length2 > 1e-20)) continue;
@@ -226,7 +256,7 @@ int geomlib_compute_cross_field(const geomlib_trimesh *mesh,
 
     /* Seed from the bending along the edges. */
     hint = mesh->normals ? (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3)) : NULL;
-    if (hint && layout_directions(mesh, hint) == GEOMLIB_MESH_SUCCESS) {
+    if (hint && layout_directions(mesh, 1.0, mesh->normals, hint) == GEOMLIB_MESH_SUCCESS) {
         for (i = 0; i < V; ++i) {
             geomlib_vec3 d = hint[i];
             float u = geomlib_vec3_dot(d, t1s[i]);
@@ -347,7 +377,17 @@ static float transport_angle(const geomlib_vec3 *nrm, const geomlib_vec3 *t1s,
     return atan2f(geomlib_vec3_dot(t, t2s[a]), geomlib_vec3_dot(t, t1s[a]));
 }
 
-static int build_transport_frames(const geomlib_trimesh *mesh,
+/* Direction of a sum of face normals. Any sum but zero has one, however small
+ * the faces are. */
+static geomlib_vec3 unit_normal(geomlib_vec3 n)
+{
+    float l = geomlib_vec3_length(n), m;
+    if (l > 1e-12f) return geomlib_vec3_mul(n, 1.0f / l);
+    m = fmaxf(fabsf(n.x), fmaxf(fabsf(n.y), fabsf(n.z)));
+    return m > 0.0f ? geomlib_vec3_normalize(geomlib_vec3_div(n, m)) : geomlib_vec3_create(0, 0, 1);
+}
+
+static int build_transport_frames(const geomlib_trimesh *mesh, double unit,
                                   geomlib_vec3 **nrm_out, geomlib_vec3 **t1_out,
                                   geomlib_vec3 **t2_out) {
     geomlib_vec3 *nrm, *t1s, *t2s;
@@ -361,15 +401,15 @@ static int build_transport_frames(const geomlib_trimesh *mesh,
     }
     for (f = 0; f < mesh->triangle_count; ++f) {
         uint32_t i0 = mesh->indices[3 * f], i1 = mesh->indices[3 * f + 1], i2 = mesh->indices[3 * f + 2];
-        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(mesh->vertices[i1], mesh->vertices[i0]),
-                                            geomlib_vec3_sub(mesh->vertices[i2], mesh->vertices[i0]));
+        geomlib_vec3 p = scaled_vertex(mesh, unit, i0);
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(scaled_vertex(mesh, unit, i1), p),
+                                            geomlib_vec3_sub(scaled_vertex(mesh, unit, i2), p));
         nrm[i0] = geomlib_vec3_add(nrm[i0], n);
         nrm[i1] = geomlib_vec3_add(nrm[i1], n);
         nrm[i2] = geomlib_vec3_add(nrm[i2], n);
     }
     for (i = 0; i < V; ++i) {
-        float l = geomlib_vec3_length(nrm[i]);
-        nrm[i] = l > 1e-12f ? geomlib_vec3_mul(nrm[i], 1.0f / l) : geomlib_vec3_create(0, 0, 1);
+        nrm[i] = unit_normal(nrm[i]);
         frame_from_normal(nrm[i], &t1s[i], &t2s[i]);
     }
     *nrm_out = nrm;
@@ -382,11 +422,13 @@ int geomlib_transport_angle(const geomlib_trimesh *mesh, uint32_t a, uint32_t b,
                             float *angle_out)
 {
     geomlib_vec3 *nrm, *t1s, *t2s;
+    double unit;
     int rc;
     if (!mesh || !mesh->vertices || !mesh->indices || !angle_out || a >= mesh->vertex_count ||
         b >= mesh->vertex_count)
         return GEOMLIB_MESH_ERROR_INVALID;
-    rc = build_transport_frames(mesh, &nrm, &t1s, &t2s);
+    rc = length_unit(mesh, &unit);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = build_transport_frames(mesh, unit, &nrm, &t1s, &t2s);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     *angle_out = transport_angle(nrm, t1s, t2s, mesh->vertices, a, b);
     free(nrm); free(t1s); free(t2s);
@@ -397,6 +439,7 @@ int geomlib_transport_angles(const geomlib_trimesh *mesh, const uint32_t *from,
                              const uint32_t *to, size_t n, float *angles)
 {
     geomlib_vec3 *nrm, *t1s, *t2s;
+    double unit;
     size_t i;
     int rc;
     if (!mesh || !mesh->vertices || !mesh->indices) return GEOMLIB_MESH_ERROR_INVALID;
@@ -405,7 +448,8 @@ int geomlib_transport_angles(const geomlib_trimesh *mesh, const uint32_t *from,
     for (i = 0; i < n; ++i)
         if (from[i] >= mesh->vertex_count || to[i] >= mesh->vertex_count)
             return GEOMLIB_MESH_ERROR_INVALID;
-    rc = build_transport_frames(mesh, &nrm, &t1s, &t2s);
+    rc = length_unit(mesh, &unit);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = build_transport_frames(mesh, unit, &nrm, &t1s, &t2s);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     for (i = 0; i < n; ++i)
         angles[i] = transport_angle(nrm, t1s, t2s, mesh->vertices, from[i], to[i]);
@@ -453,6 +497,23 @@ int geomlib_compute_orientation_field(const geomlib_trimesh *mesh,
     return geomlib_orientation_field_internal(mesh, out, 0);
 }
 
+/* Solve A x = b by CG, or by factorization when `*factored` is set or CG fails.
+ * The factors stay in `chol` for the next call and belong to the caller. */
+static int field_solve(const geomlib_spmat *a, const double *b, double *x,
+                       const geomlib_sparse_solve_params *sp, geomlib_cg_workspace *ws,
+                       geomlib_chol *chol, int *factored)
+{
+    if (!*factored) {
+        int rc = geomlib_solve_cg_sparse_ws(a, b, x, sp, ws);
+        if (rc == GEOMLIB_SPARSE_SUCCESS || rc == GEOMLIB_SPARSE_ERROR_MEMORY) return rc;
+        rc = geomlib_chol_factor(a, chol);
+        if (rc != GEOMLIB_SPARSE_SUCCESS) return rc;
+        *factored = 1;
+    }
+    geomlib_chol_solve(chol, b, x);
+    return GEOMLIB_SPARSE_SUCCESS;
+}
+
 int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
                                        geomlib_orientation_field *out,
                                        int direct)
@@ -465,10 +526,13 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     size_t ne = 0;
     geomlib_vertex_adjacency adj = {0};
     geomlib_vec3 *hint;
+    double unit;
     int rc = GEOMLIB_MESH_SUCCESS;
 
     if (!mesh || !out || !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
         return GEOMLIB_MESH_ERROR_INVALID;
+    rc = length_unit(mesh, &unit);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     V = mesh->vertex_count;
     if (!out->directions || out->count < V) {
         geomlib_orientation_field_free(out);
@@ -477,65 +541,49 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     }
     out->count = V;
 
-    nrm = (geomlib_vec3 *)calloc(V, sizeof(geomlib_vec3));
-    t1s = (geomlib_vec3 *)malloc(V * sizeof(geomlib_vec3));
-    t2s = (geomlib_vec3 *)malloc(V * sizeof(geomlib_vec3));
+    rc = build_transport_frames(mesh, unit, &nrm, &t1s, &t2s);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     theta = (float *)calloc(V, sizeof(float));
     seed = (float *)calloc(V, sizeof(float));
     pull = (float *)calloc(V, sizeof(float));
-    if (!nrm || !t1s || !t2s || !theta || !seed || !pull) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    if (!theta || !seed || !pull) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
 
-    for (i = 0; i < mesh->triangle_count; ++i) {
-        uint32_t i0 = mesh->indices[3 * i], i1 = mesh->indices[3 * i + 1], i2 = mesh->indices[3 * i + 2];
-        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(mesh->vertices[i1], mesh->vertices[i0]),
-                                            geomlib_vec3_sub(mesh->vertices[i2], mesh->vertices[i0]));
-        nrm[i0] = geomlib_vec3_add(nrm[i0], n);
-        nrm[i1] = geomlib_vec3_add(nrm[i1], n);
-        nrm[i2] = geomlib_vec3_add(nrm[i2], n);
-    }
-    for (i = 0; i < V; ++i) {
-        float l = geomlib_vec3_length(nrm[i]);
-        nrm[i] = l > 1e-12f ? geomlib_vec3_mul(nrm[i], 1.0f / l) : geomlib_vec3_create(0, 0, 1);
-        frame_from_normal(nrm[i], &t1s[i], &t2s[i]);
-    }
-
-    /* Seed from the bending along the edges. */
-    hint = mesh->normals ? (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3)) : NULL;
-    if (hint && layout_directions(mesh, hint) == GEOMLIB_MESH_SUCCESS) {
-        for (i = 0; i < V; ++i) {
+    /* Seed from the bending along the edges. The normals of a mesh that needs
+     * scaling may have been lost to the range of float. */
+    if (mesh->normals) {
+        hint = (geomlib_vec3 *)malloc((V ? V : 1) * sizeof(geomlib_vec3));
+        rc = hint ? layout_directions(mesh, unit, unit == 1.0 ? mesh->normals : nrm, hint)
+                  : GEOMLIB_MESH_ERROR_MEMORY;
+        for (i = 0; i < V && rc == GEOMLIB_MESH_SUCCESS; ++i) {
             geomlib_vec3 d = hint[i];
-            if (geomlib_vec3_length(d) < 1e-6f) continue;
+            if (!(geomlib_vec3_length(d) >= 1e-6f)) continue;
             seed[i] = wrap90(atan2f(geomlib_vec3_dot(d, t2s[i]), geomlib_vec3_dot(d, t1s[i])));
             pull[i] = 0.05f;
         }
+        free(hint);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
-    free(hint);
 
     /* Boundary vertices align with their boundary edge. */
     isb = boundary_vertices(mesh);
-    if (isb) {
-        adj = geomlib_build_vertex_adjacency(mesh);
-        if (!adj.neighbor_counts) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
-        for (i = 0; i < V; ++i) {
-            size_t k;
-            if (!isb[i]) continue;
-            for (k = 0; k < adj.neighbor_counts[i]; ++k) {
-                uint32_t nb = adj.neighbors[i][k];
-                if (nb == i || !isb[nb]) continue;
-                geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[nb], mesh->vertices[i]);
-                seed[i] = wrap90(atan2f(geomlib_vec3_dot(d, t2s[i]), geomlib_vec3_dot(d, t1s[i])));
-                pull[i] = 0.5f;
-                break;
-            }
+    adj = geomlib_build_vertex_adjacency(mesh);
+    if (!isb || !adj.neighbor_counts) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < V; ++i) {
+        size_t k;
+        if (!isb[i]) continue;
+        for (k = 0; k < adj.neighbor_counts[i]; ++k) {
+            uint32_t nb = adj.neighbors[i][k];
+            if (nb == i || !isb[nb]) continue;
+            geomlib_vec3 d = geomlib_vec3_sub(scaled_vertex(mesh, unit, nb),
+                                              scaled_vertex(mesh, unit, (uint32_t)i));
+            seed[i] = wrap90(atan2f(geomlib_vec3_dot(d, t2s[i]), geomlib_vec3_dot(d, t1s[i])));
+            pull[i] = 0.5f;
+            break;
         }
     }
     for (i = 0; i < V; ++i) theta[i] = seed[i];
 
     /* Edge list (i < j). */
-    if (!adj.neighbor_counts) {
-        adj = geomlib_build_vertex_adjacency(mesh);
-        if (!adj.neighbor_counts) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
-    }
     for (i = 0; i < V; ++i) ne += adj.neighbor_counts[i];
     ne /= 2;
     ea = (uint32_t *)malloc((ne ? ne : 1) * sizeof(uint32_t));
@@ -569,7 +617,6 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
         uint32_t *rows = NULL, *cols = NULL;
         double *vals = NULL, *rhs = NULL, *x = NULL;
         size_t nnz = 0, cap = 0, k;
-        int push_rc = GEOMLIB_MESH_SUCCESS;
         float *cr = (float *)malloc((ne ? ne : 1) * sizeof(float));
         float *ci = (float *)malloc((ne ? ne : 1) * sizeof(float));
         if (!cr || !ci) { free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
@@ -578,29 +625,22 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             cr[k] = cosf(4.0f * dab);
             ci[k] = sinf(4.0f * dab);
         }
-        cap = 8 * ne + 4 * V + 8;
-        rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
-        cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
-        vals = (double *)malloc(cap * sizeof(double));
-        rhs = (double *)calloc(2 * V, sizeof(double));
-        x = (double *)calloc(2 * V, sizeof(double));
+        /* 12 entries per edge and 2 per vertex. The frames take 36 bytes per vertex,
+         * so 2 * V is in range. */
+        if (ne <= (SIZE_MAX / sizeof(double) - 2 * V) / 12) {
+            cap = 12 * ne + 2 * V;
+            rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+            cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+            vals = (double *)malloc(cap * sizeof(double));
+            rhs = (double *)calloc(2 * V, sizeof(double));
+            x = (double *)calloc(2 * V, sizeof(double));
+        }
         if (!rows || !cols || !vals || !rhs || !x) {
-            free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done;
+            free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup;
         }
 #define ORIENT_PUSH(r, c, val)                                                   \
-        do {                                                                    \
-            if (nnz == cap) {                                                   \
-                cap *= 2;                                                       \
-                rows = (uint32_t *)realloc(rows, cap * sizeof(uint32_t));        \
-                cols = (uint32_t *)realloc(cols, cap * sizeof(uint32_t));        \
-                vals = (double *)realloc(vals, cap * sizeof(double));            \
-                if (!rows || !cols || !vals) { push_rc = GEOMLIB_MESH_ERROR_MEMORY; } \
-            }                                                                   \
-            if (push_rc == GEOMLIB_MESH_SUCCESS) {                              \
-                rows[nnz] = (r); cols[nnz] = (c); vals[nnz] = (val); ++nnz;      \
-            }                                                                   \
-        } while (0)
-        for (k = 0; k < ne && push_rc == GEOMLIB_MESH_SUCCESS; ++k) {
+        do { rows[nnz] = (r); cols[nnz] = (c); vals[nnz] = (val); ++nnz; } while (0)
+        for (k = 0; k < ne; ++k) {
             uint32_t a = ea[k], b = eb[k];
             double c = cr[k], s = ci[k];
             /* R maps a's frame to b's: blocks a-a, b-b (+1) and the
@@ -618,7 +658,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             ORIENT_PUSH(2 * a + 1, 2 * b, -s);
             ORIENT_PUSH(2 * a + 1, 2 * b + 1, -c);
         }
-        for (i = 0; i < V && push_rc == GEOMLIB_MESH_SUCCESS; ++i) {
+        for (i = 0; i < V; ++i) {
             double mu = 0.05 + (double)pull[i];
             ORIENT_PUSH(2 * i, 2 * i, mu);
             ORIENT_PUSH(2 * i + 1, 2 * i + 1, mu);
@@ -628,7 +668,6 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
 #undef ORIENT_PUSH
         free(cr);
         free(ci);
-        if (push_rc != GEOMLIB_MESH_SUCCESS) { rc = push_rc; goto orient_cleanup; }
         rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, 2 * V, 2 * V, &A);
         if (rc != GEOMLIB_SPARSE_SUCCESS) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
         sp.tolerance = 1e-6;
@@ -651,14 +690,9 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             factored = direct && geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
-                if (factored) {
-                    geomlib_chol_solve(&chol, rhs, x);
-                } else if (geomlib_solve_cg_sparse_ws(&A, rhs, x, &sp, &cgws) != GEOMLIB_SPARSE_SUCCESS) {
-                    rc = GEOMLIB_MESH_ERROR_INVALID;
-                    geomlib_cg_workspace_free(&cgws);
-                    free(psi);
-                    goto orient_cleanup;
-                }
+                rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);
+                /* The directions reached so far are valid. */
+                if (rc != GEOMLIB_SPARSE_SUCCESS) break;
                 for (i = 0; i < V; ++i) {
                     double nx = x[2 * i], ny = x[2 * i + 1];
                     double len = sqrt(nx * nx + ny * ny);
@@ -683,7 +717,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             if (factored) geomlib_chol_free(&chol);
             free(psi);
         }
-        rc = GEOMLIB_MESH_SUCCESS;
+        rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
 orient_cleanup:
         geomlib_spmat_free(&A);
         free(rows); free(cols); free(vals); free(rhs); free(x);
@@ -727,7 +761,7 @@ done:
  * ------------------------------------------------------------------------- */
 
 /* Corner angle sum per vertex (for the angle defect). */
-static void corner_angle_sums(const geomlib_trimesh *m, double *sum)
+static void corner_angle_sums(const geomlib_trimesh *m, double unit, double *sum)
 {
     size_t f;
     for (f = 0; f < m->triangle_count; ++f)
@@ -735,8 +769,9 @@ static void corner_angle_sums(const geomlib_trimesh *m, double *sum)
             uint32_t i0 = m->indices[3 * f + c];
             uint32_t i1 = m->indices[3 * f + (c + 1) % 3];
             uint32_t i2 = m->indices[3 * f + (c + 2) % 3];
-            geomlib_vec3 a = geomlib_vec3_sub(m->vertices[i1], m->vertices[i0]);
-            geomlib_vec3 b = geomlib_vec3_sub(m->vertices[i2], m->vertices[i0]);
+            geomlib_vec3 p = scaled_vertex(m, unit, i0);
+            geomlib_vec3 a = geomlib_vec3_sub(scaled_vertex(m, unit, i1), p);
+            geomlib_vec3 b = geomlib_vec3_sub(scaled_vertex(m, unit, i2), p);
             float la = geomlib_vec3_length(a), lb = geomlib_vec3_length(b);
             float cs = la > 0.0f && lb > 0.0f ? geomlib_vec3_dot(a, b) / (la * lb) : 1.0f;
             cs = cs > 1.0f ? 1.0f : (cs < -1.0f ? -1.0f : cs);
@@ -834,8 +869,10 @@ static int orient_conn_build(const geomlib_trimesh *m,
     float *theta = NULL;
     uint8_t *isb = NULL;
     int64_t expect;
-    int rc = GEOMLIB_MESH_SUCCESS;
+    double unit;
+    int rc = length_unit(m, &unit);
 
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     memset(c, 0, sizeof(*c));
     c->V = m->vertex_count;
     pairs = (uint32_t *)malloc((cap ? 2 * cap : 2) * sizeof(uint32_t));
@@ -880,11 +917,11 @@ static int orient_conn_build(const geomlib_trimesh *m,
     if (!c->T || !c->kdir || !c->q || !c->holo || !theta) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     rc = geomlib_transport_angles(m, c->ea, c->eb, c->ne, c->T);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = build_transport_frames(m, &c->nrm, &c->t1s, &c->t2s);
+    rc = build_transport_frames(m, unit, &c->nrm, &c->t1s, &c->t2s);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     orient_theta(c, field, theta);
     /* Holonomy H_v = 2 * angle_defect / pi (quarter-turn units). */
-    corner_angle_sums(m, c->holo);
+    corner_angle_sums(m, unit, c->holo);
     isb = boundary_vertices(m);
     for (i = 0; i < c->V; ++i) {
         double D = (isb && isb[i] ? (double)PI_F : 2.0 * (double)PI_F) - c->holo[i];
@@ -1190,13 +1227,13 @@ int geomlib_compute_orientation_field_miq(const geomlib_trimesh *mesh,
 static int orient_lift_solve(const geomlib_spmat *a, const double *b, double *x,
                              const geomlib_sparse_solve_params *sp, int direct)
 {
+    geomlib_cg_workspace ws = {0};
     geomlib_chol chol;
-    if (direct && geomlib_chol_factor(a, &chol) == GEOMLIB_SPARSE_SUCCESS) {
-        geomlib_chol_solve(&chol, b, x);
-        geomlib_chol_free(&chol);
-        return GEOMLIB_SPARSE_SUCCESS;
-    }
-    return geomlib_solve_cg_sparse(a, b, x, sp);
+    int factored = direct && geomlib_chol_factor(a, &chol) == GEOMLIB_SPARSE_SUCCESS;
+    int rc = field_solve(a, b, x, sp, &ws, &chol, &factored);
+    geomlib_cg_workspace_free(&ws);
+    if (factored) geomlib_chol_free(&chol);
+    return rc;
 }
 
 int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
@@ -1340,14 +1377,17 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
                 rhs[i] += 1e-3 * (double)theta[i];
             }
             sp.tolerance = 1e-6;
-            if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, c.V, c.V, &A) == GEOMLIB_SPARSE_SUCCESS &&
-                orient_lift_solve(&A, rhs, x, &sp, direct) == GEOMLIB_SPARSE_SUCCESS) {
+            rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, c.V, c.V, &A);
+            if (rc == GEOMLIB_SPARSE_SUCCESS) rc = orient_lift_solve(&A, rhs, x, &sp, direct);
+            if (rc == GEOMLIB_SPARSE_SUCCESS) {
                 for (i = 0; i < c.V; ++i) {
                     float th = (float)x[i];
                     out->directions[i] = geomlib_vec3_add(
                         geomlib_vec3_mul(c.t1s[i], cosf(th)),
                         geomlib_vec3_mul(c.t2s[i], sinf(th)));
                 }
+            } else if (rc == GEOMLIB_SPARSE_ERROR_MEMORY) {
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
             } else {
                 /* A failed convex lift must not invalidate the whole field:
                  * keep the previous (valid) pass and stop refining. */

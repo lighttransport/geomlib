@@ -33,6 +33,20 @@ field-aligned pipeline:
   by the connection. This replaced a Jacobi relaxation of wrapped angle
   differences that could stall in rough local minima.
 
+The field exists on every finite mesh, whatever its shape: triangles may
+overlap, repeat a vertex or have no area, and many may share an edge. Its
+directions always have unit length and lie in the plane at a right angle to the
+area-weighted vertex normal. Where that normal is exactly zero (unused vertices,
+faces that cancel out) `(0, 0, 1)` takes its place. A non-finite coordinate on a
+used vertex or an index out of range gives `GEOMLIB_MESH_ERROR_INVALID`.
+
+The smoothing systems are solved with CG, then by sparse factorization if CG
+does not converge. Should both fail, the directions reached so far are kept.
+
+The field does not depend on the unit of length. Meshes that measure less than
+1e-3 or more than 1e6 are scaled by a power of two first, since products of edge
+lengths would leave the range of `float`; their stored normals are not used.
+
 The field is a 4-RoSy representative direction per vertex; it is meaningful up
 to 90-degree rotations.
 
@@ -87,7 +101,7 @@ hard-cone trade-off, not a placement artifact; closing it needs the
 trivial-connection / mixed-integer field stage in `goal.md` Phase 1.3.
 
 A failed convex lift keeps the previous valid pass instead of invalidating the
-field (the disk fixture's lift solve does not converge).
+field.
 
 Intrinsic smoothness (edges whose transported field residual exceeds 20
 degrees; measured 2026-12-15 by `field_bench`): sphere-16x8 MIQ 236/672
@@ -110,6 +124,10 @@ would need a cone-placement/energy change, not a better integer optimization.
   tangent to the surface, deterministic;
 - transport is antisymmetric modulo 90 degrees;
 - triangles that repeat a vertex are accepted, by the plain and the MIQ field;
+- 4,000 random soups of up to 200 triangles on 3 to 8 vertices, at sizes from
+  1e-30 to 1e30: both fields succeed with unit tangents;
+- the field of a sphere is the same at sizes from 2^-100 to 2^126;
+- NaN coordinates and bad indices are rejected;
 - batched transport matches the per-pair call;
 - the singularity index (quarter turns) sums to `4 * chi` for both the plain and
   the MIQ field;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 static int failures = 0;
 
@@ -93,6 +94,51 @@ int main(void)
         check(geomlib_spmat_transpose(&a, &at) == GEOMLIB_SPARSE_SUCCESS, "transpose rc");
         check(at.nnz == a.nnz, "transpose nnz");
         geomlib_spmat_free(&at);
+        geomlib_spmat_free(&a);
+    }
+
+    /* The same system in other units: every scale of the matrix and of the
+     * right-hand side reaches the same relative residual. A fixed limit on
+     * p'Ap once stopped the small ones early. A negative definite matrix, as
+     * the Poisson reconstruction passes, works as well. */
+    for (double ascale : {1.0, 1e-9, 1e-14, 1e9, -1.0, -1e-9})
+        for (double bscale : {1.0, 1e-9, 1e-14, 1e9}) {
+            const uint32_t n = 40;
+            std::vector<uint32_t> rows, cols;
+            std::vector<double> vals, b(n), x(n, 0.0), ax(n);
+            auto add = [&](uint32_t r, uint32_t c, double v) {
+                rows.push_back(r); cols.push_back(c); vals.push_back(ascale * v);
+            };
+            for (uint32_t i = 0; i < n; ++i) {
+                add(i, i, 2.1);
+                if (i) { add(i, i - 1, -1.0); add(i - 1, i, -1.0); }
+                b[i] = bscale * std::sin(1.0 + i * i);
+            }
+            geomlib_spmat a;
+            check(geomlib_spmat_from_triplets(rows.data(), cols.data(), vals.data(), vals.size(),
+                                              n, n, &a) == GEOMLIB_SPARSE_SUCCESS, "scaled matrix");
+            check(geomlib_solve_cg_sparse(&a, b.data(), x.data(), NULL) == GEOMLIB_SPARSE_SUCCESS,
+                  "CG converges at any scale");
+            geomlib_spmat_mult_vec(&a, x.data(), ax.data());
+            double r2 = 0, b2 = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                r2 += (ax[i] - b[i]) * (ax[i] - b[i]);
+                b2 += b[i] * b[i];
+            }
+            check(std::sqrt(r2 / b2) < 1e-9, "CG residual at any scale");
+            geomlib_spmat_free(&a);
+        }
+
+    /* p'Ap = 0 at the first step: reported, and x stays finite. */
+    for (double value : {0.0, 1.0}) {
+        const uint32_t rows[] = {0, 1}, cols[] = {1, 0};
+        const double vals[] = {value, value}, b[] = {1.0, 0.0};
+        double x[] = {0.0, 0.0};
+        geomlib_spmat a;
+        geomlib_spmat_from_triplets(rows, cols, vals, 2, 2, 2, &a);
+        check(geomlib_solve_cg_sparse(&a, b, x, NULL) == GEOMLIB_SPARSE_NO_CONVERGE,
+              "CG reports a matrix it cannot handle");
+        check(std::isfinite(x[0]) && std::isfinite(x[1]), "CG leaves x finite");
         geomlib_spmat_free(&a);
     }
 

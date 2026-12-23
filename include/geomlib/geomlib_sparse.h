@@ -75,7 +75,9 @@ typedef struct {
 
 void geomlib_cg_workspace_free(geomlib_cg_workspace *ws);
 
-/* Solve A x = b for a square SPD matrix (Jacobi-preconditioned CG). */
+/* Solve A x = b for a square SPD matrix (Jacobi-preconditioned CG). Whether it
+ * converges does not depend on the scale of A or b. A may also be negative
+ * definite. */
 int geomlib_solve_cg_sparse(const geomlib_spmat *a, const double *b, double *x,
                             const geomlib_sparse_solve_params *params);
 /* Same solver, reusing workspace buffers across repeated solves. */
