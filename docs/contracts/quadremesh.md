@@ -189,34 +189,55 @@ for large inputs.
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
-- The default field-aligned path (`geomlib_quadrangulate_field`) is a
-  single-chart open patch, not a closed atlas: the seam is not stitched and
-  the pairing path remains the default. Its output can contain a few
-  geometrically twisted (bow-tie) cells kept for patch connectivity, so the
-  minimum scaled Jacobian can be 0 even though `geomlib_quadmesh_validate`
-  passes. The gated P5 unit-cell pullback path
-  (`field_p5=1` (and `use_miq=1` for MIQ), all
-  five required on the tested closed fixtures) produces closed manifold output
-  and now meets the Phase 6 topology and quality criteria on all 12 closed
-  field/MIQ rows (irregular count matches the cones `8/8/0/0/8/8`, mean scaled
-  Jacobian exceeds pairing on every row, minimum scaled Jacobian > 0.2). It
-  remains opt-in because runtime is still above pairing (P5 0.03-2.04 s vs
-  pairing 0.000-0.046 s), although it is now below/near the current field path
-  on most rows. Open manifold fixtures (plane/cylinder/disk) also accept the
-  P5 flag set: `field_bench --p5` emits their rows and `test_quadremesh`
-  checks valid manifold all-quad output, quality non-regression and minimum
-  scaled Jacobian > 0.2 (disk, cylinder, plane, annulus and cone-disk all gain
-  substantial shape improvements; the flat plane now reaches min/mean ~0.74/0.97
-  through the min-focused shape repair pass).
-  The legacy QEx tracer fallback and obsolete experimental A/B flags were
-  retired (2026-12-18); a pullback rejection falls through to the legacy
-  extraction. `geomlib_quadrangulate_field` validates its final output before
-  returning success: if a P5 output fails validation it retries once with
-  `field_p5=0`, and otherwise returns an error with an empty output rather
-  than returning an invalid mesh. The default path is unchanged. Run
-  `field_bench --p5 --time` to reproduce the table below.
+- Field-aligned output of surfaces with a boundary is a single patch. Quads near
+  the cuts are dropped, so tubes keep only 52-68% of the wanted quads, and a tube
+  or dome can get extra holes. The minimum scaled Jacobian can be 0 there unless
+  `field_p5` is set. This older method needs its own redesign.
+- A tube with room for only two quads around it cannot get right angles.
 
-## Field-aligned quadrangulation (experimental)
+## Field-aligned quadrangulation
+
+`geomlib_quadrangulate_field()` splits the input into connected parts. Options:
+`target_edge_length` (quad size, default the mean input edge), `use_miq` (which
+orientation field is tried first) and `field_p5` (shape polish, open parts only).
+
+### Closed parts (since 2026-12-23)
+
+Every closed part gives a closed all-quad mesh of the same genus. Files:
+`geomlib_quadfield_closed.c`, `_cones.c`, `_lattice.c`, `_solve.c`, `_pullback.c`.
+
+1. **Cones.** The orientation field gives `|4 chi|` cones of one sign, none on a
+   torus. Each then moves to the vertex with the lowest energy of the flat metric
+   that has these cones, which must also turn by whole quarter turns around every
+   handle.
+2. **Integer maps.** The surface is cut to a disk through the cones. Harmonic maps
+   whose cut edges differ by quarter turns and whole steps form a lattice of small
+   dimension. One sparse factorization gives a harmonic map per basis vector, so
+   energy and area (the number of quads) of every integer map are quadratic forms.
+   Lattice points near the most conformal maps, over 9 scales and 45 angles, are
+   ranked by stretch, by count against area / size^2 and by angle to the field.
+3. **Selection.** Up to 8 maps without folds are tried in that order; if none
+   works, one map with folds is unfolded. The exact pullback of the integer grid
+   gives the quads. Then every quad pulls its corners towards a square, on the
+   surface. The first result with a minimum scaled Jacobian above 0.2 is taken,
+   else the best valid one.
+4. **Fallback.** Next the other orientation field, then the all-quad pairing result
+   pre-remeshed to twice the size.
+
+Inputs under 128 triangles are first split at edge midpoints. Coordinates are never
+compared with an axis, so turned and scaled copies give nearly the same count.
+
+With the environment variable `FQ_CONT_PEN` set, step 3 replaces the harmonic map by
+the fixed-cone continuation (log-barrier L-BFGS with a rising seam penalty). It is an
+experiment, takes much longer, and is no longer needed for the genus-2 warps.
+
+### Open parts
+
+The rest of this section, and the benchmark and phase sections after it, are the
+development log. Where they describe closed surfaces (hard seams, seam translations,
+retries on smoothed copies, fold repair, `fq_p4_*`), the code is gone and the method
+above replaces it. The numbers are kept for comparison.
+
 
 `geomlib_quadrangulate_field()` is the first R3 slice. Options are passed via
 `geomlib_quadremesh_params` (no environment variables):
@@ -1209,68 +1230,6 @@ A release timing sample (field/MIQ seconds) was 0.587/0.660 for sphere-64x32
 and 1.190/1.566 for genus-2 against 0.68/0.74 and 1.78/2.04 respectively.
 CPU contention affects these measurements. The 1.5–2x goal remains open.
 
-### Closed genus-2 recovery
-
-Zero flipped triangles does not rule out extra winding around a vertex.
-When the original pullback fails on a closed genus-2 input with projection
-enabled, retain the validated fallback while retrying on a working copy.
-Apply two, then if necessary three, Laplacian passes with weight 0.5.
-If both candidates fail, either public mode can make a final MIQ attempt
-on the two-pass copy, preferring interior cones of valence four through six.
-In (passes, interior) notation the bounded policy is (2, no), (3, no),
-(2, yes). The field solver and seam construction share this selection policy.
-On a fold-free retry, P4 sums UV corner angles across all copies of each
-source vertex. For a developed metric, the sum must match the cone index
-chosen for that attempt within half a quarter turn. Regular vertices have
-four quarter turns and the eight negative cones have five each. A mismatch
-rejects the retry before branch snapping and grid extraction. If metric
-development fails, the LSCM fallback retains the 5.5 quarter turn ceiling.
-Recompute the orientation field, cones, cut, intrinsic metric and integer
-seams on each copy. Project and relax on the original input. Duplicate
-corners and missing cells still invalidate extraction.
-
-Accept only an oriented closed manifold quad mesh with Euler characteristic
-−2, eight valence-five vertices and no other irregularities, minimum scaled
-Jacobian above 0.2 and mean at least the original pairing reference.
-Positive genus-2 coverage includes the 0.02 and 0.03 sinusoidal warps, the
-anisotropic `x *= 1.08` scale, the 38³ grid with voxel size 0.12, and the
-40³ grid with voxel size 0.115; each runs both field and MIQ modes.
-Warps at or above the next tested amplitude, 0.035, are outside the positive
-quality set and return the validated open fallback patch from
-`geomlib_quadrangulate_field()`; no invalid output is returned. At 0.035 the
-fallback probe measured field Q=1452, bnd=434, chi=-1 in 53.5 s and MIQ
-Q=1431, bnd=452, chi=-3 in 46.6 s; at 0.040 field Q=1410, bnd=440, chi=0 in
-55.8 s and MIQ Q=1368, bnd=468, chi=-4 in 51.1 s (all T=0, nm=0, valid=1).
-An experimental eight-entry retry table also recovered 0.035 and 0.040 in
-both modes, but its combined field+MIQ times were 126.8 s at 0.035 and
-164.0 s at 0.040 against a 30 s budget, so the three-attempt policy was kept.
-This is a bounded search over metrics. It can change cone locations, adds
-up to three field solves and one pairing call on failure, and does not
-guarantee a branch-free solution for arbitrary metrics or higher genus.
-The fixed-cone P4 continuation remains open as a default-path feature.
-
-An experimental fixed-cone continuation is available behind the `FQ_CONT_PEN`
-environment variable (opt-in, not default; the public parameters are
-unchanged). It runs a log-barrier L-BFGS that raises a seam penalty and an
-angular-defect penalty, then pins cones to the half-integer extraction
-lattice, for up to four P4 transition candidates. Each candidate is
-extracted, projected, relaxed and shape-polished, and it is accepted only
-when its min scaled Jacobian reaches 0.2. All validation gates are
-unchanged; when no candidate passes, the normal retry and fallback run.
-Measured on the sinusoidal genus-2 warp (`field_p5=1`, field/MIQ):
-
-| Warp | Field | MIQ |
-| --- | --- | --- |
-| 0.035 | Q=6660, 0.244/0.861, ~50 s | Q=4578, 0.258/0.770, ~38 s |
-| 0.040 | Q=6424, 0.256/0.748 (mean below pairing 0.770), ~91 s | Q=4592, 0.260/0.771, ~53 s |
-| 0.045 | Q=6760, 0.289/0.849, ~26 s | open fallback, bnd=472, ~196 s |
-
-All closed rows have chi=-2, irr=8 and bnd=0. Times were measured with up
-to four runs in parallel. The continuation stays opt-in for three reasons:
-every pass needs 18-20 s of L-BFGS per candidate, which exceeds the 30 s
-combined budget; the MIQ outcome depends on floating-point rounding in the
-angle sums; and the field mean at 0.040 fails the pairing-mean gate.
-
 ### December 22 direct solves
 
 With `field_p5=1` the orientation field, MIQ lift and conformal metric use an
@@ -1297,12 +1256,3 @@ warps. Those cases remain outside the positive quality set and the existing
 bounded retry remains the supported recovery. Stronger test inputs that
 exercise the safe-output contract were not added because the P4 path took
 several minutes on these small inputs.
-
-### Cone-index initialization fix
-
-`geomlib_orientation_field_cones` returns a per-vertex signed index array,
-not a list of vertex IDs. Two P4 seam initialization callers (cone pinning in
-`fq_p4_init_candidate` and lattice snapping in `fq_field_attempt`) searched the
-array as a list, so they matched nothing and left cone representatives
-unsnapped. Both callers now test `cones[orig_vertex] != 0`. `test_quadremesh`
-passes with the correction; default output is unchanged.

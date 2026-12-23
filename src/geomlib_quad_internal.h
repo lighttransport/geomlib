@@ -64,8 +64,6 @@ typedef struct fq_seam_pair {
     int32_t k;       /* period jump: side1 frame = R90^k * transported side0 */
 } fq_seam_pair;
 
-typedef struct { int m; double x, y; } fq_xform;
-
 static inline float qm_clampf(float x, float lo, float hi)
 {
     if (x < lo) return lo;
@@ -138,21 +136,6 @@ int geomlib_fq_branch_cuts(const geomlib_trimesh *m,
                           const geomlib_orientation_field *field,
                           uint32_t **seams_io, size_t *ns_io);
 
-/* Extend the cut graph so every picked field-cone vertex lies on a seam
- * with seam degree >= 2.  A negative cone (valence > 4, total UV angle
- * > 360 degrees) needs at least two cut copies; attaching the cone through a
- * shortest path to the current seam graph and adding one dangling slit to a
- * fresh neighbour gives two boundary copies while keeping the cut graph a
- * tree extension (still a disk). */
-int geomlib_fq_connect_cones_to_seams(const geomlib_trimesh *m,
-                                     const int32_t *cones,
-                                     uint32_t **seams_io, size_t *ns_io);
-
-/* P5 factors its field and metric systems instead of running CG. The
- * FQ_CONT_PEN experiment keeps CG: its recoveries were measured on those
- * iterates and flip under rounding-level input changes. */
-int geomlib_fq_use_direct(const geomlib_quadremesh_params *p);
-
 /* Solve the mean-zero cotangent system L x = b directly by pinning the last
  * vertex. Fails when L is not positive definite on the reduced space. */
 int geomlib_fq_vs_solve_direct(const geomlib_trimesh *m, const double *wi,
@@ -187,78 +170,6 @@ int geomlib_fq_build_seam_pairs(const geomlib_trimesh *cut,
                                fq_seam_pair **out_pairs,
                                size_t *out_n);
 
-void geomlib_fq_xf_apply(fq_xform f, double px, double py, double *ox, double *oy);
-
-fq_xform geomlib_fq_xf_inv(fq_xform f);
-
-void geomlib_fq_rot_matrix(int m, double *a, double *b, double *c, double *d);
-
-int geomlib_fq_dsu_find(int *parent, fq_xform *topar, int x, fq_xform *out);
-
-void geomlib_fq_dsu_build(const fq_seam_pair *pairs, size_t np, const int *sidx,
-                         const double *ptx, const double *pty,
-                         int *parent, fq_xform *topar, size_t nsvert,
-                         uint8_t *is_tree);
-
-void geomlib_fq_dsu_constraint_xforms(const fq_seam_pair *pairs, const int *sidx, size_t ii, int e,
-                                     const double *ptx, const double *pty,
-                                     int *parent, fq_xform *topar,
-                                     fq_xform *fxo, fq_xform *fyo, fq_xform *reqo,
-                                     int *rxo, int *ryo);
-
-double geomlib_fq_seam_residual(const geomlib_uv_coords *uv, const fq_seam_pair *pairs, size_t np);
-
-size_t geomlib_fq_uv_flip_count(const geomlib_uv_coords *uv, const geomlib_trimesh *cut);
-
-int geomlib_fq_p4_choose_transitions(const geomlib_trimesh *cut,
-                                    const geomlib_uv_coords *lscm,
-                                    const fq_seam_pair *pairs, size_t np,
-                                    const int *sidx, const uint32_t *sverts,
-                                    size_t nsvert,
-                                    double *ptx, double *pty,
-                                    double **alt_tx_out, double **alt_ty_out,
-                                    int *n_alt_out);
-
-int geomlib_fq_p4_torus_translations(const geomlib_trimesh *cut, const geomlib_trimesh *work,
-                                    const uint32_t *orig, const float *beta, double quad,
-                                    geomlib_uv_coords *lscm,
-                                    const fq_seam_pair *pairs, size_t np,
-                                    const int *sidx, size_t nsvert,
-                                    double *ptx, double *pty,
-                                    double **alt_tx, double **alt_ty, int *n_alt);
-
-int geomlib_fq_p4_init_candidate(const geomlib_trimesh *cut,
-                                const geomlib_uv_coords *lscm,
-                                const geomlib_trimesh *work,
-                                const int32_t *cones,
-                                const uint32_t *orig,
-                                const fq_seam_pair *pairs, size_t np,
-                                const int *sidx, const uint32_t *sverts,
-                                size_t nsvert, int pin0, int pin1,
-                                const double *ptx, const double *pty,
-                                int *parent, fq_xform *topar,
-                                fq_xform *storoot, int *sroot,
-                                int *rcnt, double *repx, double *repy,
-                                uint8_t *rpin, uint8_t *cone_rep,
-                                uint8_t *pin_kind,
-                                double *wx, double *wy);
-
-int geomlib_fq_p4_reduced_solve(const geomlib_trimesh *cut, size_t nsvert,
-                               const int *sidx, const uint32_t *sverts,
-                               const int *sroot, const fq_xform *storoot,
-                               const uint8_t *rpin, const uint8_t *pin_kind,
-                               const uint32_t *orig, size_t norig,
-                               double *repx, double *repy,
-                               double *wx, double *wy,
-                               const int32_t *metric_cones, int *winding_mismatch);
-
-/* Deterministic seam rotations from the topology.  chi > 0 carries 4*chi
- * quarter-index cones on seam vertices; chi <= 0 uses zero seam holonomy and
- * lets interior branch points carry the negative index. */
-int geomlib_fq_seam_k_topology(const geomlib_trimesh *work,
-                              const int32_t *cones,
-                              fq_seam_pair *pairs, size_t np);
-
 /* Exact pullback of the doubled integer grid (U = 2*u) onto the cut mesh.
  * Returns GEOMLIB_MESH_SUCCESS and new vertex/quad arrays only when the
  * complex is closed, manifold, consistently oriented and has no bad faces. */
@@ -280,5 +191,57 @@ int geomlib_fq_p4_penalty_continue(const geomlib_trimesh *cut,
                                   const int32_t *metric_cones,
                                   const uint32_t *orig, size_t norig,
                                   double **out_wx, double **out_wy);
+
+/* An integer map of the cut disk in units of one quad. A cut vertex lies at
+ * R^rot y + off, where y is its unknown, or at off when it has none. */
+typedef struct fq_lattice_map {
+    double *uv, *off;    /* 2 per cut vertex */
+    double cost, excess; /* rank, and energy above that of a conformal map */
+    double area;         /* number of quads */
+    size_t folds;
+} fq_lattice_map;
+
+typedef struct fq_lattice {
+    fq_lattice_map *maps; /* best first */
+    size_t count, dim, nvar;
+    double conformal;     /* 1 when the cones admit a conformal map */
+    int *var, *rot;       /* per cut vertex; var is -1 for fixed vertices */
+    double *fixed;
+} fq_lattice;
+
+/* Move the given cones, all of the same sign, to where a flat metric with quarter
+ * turns around every loop needs the least change of size. */
+int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone);
+
+/* Weights (3 per triangle) and curvature (per vertex) of the connection that
+ * places the cones and defines the turns across the cut. */
+int geomlib_fq_connection_weights(const geomlib_trimesh *m, double *w, double *curvature);
+
+/* Direction of the edge from corner a to corner b in the frame of triangle t. */
+double geomlib_fq_edge_angle(const geomlib_trimesh *m, size_t t, int a, int b);
+
+int geomlib_fq_triangle_frame(const geomlib_trimesh *m, size_t t, double fr[4], double *area);
+void geomlib_fq_field_angles(const geomlib_trimesh *cut, const uint32_t *orig,
+                             const geomlib_vec3 *directions, float *alpha);
+size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv);
+
+/* Best integer maps with about `want` quads. `alpha` holds the field angle of
+ * every triangle. Sets the turn k of all pairs. Fails when the cut has no nodes
+ * or misses a cone. */
+int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
+                            const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
+                            const float *alpha, double want, size_t max_maps, fq_lattice *out);
+void geomlib_fq_lattice_free(fq_lattice *lat);
+
+/* Remove the folds of an integer map without changing its transitions. */
+int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
+                      const double *off, double *uv, size_t *folds);
+
+/* Fit squares to the quads on the surface and keep the best state found. */
+int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc);
+
+/* Quads of one connected, closed and oriented part. */
+int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
+                           const geomlib_quadremesh_params *p, geomlib_quadmesh *out);
 
 #endif /* GEOMLIB_QUAD_INTERNAL_H */

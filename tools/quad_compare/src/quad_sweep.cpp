@@ -2,10 +2,11 @@
  * quad_sweep - runs geomlib_quadrangulate_field over many shapes and prints one row
  * per run, so that two versions of the library can be compared row by row.
  *
- * Usage: quad_sweep [--part I N] [--tori N] [--no-time] [group ...]
+ * Usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [group ...]
  *   groups: tori turned closed parts open (default: all)
  *   --part I N   run only every Nth case, starting with case I (0-based)
  *   --tori N     number of random tori (default 300)
+ *   --only TEXT  run only the cases with TEXT in their name
  *   --no-time    leave out the times, so that the output can be compared with diff
  *
  * `want` is area / size^2, the number of quads that the requested size asks for. `dev` is
@@ -427,6 +428,7 @@ std::vector<Case> make_cases(int tori) {
 int main(int argc, char **argv) {
     int part = 0, parts = 1, tori = 300;
     bool timing = true;
+    std::string only;
     std::vector<std::string> groups;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -434,18 +436,20 @@ int main(int argc, char **argv) {
             part = std::atoi(argv[++i]);
             parts = std::atoi(argv[++i]);
         } else if (a == "--tori" && i + 1 < argc) tori = std::atoi(argv[++i]);
+        else if (a == "--only" && i + 1 < argc) only = argv[++i];
         else if (a == "--no-time") timing = false;
         else if (a[0] != '-') groups.push_back(a);
         else parts = 0;
     }
     if (parts < 1 || part < 0 || part >= parts) {
-        std::fprintf(stderr, "usage: quad_sweep [--part I N] [--tori N] [--no-time] [tori|turned|closed|parts|open ...]\n");
+        std::fprintf(stderr, "usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [tori|turned|closed|parts|open ...]\n");
         return 2;
     }
     std::map<std::string, Totals> totals;
     int index = 0;
     for (const Case &c : make_cases(tori)) {
         if (!groups.empty() && std::find(groups.begin(), groups.end(), c.group) == groups.end()) continue;
+        if (c.name.find(only) == std::string::npos) continue;
         if (index++ % parts != part) continue;
         Mesh m = c.make();
         for (int miq = 0; miq < 2; ++miq) {

@@ -159,7 +159,7 @@ add_executable(test_quadremesh test_quadremesh.cpp)
 target_link_libraries(test_quadremesh PRIVATE geomlib)
 geomlib_add_grouped_test(test_quadremesh basic field seam p5_field p5_miq p5_torus p5_torus_fine open stress
     rough highres perturbed warp warp_miq strong_warp strong_warp_miq finer finer_miq
-    no_projection degenerate api memory)
+    no_projection degenerate closed api memory)
 
 add_executable(test_anisotropic test_anisotropic.cpp)
 target_link_libraries(test_anisotropic PRIVATE geomlib)

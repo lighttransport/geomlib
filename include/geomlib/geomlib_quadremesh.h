@@ -69,7 +69,8 @@ typedef struct {
 
     /* Field-aligned (geomlib_quadrangulate_field) options. */
     int use_miq;   /* Use MIQ cross-field solver (default 0). */
-    int field_p5;  /* Enable P5 hard-seam pullback pipeline (default 0). */
+    int field_p5;  /* Open parts only: shape polish of the patch (default 0).
+                    * Closed parts always use the closed method. */
 } geomlib_quadremesh_params;
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void);
@@ -162,11 +163,15 @@ int geomlib_quadmesh_linear_subdivide(const geomlib_quadmesh *in,
 int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                                      geomlib_quadmesh *out);
 
-/* Field-aligned quadrangulation: cut the surface to a disk, compute a
- * 4-RoSy orientation field, solve for UV coordinates whose gradient follows
- * the field (Poisson parameterization), and extract the integer grid. The
- * quad size is params->target_edge_length, or the mean input edge length
- * when 0. Output is an all-quad mesh; params may be NULL for defaults. */
+/* Field-aligned quadrangulation: an all-quad mesh whose edges follow a smooth
+ * direction field. The quad size is params->target_edge_length, or the mean
+ * input edge length when 0. params may be NULL for defaults.
+ *
+ * A closed connected part always gives a closed mesh of the same genus, whatever
+ * field_p5 says. Where the field method finds no valid grid, the part gets the
+ * all-quad result of geomlib_remesh_to_quads. Parts with a boundary give an open
+ * patch that can miss some of the surface near its cuts. On failure the output is
+ * empty. */
 int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output);

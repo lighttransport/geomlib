@@ -35,7 +35,7 @@ static int failures = 0;
 TEST_GROUPS("basic", "field", "seam", "p5_field", "p5_miq", "p5_torus", "p5_torus_fine",
             "open", "stress", "rough", "highres", "perturbed",
             "warp", "warp_miq", "strong_warp", "strong_warp_miq", "finer",
-            "finer_miq", "no_projection", "degenerate", "api", "memory");
+            "finer_miq", "no_projection", "degenerate", "closed", "api", "memory");
 static void check(bool ok, const char *name)
 {
     g_checks_run++;
@@ -901,11 +901,10 @@ static void test_field_highres_patch(void)
         size_t loops = quad_boundary_loops(out);
         std::printf("field pipeline 64x32: validate=%d chi=%d boundary=%zu loops=%zu\n", vr,
                     st.euler_characteristic, st.boundary_edges, loops);
-        /* The folds of the field-aligned solve are cleared by the fold-free
-         * fallback, so the extracted patch is one disk (not a set of holes). */
+        /* A closed surface gives a closed quad mesh, also without field_p5. */
         check(vr == GEOMLIB_MESH_SUCCESS, "64x32 field output is valid");
-        check(loops == 1, "64x32 field output has one boundary loop");
-        check(st.euler_characteristic == 1, "64x32 field output is a disk");
+        check(loops == 0 && st.boundary_edges == 0, "64x32 field output is closed");
+        check(st.euler_characteristic == 2, "64x32 field output is a sphere");
         check(st.nonmanifold_edges == 0, "64x32 field output is manifold");
         geomlib_quadmesh_free(&out);
     }
@@ -966,6 +965,18 @@ static void test_field_quadrangulation(void)
     geomlib_trimesh_free(&sphere);
 }
 
+/* Folds and seam residual of the last map tried, read from the trace. */
+static bool accepted_map(const std::string &log, double *folds, double *residual)
+{
+    size_t line = log.rfind("fq: closed map ");
+    if (line == std::string::npos) return false;
+    size_t f = log.find("->", line), r = log.find(" residual=", line), rc = log.find(" rc=", line);
+    if (f == std::string::npos || r == std::string::npos || rc == std::string::npos) return false;
+    *folds = std::strtod(log.c_str() + f + 2, nullptr);
+    *residual = std::strtod(log.c_str() + r + 10, nullptr);
+    return std::strtol(log.c_str() + rc + 4, nullptr, 10) == 0;
+}
+
 /* Run the gated hard-transition path (P3+P4) and verify from the debug trace
  * that the cut-mesh UV has zero folded triangles, an exact seam transition
  * (residual at float roundoff), and a valid extracted quad patch. */
@@ -1000,34 +1011,13 @@ static void run_hard_seam_fixture(const char *label, const geomlib_trimesh *mesh
     char name[160];
     std::snprintf(name, sizeof(name), "%s: hard-seam pipeline succeeds", label);
     check(rc == GEOMLIB_MESH_SUCCESS, name);
-    bool zero_flips = log.find("flips=0/") != std::string::npos &&
-                      log.find("fq: P4 post flips=0 maxres=") != std::string::npos;
-    double maxres = 1e9;
-    {
-        size_t pos = log.find("fq: P4 post flips=0 maxres=");
-        if (pos != std::string::npos)
-            maxres = std::strtod(log.c_str() + pos + 27, nullptr);
-    }
-    double final_res = 1e9;
-    {
-        size_t pos = log.find("fq: hard seam pairs=");
-        if (pos != std::string::npos) {
-            size_t mr = log.find(" max_residual=", pos);
-            if (mr != std::string::npos)
-                final_res = std::strtod(log.c_str() + mr + 14, nullptr);
-        }
-    }
-    bool final_zero = log.find("flips=0/") != std::string::npos;
-    std::printf("%s: debug zero_flips=%d P4 maxres=%.6g final_maxres=%.6g\n",
-                label, (int)zero_flips, maxres, final_res);
-    std::snprintf(name, sizeof(name), "%s: P4 reaches zero flips", label);
-    check(zero_flips, name);
-    std::snprintf(name, sizeof(name), "%s: final output has zero flips", label);
-    check(final_zero, name);
-    std::snprintf(name, sizeof(name), "%s: P4 seam residual within float tolerance", label);
-    check(maxres <= 1e-12, name);
-    std::snprintf(name, sizeof(name), "%s: propagated seam residual within float tolerance", label);
-    check(final_res <= 1e-4, name);
+    double folds = -1.0, residual = 1e9;
+    accepted_map(log, &folds, &residual);
+    std::printf("%s: folds=%g seam residual=%.3g\n", label, folds, residual);
+    std::snprintf(name, sizeof(name), "%s: the map has no folds", label);
+    check(folds == 0.0, name);
+    std::snprintf(name, sizeof(name), "%s: seam residual within double tolerance", label);
+    check(residual <= 1e-9, name);
 
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_quadmesh_stats st = {};
@@ -1111,20 +1101,12 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
     char name[160];
     std::snprintf(name, sizeof(name), "%s: P5 pullback pipeline succeeds", label);
     check(rc == GEOMLIB_MESH_SUCCESS, name);
-    size_t retry = log.rfind("fq: retry metric passes=");
-    if (retry != std::string::npos) {
-        log.erase(0, retry);
-        check(log.find("fq: retry accepted") != std::string::npos &&
-              log.find("branch-pin") == std::string::npos,
-              "P5 retry accepted without extra winding");
-    }
-    bool pb_used = log.find("fq: PB V=") != std::string::npos &&
-                   log.find("fq: PB rejected") == std::string::npos;
+    double folds = -1.0, residual = 1e9;
     std::snprintf(name, sizeof(name), "%s: P5 pullback accepted", label);
-    check(pb_used, name);
-    bool p4_zero = log.find("fq: P4 post flips=0 maxres=") != std::string::npos;
-    std::snprintf(name, sizeof(name), "%s: P5 P4 has zero flips", label);
-    check(p4_zero, name);
+    check(accepted_map(log, &folds, &residual) &&
+              log.find("fq: closed pairing") == std::string::npos, name);
+    std::snprintf(name, sizeof(name), "%s: P5 map has zero folds", label);
+    check(folds == 0.0 && residual <= 1e-9, name);
 
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_quadmesh_stats st = {};
@@ -1756,7 +1738,7 @@ static void test_p5_fallback_safety(void)
         return;
     }
 
-    /* Without surface projection the metric retry must stay disabled. */
+    /* Without projection and polish the result is closed as well. */
     geomlib_trimesh genus2 = make_warped_genus2(0.02f);
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     p.field_p5 = 1;
@@ -1764,22 +1746,17 @@ static void test_p5_fallback_safety(void)
     geomlib_quadmesh out = {};
     std::string log;
     int rc = run_field_captured(&genus2, &p, &out, &log);
-    check(rc == GEOMLIB_MESH_SUCCESS,
-          "P5 fallback: perturbed genus-2 still returns a usable patch");
-    check(log.find("fq: metric UV developed") != std::string::npos,
-          "P5 metric fallback: perturbed genus-2 metric development converges");
-    check(log.find("fq: P4 post flips=0") != std::string::npos,
-          "P5 metric fallback: perturbed genus-2 P4 reaches zero flips");
-    check(log.find("fq: PB rejected") != std::string::npos ||
-          (log.find("output validation failed") != std::string::npos &&
-           log.find("retrying without P5") != std::string::npos),
-          "P5 fallback: unsupported perturbed genus-2 triggers a safe fallback path");
+    check(rc == GEOMLIB_MESH_SUCCESS, "P5 without projection: perturbed genus-2 succeeds");
+    double folds = -1.0, residual = 1e9;
+    check(accepted_map(log, &folds, &residual) && folds == 0.0,
+          "P5 without projection: the map has zero folds");
     if (rc == GEOMLIB_MESH_SUCCESS) {
         geomlib_quadmesh_stats st = {};
         int vr = geomlib_quadmesh_validate(&out, &st);
         check(vr == GEOMLIB_MESH_SUCCESS && out.quad_count > 0 &&
-              out.triangle_count == 0,
-              "P5 fallback: fallback output is valid all-quad");
+              out.triangle_count == 0 && st.boundary_edges == 0 &&
+              st.euler_characteristic == -2,
+              "P5 without projection: output is valid, closed and all quads");
     }
     geomlib_quadmesh_free(&out);
     geomlib_trimesh_free(&genus2);
@@ -1856,8 +1833,8 @@ static void test_opt_in_api_determinism_memory(void)
     geomlib_quadmesh_stats dst = {};
     check(geomlib_quadmesh_validate(&d1, &dst) == GEOMLIB_MESH_SUCCESS,
           "API: default field output is valid");
-    check(dst.boundary_edges > 0,
-          "API: default field extraction keeps its open patch behavior");
+    check(dst.boundary_edges == 0 && dst.euler_characteristic == 2,
+          "API: default field output of a closed surface is closed");
     geomlib_quadmesh_free(&d1);
     geomlib_quadmesh_free(&d2);
     geomlib_quadmesh_free(&explicit_default);
@@ -1957,6 +1934,110 @@ static void test_opt_in_api_determinism_memory(void)
     }
 }
 
+/* Append a copy of b, moved along x, to a. */
+static void append_mesh(geomlib_trimesh *a, const geomlib_trimesh *b, float dx)
+{
+    uint32_t base = (uint32_t)a->vertex_count;
+    for (size_t i = 0; i < b->vertex_count; ++i) {
+        geomlib_vec3 v = b->vertices[i];
+        v.x += dx;
+        geomlib_trimesh_add_vertex(a, v, NULL, NULL);
+    }
+    for (size_t t = 0; t < b->triangle_count; ++t)
+        geomlib_trimesh_add_triangle(a, base + b->indices[3 * t], base + b->indices[3 * t + 1],
+                                     base + b->indices[3 * t + 2]);
+}
+
+/* Closed input gives a closed result for either field and with field_p5 on or
+ * off, part by part, also where a solid has only a handful of triangles. */
+static void test_closed_in_closed_out(void)
+{
+    geomlib_trimesh tetra = make_tetrahedron_fixture(0.0f), octa, sphere, pair, mixed;
+    geomlib_trimesh_init(&octa, 16, 16);
+    const float o[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (const auto &v : o) geomlib_trimesh_add_vertex(&octa, geomlib_vec3_create(v[0], v[1], v[2]), NULL, NULL);
+    for (uint32_t i = 0; i < 8; ++i) {
+        uint32_t x = i & 1, y = 2 + ((i >> 1) & 1), z = 4 + (i >> 2);
+        bool odd = ((i & 1) + ((i >> 1) & 1) + (i >> 2)) & 1;
+        geomlib_trimesh_add_triangle(&octa, x, odd ? z : y, odd ? y : z);
+    }
+    geomlib_create_sphere(&sphere, 1.0f, 16, 8);
+    geomlib_trimesh torus = make_torus(1.0f, 0.35f, 24, 12), grid = make_grid(8);
+    geomlib_trimesh_init(&pair, 16, 16);
+    append_mesh(&pair, &sphere, 0.0f);
+    append_mesh(&pair, &torus, 4.0f);
+    geomlib_trimesh_init(&mixed, 16, 16);
+    append_mesh(&mixed, &sphere, 0.0f);
+    append_mesh(&mixed, &grid, 4.0f);
+    struct Case { const char *name; const geomlib_trimesh *mesh; int chi; bool closed; };
+    const Case cases[] = {{"tetrahedron", &tetra, 2, true}, {"octahedron", &octa, 2, true},
+                          {"sphere", &sphere, 2, true},     {"sphere and torus", &pair, 2, true},
+                          {"sphere and sheet", &mixed, 3, false}};
+    for (const Case &c : cases)
+        for (int mode = 0; mode < 4; ++mode) {
+            geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+            p.field_p5 = mode & 1;
+            p.use_miq = mode >> 1;
+            geomlib_quadmesh out = {};
+            geomlib_quadmesh_stats st = {};
+            int rc = geomlib_quadrangulate_field(c.mesh, &p, &out);
+            bool ok = rc == GEOMLIB_MESH_SUCCESS &&
+                      geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS;
+            char msg[128];
+            std::printf("closed in, closed out: %s p5=%d miq=%d rc=%d quads=%zu chi=%d boundary=%zu min jac=%.3f\n",
+                        c.name, p.field_p5, p.use_miq, rc, out.quad_count, st.euler_characteristic,
+                        st.boundary_edges, (double)st.min_scaled_jacobian);
+            std::snprintf(msg, sizeof(msg), "closed in, closed out: %s mode %d", c.name, mode);
+            check(ok && out.triangle_count == 0 && st.euler_characteristic == c.chi &&
+                  (st.boundary_edges == 0) == c.closed, msg);
+            geomlib_quadmesh_free(&out);
+        }
+    for (geomlib_trimesh *m : {&tetra, &octa, &sphere, &torus, &grid, &pair, &mixed}) geomlib_trimesh_free(m);
+}
+
+/* Turning, scaling and moving a surface must not change the size of the quads. */
+static void test_turned_quad_count(void)
+{
+    for (int kind = 0; kind < 2; ++kind) {
+        size_t count[2] = {0, 0};
+        for (int turned = 0; turned < 2; ++turned) {
+            geomlib_trimesh m;
+            if (kind) m = make_torus(1.0f, 0.35f, 24, 12);
+            else geomlib_create_sphere(&m, 1.0f, 32, 16);
+            if (turned) transform_fixture(&m, 2.5f, 0.7f);
+            geomlib_quadmesh out = {};
+            if (geomlib_quadrangulate_field(&m, NULL, &out) == GEOMLIB_MESH_SUCCESS) count[turned] = out.quad_count;
+            geomlib_quadmesh_free(&out);
+            geomlib_trimesh_free(&m);
+        }
+        std::printf("turned copies: %zu and %zu quads\n", count[0], count[1]);
+        check(count[0] > 0 && std::fabs((double)count[0] - (double)count[1]) <= 0.1 * (double)count[0],
+              "a turned copy gets about the same number of quads");
+    }
+}
+
+/* The corner measure is the sine of the angle: 1 for a rectangle, sin 60 for that
+ * rhombus, negative at the inner corner of a dart. */
+static void test_corner_jacobian(void)
+{
+    const float shape[3][4][2] = {{{0, 0}, {3, 0}, {3, 1}, {0, 1}},
+                                  {{0, 0}, {1, 0}, {1.5f, 0.8660254f}, {0.5f, 0.8660254f}},
+                                  {{0, 0}, {1, 1}, {0, 0.3f}, {-1, 1}}};
+    const float lo[3] = {1.0f, 0.8660254f, 0.0f};
+    for (int k = 0; k < 3; ++k) {
+        geomlib_vec3 v[4];
+        uint32_t q[4] = {0, 1, 2, 3};
+        for (int i = 0; i < 4; ++i) v[i] = geomlib_vec3_create(shape[k][i][0], shape[k][i][1], 0.0f);
+        geomlib_quadmesh m = {};
+        m.vertices = v; m.vertex_count = 4; m.quads = q; m.quad_count = 1;
+        geomlib_quadmesh_stats st = {};
+        check(geomlib_quadmesh_compute_stats(&m, &st) == GEOMLIB_MESH_SUCCESS, "corner measure: stats succeed");
+        if (k < 2) check(std::fabs(st.min_corner_jacobian - lo[k]) < 1e-5f &&
+                         std::fabs(st.mean_corner_jacobian - lo[k]) < 1e-5f, "corner measure of a rectangle and a rhombus");
+        else check(st.min_corner_jacobian < 0.0f, "corner measure is negative in a dart");
+    }
+}
+
 int main(int argc, char **argv)
 {
     test_groups_init(argc, argv);
@@ -1987,6 +2068,11 @@ int main(int argc, char **argv)
     test_p5_closed_robustness();
     test_p5_fallback_safety();
     if (test_group("degenerate")) test_p5_degenerate_safety();
+    if (test_group("closed")) {
+        test_closed_in_closed_out();
+        test_turned_quad_count();
+        test_corner_jacobian();
+    }
     if (test_group("api")) test_opt_in_api_determinism_memory();
 
     /* Memory cap: a tight cap is rejected before any work, the default cap
