@@ -54,6 +54,25 @@ EXTERNAL_RUNNERS=$'quadriflow|quadriflow -i {in} -o {out} -f 2000' \
 `{in}` and `{out}` are substituted per input. Each runner's OBJ is measured
 against the original mesh. Results are appended to `out/metrics.csv`.
 
+## Compare two versions of the library
+
+`quad_sweep` runs `geomlib_quadrangulate_field` over about 400 generated shapes: random
+tori, turned and scaled copies, spheres up to 128x64, blocks and rings with several holes,
+several parts, and open sheets. It prints one row per run, with a hash of the output.
+
+```bash
+# before the change, then again after it
+./quad_sweep --no-time tori > before.txt
+./quad_sweep --no-time tori > after.txt && diff before.txt after.txt
+# all groups, split into four parts that can run side by side
+for i in 0 1 2 3; do ./quad_sweep --part $i 4 > part-$i.txt & done; wait
+```
+
+The flags at the end of a row name what is wrong with it: `FAILED`, `OPEN` (closed input,
+open output), `TOPOLOGY`, `SIZE` (the number of quads is off by more than a third),
+`SKEWED` (corners more than 15 degrees off on average), and `NARROW` for tubes with too
+little room for the requested size.
+
 ## Semantics of each baseline
 
 | Baseline | Output | Comparison class |

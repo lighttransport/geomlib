@@ -32,4 +32,8 @@ add_executable(field_bench
 target_link_libraries(field_bench PRIVATE geomlib)
 target_include_directories(field_bench PRIVATE src)
 
+# One row per shape over many shapes, to compare two versions of the library.
+add_executable(quad_sweep src/quad_sweep.cpp)
+target_link_libraries(quad_sweep PRIVATE geomlib)
+
 install(TARGETS quad_compare RUNTIME DESTINATION bin OPTIONAL)
