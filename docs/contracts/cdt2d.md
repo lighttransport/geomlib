@@ -5,28 +5,38 @@
 ## Source (paper only)
 
 - Chew, "Constrained Delaunay Triangulations", Algorithmica 1989.
-- De Floriani, Falcidieno, Nagy, Pienovi, "Delaunay-based representation of
-  surfaces defined over arbitrarily shaped domains", 1989.
+- Anglada, "An improved incremental algorithm for constructing restricted
+  Delaunay triangulations", Computers & Graphics 21(2), 1997.
 
 ## Approach
 
-Start from Bowyer-Watson Delaunay. For each constraint segment, repeatedly find
-a crossed edge and flip it if the quadrilateral is convex; otherwise insert a
-Steiner point at the crossing and split the two incident triangles. Then restore
-the empty-circumcircle property by flipping all non-constrained violating edges.
+Build the Delaunay triangulation (see delaunay2d.md), then insert the segments in
+order. The triangles that a segment crosses are removed, and each side is filled
+again with the triangles whose circles are empty, so the rest stays constrained
+Delaunay. A segment is divided at every point that lies exactly on it. Where it
+crosses an earlier one, the crossing is rounded to float and added as a point, and
+the pieces of both segments are inserted again. Rounding can make new crossings;
+this ends because pieces only pass points between their ends, and because an end
+within the rounding error of the other segment is used instead of a new point.
 
 ## API / constraints
 
 `geomlib_cdt2d_build(points, n, segments, m, out)`,
-`geomlib_cdt2d_has_edge`, `geomlib_cdt2d_free`. Crossing constraints are allowed
-but resolved by Steiner insertion, so the constraint endpoints may be joined by
-a chain rather than a single edge. C11, wasm32 safe.
+`geomlib_cdt2d_has_edge` (linear search), `geomlib_cdt2d_free`. `vertices[k]` is
+input point k; crossings follow. Of equal points only the first is used in
+triangles and constraints. `constraints` lists each constrained edge once and
+`constraint_count` is the number of edges. Segments with equal or out-of-range
+ends are skipped. Collinear or non-finite points are INVALID. A segment that
+crosses k edges takes O(k log k) on usual input, but O(k^2) when the points beside
+it are lined up: 100,000 points in two rows with a segment between them take 34 s.
+C11, wasm32 safe.
 
 ## Acceptance
 
-`tests/test_cdt2d.cpp`: a square with diagonal (0,2) gives 2 triangles, area 1,
-and the diagonal present; a constraint crossing interior Delaunay edges is
-recovered with area preserved; all four square rim edges are present. WASM smoke
+`tests/test_cdt2d.cpp`: the square, rim and 9-point cases; both diagonals of a
+square meet in an added centre; segments through points; duplicates keep their
+slot; 60 random crossing segments at three scales are all present as chains, with
+every other edge exactly Delaunay and the area equal to the hull area. WASM smoke
 checks the diagonal case.
 
 ## Lean target

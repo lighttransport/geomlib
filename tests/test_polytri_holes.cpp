@@ -123,6 +123,9 @@ int main(void)
                 rc, r.triangle_count, r.vertex_count);
     check(rc == GEOMLIB_MESH_SUCCESS, "crossing hole triangulates");
     check(indices_in_range(r), "crossing hole gives indices in range");
+    check(r.vertex_count == 9, "one vertex is added per crossing");
+    if (indices_in_range(r))
+        check(std::fabs(area_of(r)-15.375) < 1e-4, "only the overlap is removed");
     geomlib_polytri_result_free(&r);
 
     /* The notch of a concave outline is not part of the polygon. */

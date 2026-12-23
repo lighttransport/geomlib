@@ -22,12 +22,12 @@ or the Steiner-point budget runs out.
 `geomlib_refine2d_params_default` and `geomlib_cdt2d_min_angle`. The result owns
 its vertices and triangles. This is a best-effort refinement: highly elongated
 domains can retain self-similar skinny triangles, so the angle target is not a
-formal guarantee. C11, wasm32 safe.
+formal guarantee. The whole hull is refined, also outside a concave polygon. Where
+the outline crosses itself, the crossings become vertices. C11, wasm32 safe.
 
 ## Acceptance
 
-`tests/test_refine2d.cpp`: a 4×1 rectangle gains Steiner points (24 vertices,
-34 triangles) while area stays 4.0000, all triangles remain inside the domain,
+`tests/test_refine2d.cpp`: a 4×1 rectangle gains Steiner points (20 vertices) while area stays 4.0000, all triangles remain inside the domain,
 and the minimum angle does not get worse. WASM smoke checks Steiner insertion.
 
 ## Lean target

@@ -140,6 +140,17 @@ int geomlib_refine_polygon2d(const geomlib_vec2 *polygon, size_t n,
         cdt=geomlib_cdt2d_create();
         if (geomlib_cdt2d_build(pts,np,cons,nc/2,&cdt)!=GEOMLIB_MESH_SUCCESS)
             goto cleanup;
+        if (cdt.vertex_count>np) {
+            /* The outline crosses itself: go on with the crossings as input. */
+            if (cdt.vertex_count>n+p.max_points || cdt.constraint_count>n+2*p.max_points) {
+                *out=cdt;
+                goto done;
+            }
+            memcpy(pts+np,cdt.vertices+np,(cdt.vertex_count-np)*sizeof(*pts));
+            np=cdt.vertex_count;
+            nc=2*cdt.constraint_count;
+            memcpy(cons,cdt.constraints,nc*sizeof(*cons));
+        }
         for (t=0;t<cdt.triangle_count;++t) {
             geomlib_vec2 a=pts[cdt.triangles[t*3]],b=pts[cdt.triangles[t*3+1]],
                          c=pts[cdt.triangles[t*3+2]];
@@ -157,7 +168,7 @@ int geomlib_refine_polygon2d(const geomlib_vec2 *polygon, size_t n,
                 if (hypot((double)cc.x-pts[i].x,(double)cc.y-pts[i].y)<rad) {
                     too_close=1; break;
                 }
-            if (!too_close && in_polygon(cc,polygon,n,rad)) {
+            if (np<n+p.max_points && !too_close && in_polygon(cc,polygon,n,rad)) {
                 pts[np++]=cc;
                 geomlib_cdt2d_free(&cdt);
                 continue;
@@ -175,7 +186,7 @@ int geomlib_refine_polygon2d(const geomlib_vec2 *polygon, size_t n,
                                      (double)pts[x].y-pts[y].y);
                     if (len>best) { best=len; u=x; v=y; }
                 }
-                if (np<(size_t)p.max_points) {
+                if (np<(size_t)p.max_points && nc+2<=2*n+4*p.max_points) {
                     uint32_t m=(uint32_t)np;
                     pts[np++]=geomlib_vec2_create((pts[u].x+pts[v].x)*0.5f,
                                                   (pts[u].y+pts[v].y)*0.5f);
