@@ -227,16 +227,12 @@ Every closed part gives a closed all-quad mesh of the same genus. Files:
 Inputs under 128 triangles are first split at edge midpoints. Coordinates are never
 compared with an axis, so turned and scaled copies give nearly the same count.
 
-With the environment variable `FQ_CONT_PEN` set, step 3 replaces the harmonic map by
-the fixed-cone continuation (log-barrier L-BFGS with a rising seam penalty). It is an
-experiment, takes much longer, and is no longer needed for the genus-2 warps.
-
 ### Open parts
 
 The rest of this section, and the benchmark and phase sections after it, are the
 development log. Where they describe closed surfaces (hard seams, seam translations,
-retries on smoothed copies, fold repair, `fq_p4_*`), the code is gone and the method
-above replaces it. The numbers are kept for comparison.
+retries on smoothed copies, fold repair, the P4 continuation, `fq_p4_*`), the code is
+gone and the method above replaces it. The numbers are kept for comparison.
 
 
 `geomlib_quadrangulate_field()` is the first R3 slice. Options are passed via
@@ -1234,9 +1230,8 @@ CPU contention affects these measurements. The 1.5–2x goal remains open.
 
 With `field_p5=1` the orientation field, MIQ lift and conformal metric use an
 internal sparse Cholesky factorization. CG remains the fallback when a pivot
-is not safely positive, and is still used by the public field functions, by
-`field_p5=0`, and when `FQ_CONT_PEN` is set. Output differs from the CG
-version only at solver tolerance: quad counts and topology match on every
+is not safely positive, and is still used by the public field functions and by
+`field_p5=0`. Output differs from the CG version only at solver tolerance: quad counts and topology match on every
 benchmark row. LSCM (used for chi = 0 and open inputs) is factorized as well
 since the torus grids no longer depend on it (December 23). Before that, the
 exact solution gave 100 quads on torus-64x32 MIQ, below the 0.2 Jacobian gate.

@@ -127,57 +127,6 @@ static int closed_polish(geomlib_quadmesh *q, const geomlib_quadremesh_params *p
     return rc;
 }
 
-/* Experiment behind FQ_CONT_PEN: reach the transitions of `uv` from the developed
- * flat metric by raising a seam penalty, instead of unfolding `uv`. */
-static int closed_continue(const geomlib_trimesh *work, const geomlib_trimesh *cut,
-                           const uint32_t *orig, const int32_t *cones,
-                           const fq_seam_pair *pairs, size_t np, double *uv, size_t *folds)
-{
-    size_t n = cut->vertex_count, i;
-    double *mu = NULL, *x = NULL, *y = NULL, *wx = NULL, *wy = NULL, *tx = NULL, *ty = NULL;
-    double a = 0.0, b = 0.0, l = 0.0, mx = 0.0, my = 0.0, mu0 = 0.0, mv0 = 0.0;
-    geomlib_uv_coords start = geomlib_uv_coords_create(n, cut->triangle_count);
-    int rc = GEOMLIB_MESH_ERROR_MEMORY;
-    tx = (double *)malloc((np + 1) * sizeof(double));
-    ty = (double *)malloc((np + 1) * sizeof(double));
-    if (!start.uvs || !tx || !ty) goto done;
-    rc = geomlib_fq_discrete_conformal_metric(work, cones, 0, &mu);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_develop_metric_uv(work, cut, orig, mu, &x, &y);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    /* Fit the development to the map by a similarity; half a unit per quad. */
-    for (i = 0; i < n; ++i) { mx += x[i]; my += y[i]; mu0 += 0.5 * uv[2 * i]; mv0 += 0.5 * uv[2 * i + 1]; }
-    mx /= (double)n; my /= (double)n; mu0 /= (double)n; mv0 /= (double)n;
-    for (i = 0; i < n; ++i) {
-        double px = x[i] - mx, py = y[i] - my, qx = 0.5 * uv[2 * i] - mu0, qy = 0.5 * uv[2 * i + 1] - mv0;
-        a += px * qx + py * qy;
-        b += px * qy - py * qx;
-        l += px * px + py * py;
-    }
-    if (!(l > 0.0)) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
-    a /= l; b /= l;
-    for (i = 0; i < n; ++i) {
-        double px = x[i] - mx, py = y[i] - my;
-        start.uvs[i].x = (float)(a * px - b * py + mu0);
-        start.uvs[i].y = (float)(b * px + a * py + mv0);
-    }
-    for (i = 0; i < np; ++i) {
-        double px = uv[2 * pairs[i].a0], py = uv[2 * pairs[i].a0 + 1];
-        fq_rot_vec(pairs[i].k, &px, &py);
-        tx[i] = 0.5 * floor(uv[2 * pairs[i].a1] - px + 0.5);
-        ty[i] = 0.5 * floor(uv[2 * pairs[i].a1 + 1] - py + 0.5);
-    }
-    rc = geomlib_fq_p4_penalty_continue(cut, &start, pairs, np, tx, ty, cones, orig,
-                                        work->vertex_count, &wx, &wy);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    for (i = 0; i < n; ++i) { uv[2 * i] = 2.0 * wx[i]; uv[2 * i + 1] = 2.0 * wy[i]; }
-    *folds = geomlib_fq_count_folds(cut, uv);
-done:
-    if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: continuation rc=%d\n", rc);
-    free(mu); free(x); free(y); free(wx); free(wy); free(tx); free(ty);
-    geomlib_uv_coords_free(&start);
-    return rc;
-}
-
 /* Largest distance of a transition from its integers. */
 static double closed_seam_residual(const fq_seam_pair *pairs, size_t np, const double *uv)
 {
@@ -214,7 +163,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     uint32_t *seams = NULL, *orig = NULL;
     float *alpha = NULL;
     size_t ncone = 0, ns = 0, np = 0, i, k;
-    int rc, round, debug = getenv("FQ_DEBUG") != NULL, experiment = getenv("FQ_CONT_PEN") != NULL;
+    int rc, round, debug = getenv("FQ_DEBUG") != NULL;
 
     *score_out = -1e300;
     rc = miq ? geomlib_field_miq_internal(work, &field, 0, 1)
@@ -256,10 +205,9 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
             double score = -1e300, *u;
             int prc = GEOMLIB_MESH_SUCCESS, good = 0;
             if ((folds != 0) != (round == 1)) continue;
-            if (experiment || folds) {
+            if (folds) {
                 if (unfolded++ == FQ_CLOSED_MAX_UNFOLD) break;
-                prc = experiment ? closed_continue(work, &cut, orig, cones, pairs, np, m->uv, &folds)
-                                 : geomlib_fq_unfold(&cut, lat.nvar, lat.var, lat.rot, m->off, m->uv, &folds);
+                prc = geomlib_fq_unfold(&cut, lat.nvar, lat.var, lat.rot, m->off, m->uv, &folds);
                 if (prc == GEOMLIB_MESH_ERROR_MEMORY) { rc = prc; goto done; }
             }
             if (prc == GEOMLIB_MESH_SUCCESS && folds) prc = GEOMLIB_MESH_ERROR_INVALID;

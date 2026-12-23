@@ -142,18 +142,6 @@ int geomlib_fq_vs_solve_direct(const geomlib_trimesh *m, const double *wi,
                               const double *wj, const double *wk,
                               const double *b, double *x);
 
-int geomlib_fq_discrete_conformal_metric(const geomlib_trimesh *work,
-                                        const int32_t *cones, int direct,
-                                        double **u_out);
-
-/* Develop the scaled flat metric on the cut disk by triangle placement along
- * the dual spanning tree.  Returns UV positions per cut vertex. */
-int geomlib_fq_develop_metric_uv(const geomlib_trimesh *work,
-                                const geomlib_trimesh *cut,
-                                const uint32_t *orig,
-                                const double *u,
-                                double **uvx_out, double **uvy_out);
-
 /* Split seam-tip vertices so the cut boundary is a simple walk. A tip (seam
  * degree 1) pinches the disk: its corner fan is one sector but the boundary
  * visits it twice. Each tip fan is cut in half, assigning the second half to a
@@ -179,18 +167,6 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                          long long expected_chi,
                          geomlib_vec3 **out_verts, size_t *out_nverts,
                          uint32_t **out_quads, size_t *out_nquads);
-
-/* Experimental continuation from the fold-free metric development to a
- * hard-transition map by increasing a quadratic seam penalty while a log
- * barrier keeps every cut-mesh triangle positive. Only called behind
- * FQ_CONT_PEN; prototype for fixed-cone P4 research. */
-int geomlib_fq_p4_penalty_continue(const geomlib_trimesh *cut,
-                                  const geomlib_uv_coords *lscm,
-                                  const fq_seam_pair *pairs, size_t np,
-                                  const double *ttx, const double *tty,
-                                  const int32_t *metric_cones,
-                                  const uint32_t *orig, size_t norig,
-                                  double **out_wx, double **out_wy);
 
 /* An integer map of the cut disk in units of one quad. A cut vertex lies at
  * R^rot y + off, where y is its unknown, or at off when it has none. */

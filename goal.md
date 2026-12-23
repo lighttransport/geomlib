@@ -127,7 +127,8 @@ longer need it (section 7).
 ## 1. Status summary
 
 **Superseded for closed surfaces on 2026-12-23, see section 7.** Sections 1-5
-describe the earlier P5 path; its seam search, retries and fold repair are gone.
+describe the earlier P5 path; its seam search, retries and fold repair are gone, and
+so is the `FQ_CONT_PEN` continuation (removed on 2026-12-24).
 `geomlib_remesh_to_quads` (pairing) stays the default quad method: it is closed
 and chi-correct everywhere and much faster than the field method.
 
@@ -380,4 +381,3 @@ Open:
   triangulation (34 s for 100,000 points). `geomlib_refine2d` also refines outside
   a concave outline.
 - `DISTORTION` atlas charts ignore connectivity and can fail to unfold.
-- `FQ_CONT_PEN` is no longer needed for the genus-2 warps and could be removed.
