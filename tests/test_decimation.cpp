@@ -260,6 +260,49 @@ static int test_boundary_weight() {
     return 0;
 }
 
+/* A sheet of n x n squares over [-1, 1]^2, at the height given by `f`. */
+template <typename F> static geomlib_trimesh make_sheet(int n, F f) {
+    geomlib_trimesh mesh = {};
+    geomlib_trimesh_init(&mesh, (size_t)(n + 1) * (n + 1), (size_t)n * n * 2);
+    for (int i = 0; i < (n + 1) * (n + 1); i++) {
+        float x = 2.0f * (i % (n + 1)) / n - 1, y = 2.0f * (i / (n + 1)) / n - 1;
+        geomlib_trimesh_add_vertex(&mesh, {x, y, f(x, y)}, nullptr, nullptr);
+    }
+    for (int i = 0; i < n * n; i++) {
+        uint32_t a = i / n * (n + 1) + i % n;
+        geomlib_trimesh_add_triangle(&mesh, a, a + 1, a + n + 2);
+        geomlib_trimesh_add_triangle(&mesh, a, a + n + 2, a + n + 1);
+    }
+    return mesh;
+}
+
+static size_t largest_degree(const geomlib_trimesh *mesh) {
+    std::map<uint32_t, size_t> degree;
+    size_t largest = 0;
+    for (size_t i = 0; i < mesh->triangle_count * 3; i++)
+        largest = std::max(largest, ++degree[mesh->indices[i]]);
+    return largest;
+}
+
+/* On flat ground every collapse costs nothing. One vertex once took in all
+ * others, which made this take minutes for large sheets. */
+static int test_flat_sheet() {
+    for (bool keep : {true, false}) {
+        geomlib_trimesh mesh = make_sheet(128, [](float, float) { return 0.0f; });
+        geomlib_decimation_params params = geomlib_decimation_params_default(0.0f);
+        params.target_triangle_count = mesh.triangle_count / 10;
+        params.preserve_boundaries = keep;
+        CHECK(geomlib_decimate_qem(&mesh, &params, nullptr) == GEOMLIB_MESH_SUCCESS, "Flat decimation succeeds");
+        std::printf("flat sheet, borders %s: %zu triangles, degree %zu\n", keep ? "kept" : "free",
+                    mesh.triangle_count, largest_degree(&mesh));
+        CHECK(mesh.triangle_count <= params.target_triangle_count, "Flat decimation reaches its target");
+        CHECK(largest_degree(&mesh) <= 20, "No vertex takes in the whole sheet");
+        CHECK(std::fabs(geomlib_trimesh_surface_area(&mesh) - 4.0f) < 1e-3f, "A flat sheet keeps its area");
+        geomlib_trimesh_free(&mesh);
+    }
+    return 0;
+}
+
 int main() {
     std::printf("=== Decimation Test Suite ===\n\n");
     int failures = 0;
@@ -269,6 +312,7 @@ int main() {
     failures += test_large_mesh();
     failures += test_topology_limit();
     failures += test_boundary_weight();
+    failures += test_flat_sheet();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");
     else std::printf("=== %d TESTS FAILED ===\n", failures);
     return failures;

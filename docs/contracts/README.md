@@ -66,6 +66,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Fast winding number](fast_winding.md) — done (Wave 3).
 - [Balanced mesh partition](partition.md) — done (Wave 3).
 - [Vertex-clustering decimation](clustering.md) — done (Wave 3).
+- [Quadric error decimation](decimation.md) — done.
 - [Marching squares](marching_squares.md) — done (Wave 3).
 - [2D Delaunay triangulation](delaunay2d.md) — done (Wave 3).
 - [Fast-marching geodesics](geodesic_fmm.md) — done (Wave 3).

@@ -167,6 +167,18 @@ static bool qem_edge_cost(const qem_state *s, uint32_t a, uint32_t b,
     return !(s->params->max_error > 0.0f && *cost > s->params->max_error) && *cost < DBL_MAX;
 }
 
+/* Order among edges of equal cost: the shorter first, then the lower a. On flat
+ * ground every cost is zero, and by index alone one vertex would take in all
+ * others. The bits of a float that is not negative sort like the float. */
+static uint64_t qem_edge_tie(const qem_state *s, uint32_t a, uint32_t b) {
+    geomlib_vec3 p = s->mesh->vertices[a], q = s->mesh->vertices[b];
+    double x = (double)p.x - q.x, y = (double)p.y - q.y, z = (double)p.z - q.z;
+    float length = (float)sqrt(x * x + y * y + z * z);
+    uint32_t bits;
+    memcpy(&bits, &length, sizeof(bits));
+    return (uint64_t)bits << 32 | a;
+}
+
 /* Queue the edges of vertex v, or only those that were set aside. */
 static bool qem_push_edges(qem_state *s, uint32_t v, bool only_parked) {
     const uint32_t *indices = s->mesh->indices;
@@ -183,7 +195,7 @@ static bool qem_push_edges(qem_state *s, uint32_t v, bool only_parked) {
             entry.data[0] = v < o ? v : o;
             entry.data[1] = v < o ? o : v;
             if (!qem_edge_cost(s, entry.data[0], entry.data[1], &target, &entry.key)) continue;
-            entry.tie = (uint64_t)entry.data[0] << 32 | entry.data[1];
+            entry.tie = qem_edge_tie(s, entry.data[0], entry.data[1]);
             if (!geomlib_heap_push(&s->heap, entry)) return false;
         }
     }
@@ -270,8 +282,8 @@ static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
     return !s->params->preserve_topology || qem_keeps_topology(s, a, b, faces, halves);
 }
 
-/* Cheapest edge that may collapse, lowest indices first among equals. Edges
- * that may not collapse now are set aside until something around them changes. */
+/* Cheapest edge that may collapse. Edges that may not collapse now are set aside
+ * until something around them changes. */
 static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *target,
                           double *cost) {
     geomlib_heap_entry entry;
@@ -280,7 +292,9 @@ static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *
         *a = entry.data[0];
         *b = entry.data[1];
         if (!geomlib_corners_edge(&s->table, s->mesh->indices, *a, *b, halves)) continue;
-        if (!qem_edge_cost(s, *a, *b, target, cost) || *cost != entry.key) continue;
+        /* Entries from before a change to a or b are followed by a new one. */
+        if (!qem_edge_cost(s, *a, *b, target, cost) || *cost != entry.key ||
+            qem_edge_tie(s, *a, *b) != entry.tie) continue;
         if (qem_can_collapse(s, *a, *b) &&
             (!s->weighted_borders || qem_avoid_folds(s, *a, *b, target, cost))) return true;
         s->parked[*a] = s->parked[*b] = 1;
