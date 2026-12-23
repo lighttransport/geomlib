@@ -1369,7 +1369,7 @@ static int fq_open_patch(const geomlib_trimesh *input,
                 geomlib_vec3 *saved = (geomlib_vec3 *)malloc(nverts * sizeof(geomlib_vec3));
                 if (saved && geomlib_quadmesh_compute_stats(output, &before) == GEOMLIB_MESH_SUCCESS) {
                     memcpy(saved, output->vertices, nverts * sizeof(geomlib_vec3));
-                    if (geomlib_fq_fit_best(output, acc) != GEOMLIB_MESH_SUCCESS ||
+                    if (geomlib_fq_fit_best(output, acc, NULL) != GEOMLIB_MESH_SUCCESS ||
                         geomlib_quadmesh_compute_stats(output, &after) != GEOMLIB_MESH_SUCCESS ||
                         after.min_scaled_jacobian < before.min_scaled_jacobian ||
                         after.mean_scaled_jacobian < before.mean_scaled_jacobian)
@@ -1570,9 +1570,11 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     rc = fq_label_parts(&work, &label, &closed, &count);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     for (c = 0; c < count; ++c) {
-        if (!closed[c]) { open = 1; continue; }
+        if (!closed[c] && getenv("FQ_OLD")) { open = 1; continue; }
         rc = fq_extract_part(&work, label, c, &part);
-        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_closed_part(&part, (double)quad, p, &q);
+        if (rc == GEOMLIB_MESH_SUCCESS)
+            rc = closed[c] ? geomlib_fq_closed_part(&part, (double)quad, p, &q)
+                           : geomlib_fq_open_part(&part, (double)quad, p, &q);
         geomlib_trimesh_free(&part);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = fq_append(output, &q);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;

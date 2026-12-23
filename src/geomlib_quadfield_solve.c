@@ -28,6 +28,7 @@ typedef struct {
     double *uvx, *uvy;
     double *t00, *t01, *t10, *t11;
     double *tarea;
+    const int *dof; /* -1 for the parts of the unknowns that stay 0 */
 } fq_unfold_ctx;
 
 static void fq_unfold_uv(const fq_unfold_ctx *c, const double *z)
@@ -138,6 +139,7 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
             }
         }
     }
+    if (g) for (t = 0; t < 2 * c->nvar; ++t) if (c->dof[t] < 0) g[t] = 0.0;
     if (mindet_out) *mindet_out = mind;
     if (flips_out) *flips_out = flips;
     return E;
@@ -302,7 +304,7 @@ static int fq_double_cmp(const void *pa, const void *pb)
 }
 
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
-                      const double *off, double *uv, size_t *folds)
+                      const int *dof, const double *off, double *uv, size_t *folds)
 {
     size_t V = cut->vertex_count, T = cut->triangle_count, v, t, npos = 0, flips = 0;
     double *buf = (double *)calloc(6 * V + 6 * T, sizeof(double));
@@ -318,7 +320,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     }
     memset(&c, 0, sizeof(c));
     c.cut = cut; c.V = V; c.T = T; c.nvar = nvar;
-    c.vvar = vvar; c.vm = vm;
+    c.vvar = vvar; c.vm = vm; c.dof = dof;
     c.vox = buf; c.voy = buf + V; c.fx = buf + 2 * V; c.fy = buf + 3 * V;
     c.uvx = buf + 4 * V; c.uvy = buf + 5 * V;
     c.t00 = buf + 6 * V; c.t01 = c.t00 + T; c.t10 = c.t01 + T; c.t11 = c.t10 + T;

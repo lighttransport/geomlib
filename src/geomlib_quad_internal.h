@@ -94,6 +94,50 @@ static inline void fq_rot_vec(int k, double *dx, double *dy) {
     }
 }
 
+/* Opposite half-edge of every triangle corner, UINT32_MAX on the boundary. Fails
+ * where more than two triangles share an edge or two disagree on its direction. */
+int geomlib_fq_half_edges(const geomlib_trimesh *m, uint32_t *opp);
+
+/* Boundary loops, with the surface on the left, and their corners. */
+typedef struct fq_boundary {
+    size_t nloop, nb;
+    uint32_t *vert;  /* nb boundary vertices, loop after loop */
+    size_t *start;   /* first entry of each loop in vert, nloop + 1 values */
+    int32_t *loop;   /* loop of every mesh vertex, or -1 */
+    int32_t *corner; /* quarter turns the boundary takes at every mesh vertex */
+    uint8_t *bend;   /* 1 where it turns too little for a corner, but visibly */
+    double quad;     /* wanted size of the quads */
+    int64_t turns;   /* sum of the corners */
+} fq_boundary;
+
+/* Fails where the boundary touches itself. With `strict` 1 only sharp corners count, and
+ * with 2 no steps of up to two quads either. */
+int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, int strict, fq_boundary *b);
+void geomlib_fq_boundary_free(fq_boundary *b);
+
+/* Copy of m where no interior edge joins two boundary vertices. */
+int geomlib_fq_split_bridges(const geomlib_trimesh *m, geomlib_trimesh *out);
+
+/* Edges that cut an open surface to a disk through all cones. The paths meet the
+ * boundary only at their ends. */
+int geomlib_fq_open_cut(const geomlib_trimesh *m, const fq_boundary *b, const int32_t *cones,
+                        uint32_t **seams, size_t *nseams);
+
+/* Where the boundary vertices of a quad mesh lie on the boundary of the input. */
+typedef struct fq_rim {
+    const geomlib_trimesh *m;
+    const fq_boundary *b;
+    size_t *at;     /* boundary edge of every quad mesh vertex, or SIZE_MAX */
+    uint8_t *fixed; /* 1 for the corners */
+} fq_rim;
+
+/* With `snap` the nearest boundary vertex of q moves to each bend. */
+int geomlib_fq_rim_init(fq_rim *r, const geomlib_trimesh *m, const fq_boundary *b, int snap, geomlib_quadmesh *q);
+void geomlib_fq_rim_free(fq_rim *r);
+size_t geomlib_fq_rim_next(const fq_boundary *b, size_t k);
+double geomlib_fq_rim_segment(const fq_rim *r, size_t k, geomlib_vec3 x, geomlib_vec3 *out);
+void geomlib_fq_rim_project(fq_rim *r, size_t v, geomlib_vec3 *x);
+
 int geomlib_qm_copy_trimesh(const geomlib_trimesh *in, geomlib_trimesh *out);
 
 /* Sort by (a, b, face). */
@@ -160,11 +204,12 @@ int geomlib_fq_build_seam_pairs(const geomlib_trimesh *cut,
 
 /* Exact pullback of the doubled integer grid (U = 2*u) onto the cut mesh.
  * Returns GEOMLIB_MESH_SUCCESS and new vertex/quad arrays only when the
- * complex is closed, manifold, consistently oriented and has no bad faces. */
+ * complex is manifold, consistently oriented, has no bad faces and has the expected
+ * Euler characteristic and number of boundary loops (0 for a closed surface). */
 int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                          const double *u, const double *v,
                          const fq_seam_pair *pairs, size_t np,
-                         long long expected_chi,
+                         long long expected_chi, size_t expected_loops,
                          geomlib_vec3 **out_verts, size_t *out_nverts,
                          uint32_t **out_quads, size_t *out_nquads);
 
@@ -182,12 +227,17 @@ typedef struct fq_lattice {
     size_t count, dim, nvar;
     double conformal;     /* 1 when the cones admit a conformal map */
     int *var, *rot;       /* per cut vertex; var is -1 for fixed vertices */
+    int *dof;             /* per part of each unknown; -1 where it stays 0 */
     double *fixed;
 } fq_lattice;
 
 /* Move the given cones, all of the same sign, to where a flat metric with quarter
  * turns around every loop needs the least change of size. */
 int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone);
+
+/* The same for an open surface, for as many cones inside as the corners of the boundary
+ * ask for. `cones` gets the corners as well. */
+int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32_t *cones, size_t *ncone);
 
 /* Weights (3 per triangle) and curvature (per vertex) of the connection that
  * places the cones and defines the turns across the cut. */
@@ -203,18 +253,26 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv);
 
 /* Best integer maps with about `want` quads. `alpha` holds the field angle of
  * every triangle. Sets the turn k of all pairs. Fails when the cut has no nodes
- * or misses a cone. */
+ * or misses a cone. For an open surface `cones` holds the corners too, and `alpha`
+ * is not used. */
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const float *alpha, double want, size_t max_maps, fq_lattice *out);
+                            const fq_boundary *bd, const float *alpha, double want, size_t max_maps,
+                            fq_lattice *out);
 void geomlib_fq_lattice_free(fq_lattice *lat);
 
 /* Remove the folds of an integer map without changing its transitions. */
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
-                      const double *off, double *uv, size_t *folds);
+                      const int *dof, const double *off, double *uv, size_t *folds);
 
-/* Fit squares to the quads on the surface and keep the best state found. */
-int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc);
+/* Fit squares to the quads on the surface and keep the best state found. With `rim` the
+ * boundary vertices stay on the boundary of the input, and its corners in place. */
+int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim);
+
+/* Quads of one connected part with a boundary. A part that is not an oriented manifold
+ * gets the result of the pairing method. */
+int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
+                         const geomlib_quadremesh_params *p, geomlib_quadmesh *out);
 
 /* Quads of one connected, closed and oriented part. */
 int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,

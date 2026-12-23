@@ -12,6 +12,7 @@
 #include "geomlib_quad_internal.h"
 
 #include "geomlib_cross_field_internal.h"
+#include "geomlib/geomlib_random.h"
 #include "geomlib/geomlib_subdivision.h"
 #include "geomlib/geomlib_topology.h"
 
@@ -19,16 +20,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FQ_CLOSED_MAX_MAPS 8
+#define FQ_PART_MAX_MAPS 8
 /* Maps with folds cost a nonlinear solve each. */
-#define FQ_CLOSED_MAX_UNFOLD 1
+#define FQ_PART_MAX_UNFOLD 1
 /* Below this many triangles the cones and cuts have no room. */
-#define FQ_CLOSED_MIN_TRIANGLES 128
+#define FQ_PART_MIN_TRIANGLES 128
+/* Largest mesh that is refined for another try. */
+#define FQ_OPEN_MAX_REFINED 30000
 
 /* Move every vertex to the mean of the squares fitted to its quads. The best
  * square of a quad has its center and the mean of its half diagonals, each
  * turned back by its quarter turns. */
-static int closed_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, int iterations)
+static int part_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, int iterations)
 {
     size_t n = q->vertex_count, i;
     int it, k;
@@ -63,9 +66,10 @@ static int closed_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, int
             for (k = 0; k < 4; ++k) ++cnt[f[k]];
         }
         for (i = 0; i < n; ++i) {
-            if (!cnt[i]) continue;
+            if (!cnt[i] || (rim && rim->fixed[i])) continue;
             q->vertices[i] = geomlib_vec3_mul(sum[i], 1.0f / (float)cnt[i]);
-            geomlib_qm_project_vertex(&q->vertices[i], acc);
+            if (rim && rim->at[i] != SIZE_MAX) geomlib_fq_rim_project(rim, i, &q->vertices[i]);
+            else geomlib_qm_project_vertex(&q->vertices[i], acc);
         }
     }
     free(sum); free(cnt);
@@ -73,14 +77,14 @@ static int closed_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, int
 }
 
 /* Score of a finished part: the triangle based minimum decides until it is safe. */
-static double closed_score(const geomlib_quadmesh *q, geomlib_quadmesh_stats *st)
+static double part_score(const geomlib_quadmesh *q, geomlib_quadmesh_stats *st)
 {
     if (geomlib_quadmesh_compute_stats(q, st) != GEOMLIB_MESH_SUCCESS) return -1e300;
     return fmin((double)st->min_scaled_jacobian, 0.25) * 4.0 + fmin((double)st->min_corner_jacobian, 0.5) +
            (double)st->mean_corner_jacobian;
 }
 
-int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc)
+int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim)
 {
     static const int steps[4] = {4, 8, 16, 32};
     size_t bytes = q->vertex_count * sizeof(geomlib_vec3);
@@ -90,10 +94,10 @@ int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc)
     int k, rc = GEOMLIB_MESH_SUCCESS;
     if (!best) return GEOMLIB_MESH_ERROR_MEMORY;
     memcpy(best, q->vertices, bytes);
-    score = closed_score(q, &st);
+    score = part_score(q, &st);
     for (k = 0; k < 4 && rc == GEOMLIB_MESH_SUCCESS; ++k) {
-        rc = closed_fit_squares(q, acc, steps[k]);
-        s = closed_score(q, &st);
+        rc = part_fit_squares(q, acc, rim, steps[k]);
+        s = part_score(q, &st);
         if (s > score) { score = s; memcpy(best, q->vertices, bytes); }
         else if (k > 1) break;
     }
@@ -102,8 +106,8 @@ int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc)
     return rc;
 }
 
-static int closed_polish(geomlib_quadmesh *q, const geomlib_quadremesh_params *p,
-                         const geomlib_accel *acc)
+static int part_polish(geomlib_quadmesh *q, const geomlib_quadremesh_params *p,
+                       const geomlib_accel *acc, fq_rim *rim)
 {
     size_t i, bytes = q->vertex_count * sizeof(geomlib_vec3);
     uint8_t *locked;
@@ -116,19 +120,22 @@ static int closed_polish(geomlib_quadmesh *q, const geomlib_quadremesh_params *p
     locked = (uint8_t *)calloc(q->vertex_count, 1);
     raw = (geomlib_vec3 *)malloc(bytes);
     if (!locked || !raw) { free(locked); free(raw); return GEOMLIB_MESH_ERROR_MEMORY; }
-    for (i = 0; i < q->vertex_count; ++i) geomlib_qm_project_vertex(&q->vertices[i], acc);
+    for (i = 0; i < q->vertex_count; ++i) {
+        locked[i] = rim && rim->at[i] != SIZE_MAX;
+        if (!locked[i]) geomlib_qm_project_vertex(&q->vertices[i], acc);
+    }
     /* Smoothing rounds off the corners of a cube, so the plain grid competes. */
     memcpy(raw, q->vertices, bytes);
-    score = closed_score(q, &st);
+    score = part_score(q, &st);
     geomlib_qm_relax(q, locked, p->smoothing_iterations, p->planarize_iterations, acc);
-    rc = geomlib_fq_fit_best(q, acc);
-    if (rc == GEOMLIB_MESH_SUCCESS && closed_score(q, &st) <= score) memcpy(q->vertices, raw, bytes);
+    rc = geomlib_fq_fit_best(q, acc, rim);
+    if (rc == GEOMLIB_MESH_SUCCESS && part_score(q, &st) <= score) memcpy(q->vertices, raw, bytes);
     free(locked); free(raw);
     return rc;
 }
 
 /* Largest distance of a transition from its integers. */
-static double closed_seam_residual(const fq_seam_pair *pairs, size_t np, const double *uv)
+static double part_seam_residual(const fq_seam_pair *pairs, size_t np, const double *uv)
 {
     double worst = 0.0;
     size_t i;
@@ -150,6 +157,124 @@ static double closed_seam_residual(const fq_seam_pair *pairs, size_t np, const d
     return worst;
 }
 
+/* Move the free points by up to 1e-4 quads. On flat symmetric input many edges of the
+ * mesh lie on grid lines up to rounding, which the pullback cannot trace. */
+static void part_nudge(const fq_lattice *lat, const double *uv, size_t n, uint64_t seed, double *u)
+{
+    size_t i;
+    int e;
+    for (i = 0; i < n; ++i) {
+        double d[2] = {0.0, 0.0}, x, y;
+        for (e = 0; e < 2 && lat->var[i] >= 0; ++e) {
+            geomlib_pcg32 rng;
+            size_t a = 2 * (size_t)lat->var[i] + (size_t)e;
+            if (lat->dof[a] < 0) continue;
+            geomlib_pcg32_init(&rng, (uint64_t)a, seed);
+            d[e] = 2e-4 * (geomlib_pcg32_nextd(&rng) - 0.5);
+        }
+        switch (lat->rot[i] & 3) {
+            case 0: x = d[0]; y = d[1]; break;
+            case 1: x = -d[1]; y = d[0]; break;
+            case 2: x = -d[0]; y = -d[1]; break;
+            default: x = d[1]; y = -d[0]; break;
+        }
+        u[i] = 0.5 * (uv[2 * i] + x);
+        u[n + i] = 0.5 * (uv[2 * i + 1] + y);
+    }
+}
+
+/* Polish with a vertex on every bend of the boundary, or without if that costs too
+ * much quality. */
+static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params *p, const geomlib_accel *acc,
+                            const geomlib_trimesh *work, const fq_boundary *bd)
+{
+    size_t bytes = q->vertex_count * sizeof(geomlib_vec3);
+    geomlib_vec3 *raw = (geomlib_vec3 *)malloc(bytes);
+    int rc = GEOMLIB_MESH_SUCCESS, snap;
+    if (!raw) return GEOMLIB_MESH_ERROR_MEMORY;
+    memcpy(raw, q->vertices, bytes);
+    for (snap = 1; snap >= 0 && rc == GEOMLIB_MESH_SUCCESS; --snap) {
+        fq_rim rim;
+        geomlib_quadmesh_stats st;
+        memcpy(q->vertices, raw, bytes);
+        rc = geomlib_fq_rim_init(&rim, work, bd, snap, q);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = part_polish(q, p, acc, &rim);
+        geomlib_fq_rim_free(&rim);
+        if (rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
+            st.min_scaled_jacobian > 0.2f) break;
+    }
+    free(raw);
+    return rc;
+}
+
+/* Take the quads of the first good map, else of the best one. `work` and `bd` are only
+ * needed for a surface with a boundary. With one round, maps with folds are skipped. */
+static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, size_t np, fq_lattice *lat,
+                         long long chi, double want, const geomlib_quadremesh_params *p, const geomlib_accel *acc,
+                         const geomlib_trimesh *work, const fq_boundary *bd, int rounds,
+                         geomlib_quadmesh *out, double *score_out)
+{
+    int rc = GEOMLIB_MESH_ERROR_INVALID, round, debug = getenv("FQ_DEBUG") != NULL;
+    size_t i, k;
+    /* Maps without folds first, then the others after unfolding them. The first
+     * good result is taken, else the best one. */
+    for (round = 0; round < rounds; ++round) {
+        size_t unfolded = 0;
+        if (round == 1 && rc == GEOMLIB_MESH_SUCCESS) break;
+        for (i = 0; i < lat->count; ++i) {
+            fq_lattice_map *m = &lat->maps[i];
+            size_t folds = m->folds;
+            geomlib_quadmesh q = {0};
+            geomlib_quadmesh_stats st;
+            double score = -1e300, *u;
+            int prc = GEOMLIB_MESH_SUCCESS, good = 0, tries;
+            if ((folds != 0) != (round == 1)) continue;
+            if (folds) {
+                if (unfolded++ == FQ_PART_MAX_UNFOLD) break;
+                prc = geomlib_fq_unfold(cut, lat->nvar, lat->var, lat->rot, lat->dof, m->off, m->uv, &folds);
+                if (prc == GEOMLIB_MESH_ERROR_MEMORY) { rc = prc; return rc; }
+            }
+            if (prc == GEOMLIB_MESH_SUCCESS && folds) prc = GEOMLIB_MESH_ERROR_INVALID;
+            if (prc == GEOMLIB_MESH_SUCCESS) {
+                u = (double *)malloc(2 * cut->vertex_count * sizeof(double));
+                if (!u) { rc = GEOMLIB_MESH_ERROR_MEMORY; return rc; }
+                for (k = 0; k < cut->vertex_count; ++k) {
+                    u[k] = 0.5 * m->uv[2 * k];
+                    u[cut->vertex_count + k] = 0.5 * m->uv[2 * k + 1];
+                }
+                for (tries = 0; tries < (bd ? 3 : 1); ++tries) {
+                    if (bd) part_nudge(lat, m->uv, cut->vertex_count, (uint64_t)tries, u);
+                    prc = geomlib_fq_pb_extract(cut, u, u + cut->vertex_count, pairs, np, chi, bd ? bd->nloop : 0,
+                                                &q.vertices, &q.vertex_count, &q.quads, &q.quad_count);
+                    if (prc != GEOMLIB_MESH_ERROR_INVALID) break;
+                }
+                free(u);
+            }
+            if (prc == GEOMLIB_MESH_SUCCESS && bd) prc = part_polish_open(&q, p, acc, work, bd);
+            else if (prc == GEOMLIB_MESH_SUCCESS) prc = part_polish(&q, p, acc, NULL);
+            if (prc == GEOMLIB_MESH_SUCCESS) prc = geomlib_quadmesh_validate(&q, &st);
+            if (prc == GEOMLIB_MESH_SUCCESS) {
+                score = part_score(&q, &st);
+                good = st.min_scaled_jacobian > 0.2f;
+            }
+            if (debug)
+                fprintf(stderr, "fq: map %zu/%zu cost=%.4f excess=%.4f area=%.1f/%.1f folds=%zu->%zu residual=%.3g quads=%zu rc=%d\n",
+                        i + 1, lat->count, m->cost, m->excess, m->area, want, m->folds, folds,
+                        part_seam_residual(pairs, np, m->uv), q.quad_count, prc);
+            if (prc == GEOMLIB_MESH_SUCCESS && score > *score_out) {
+                geomlib_quadmesh_free(out);
+                *out = q;
+                memset(&q, 0, sizeof(q));
+                *score_out = score;
+                rc = GEOMLIB_MESH_SUCCESS;
+            }
+            geomlib_quadmesh_free(&q);
+            if (good) return rc;
+        }
+    }
+    return rc;
+}
+
 /* One field on one connected closed part. */
 static int closed_attempt(const geomlib_trimesh *work, long long chi, double want, int miq,
                           const geomlib_quadremesh_params *p, const geomlib_accel *acc,
@@ -162,8 +287,8 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     int32_t *cones = NULL;
     uint32_t *seams = NULL, *orig = NULL;
     float *alpha = NULL;
-    size_t ncone = 0, ns = 0, np = 0, i, k;
-    int rc, round, debug = getenv("FQ_DEBUG") != NULL;
+    size_t ncone = 0, ns = 0, np = 0;
+    int rc, debug = getenv("FQ_DEBUG") != NULL;
 
     *score_out = -1e300;
     rc = miq ? geomlib_field_miq_internal(work, &field, 0, 1)
@@ -188,61 +313,10 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     alpha = (float *)malloc(cut.triangle_count * sizeof(float));
     if (!alpha) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     geomlib_fq_field_angles(&cut, orig, field.directions, alpha);
-    rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, alpha, want,
-                                 FQ_CLOSED_MAX_MAPS, &lat);
+    rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want,
+                                 FQ_PART_MAX_MAPS, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = GEOMLIB_MESH_ERROR_INVALID;
-    /* Maps without folds first, then the others after unfolding them. The first
-     * good result is taken, else the best one. */
-    for (round = 0; round < 2; ++round) {
-        size_t unfolded = 0;
-        if (round == 1 && rc == GEOMLIB_MESH_SUCCESS) break;
-        for (i = 0; i < lat.count; ++i) {
-            fq_lattice_map *m = &lat.maps[i];
-            size_t folds = m->folds;
-            geomlib_quadmesh q = {0};
-            geomlib_quadmesh_stats st;
-            double score = -1e300, *u;
-            int prc = GEOMLIB_MESH_SUCCESS, good = 0;
-            if ((folds != 0) != (round == 1)) continue;
-            if (folds) {
-                if (unfolded++ == FQ_CLOSED_MAX_UNFOLD) break;
-                prc = geomlib_fq_unfold(&cut, lat.nvar, lat.var, lat.rot, m->off, m->uv, &folds);
-                if (prc == GEOMLIB_MESH_ERROR_MEMORY) { rc = prc; goto done; }
-            }
-            if (prc == GEOMLIB_MESH_SUCCESS && folds) prc = GEOMLIB_MESH_ERROR_INVALID;
-            if (prc == GEOMLIB_MESH_SUCCESS) {
-                u = (double *)malloc(2 * cut.vertex_count * sizeof(double));
-                if (!u) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
-                for (k = 0; k < cut.vertex_count; ++k) {
-                    u[k] = 0.5 * m->uv[2 * k];
-                    u[cut.vertex_count + k] = 0.5 * m->uv[2 * k + 1];
-                }
-                prc = geomlib_fq_pb_extract(&cut, u, u + cut.vertex_count, pairs, np, chi,
-                                            &q.vertices, &q.vertex_count, &q.quads, &q.quad_count);
-                free(u);
-            }
-            if (prc == GEOMLIB_MESH_SUCCESS) prc = closed_polish(&q, p, acc);
-            if (prc == GEOMLIB_MESH_SUCCESS) prc = geomlib_quadmesh_validate(&q, &st);
-            if (prc == GEOMLIB_MESH_SUCCESS) {
-                score = closed_score(&q, &st);
-                good = st.min_scaled_jacobian > 0.2f;
-            }
-            if (debug)
-                fprintf(stderr, "fq: closed map %zu/%zu cost=%.4f excess=%.4f area=%.1f/%.1f folds=%zu->%zu residual=%.3g quads=%zu rc=%d\n",
-                        i + 1, lat.count, m->cost, m->excess, m->area, want, m->folds, folds,
-                        closed_seam_residual(pairs, np, m->uv), q.quad_count, prc);
-            if (prc == GEOMLIB_MESH_SUCCESS && score > *score_out) {
-                geomlib_quadmesh_free(out);
-                *out = q;
-                memset(&q, 0, sizeof(q));
-                *score_out = score;
-                rc = GEOMLIB_MESH_SUCCESS;
-            }
-            geomlib_quadmesh_free(&q);
-            if (good) goto done;
-        }
-    }
+    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, NULL, NULL, 2, out, score_out);
 done:
     if (debug)
         fprintf(stderr, "fq: closed attempt chi=%lld miq=%d cones=%zu seams=%zu rc=%d\n", chi, miq, ncone, ns, rc);
@@ -254,9 +328,44 @@ done:
     return rc;
 }
 
-/* The pairing method, which always closes a closed surface. */
-static int closed_pairing(const geomlib_trimesh *part, double quad,
-                          const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+/* One way to pick the corners of one connected part with a boundary. */
+static int open_attempt(const geomlib_trimesh *work, const fq_boundary *bd, double want, int rounds,
+                        const geomlib_quadremesh_params *p, const geomlib_accel *acc,
+                        geomlib_quadmesh *out, double *score_out)
+{
+    geomlib_trimesh cut = {0};
+    fq_seam_pair *pairs = NULL;
+    fq_lattice lat = {0};
+    int32_t *cones = (int32_t *)calloc(work->vertex_count, sizeof(int32_t));
+    uint32_t *seams = NULL, *orig = NULL;
+    size_t ncone = 0, ns = 0, np = 0;
+    long long chi = (long long)work->vertex_count - (long long)(3 * work->triangle_count + bd->nb) / 2 +
+                    (long long)work->triangle_count;
+    int rc;
+    *score_out = -1e300;
+    if (!cones) return GEOMLIB_MESH_ERROR_MEMORY;
+    rc = geomlib_fq_open_cones(work, bd, cones, &ncone);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_open_cut(work, bd, cones, &seams, &ns);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_mesh(work, seams, ns, &cut, &orig);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_build_seam_pairs(&cut, orig, seams, ns, &pairs, &np);
+    if (rc == GEOMLIB_MESH_SUCCESS && np != ns) rc = GEOMLIB_MESH_ERROR_INVALID;
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, bd, NULL, want, FQ_PART_MAX_MAPS, &lat);
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, work, bd, rounds, out, score_out);
+    if (getenv("FQ_DEBUG"))
+        fprintf(stderr, "fq: open attempt chi=%lld loops=%zu corners=%lld cones=%zu seams=%zu rc=%d\n", chi, bd->nloop,
+                (long long)bd->turns, ncone, ns, rc);
+    geomlib_fq_lattice_free(&lat);
+    free(pairs); free(cones); free(seams); free(orig);
+    geomlib_trimesh_free(&cut);
+    return rc;
+}
+
+/* The pairing method, which keeps the topology of every surface. */
+static int part_pairing(const geomlib_trimesh *part, double quad,
+                          const geomlib_quadremesh_params *p, int closed, int one_sided,
+                          geomlib_quadmesh *out)
 {
     int attempt, rc = GEOMLIB_MESH_ERROR_INVALID;
     for (attempt = 0; attempt < 2; ++attempt) {
@@ -268,13 +377,111 @@ static int closed_pairing(const geomlib_trimesh *part, double quad,
         rc = geomlib_remesh_to_quads(part, &pp, out);
         if (rc == GEOMLIB_MESH_SUCCESS) {
             rc = geomlib_quadmesh_validate(out, &st);
-            if (rc == GEOMLIB_MESH_SUCCESS && (st.boundary_edges || out->triangle_count))
+            /* A one-sided surface has no orientation to keep. */
+            if (rc == GEOMLIB_MESH_ERROR_INVALID && one_sided && st.is_manifold && st.min_scaled_jacobian > 1e-6f)
+                rc = GEOMLIB_MESH_SUCCESS;
+            if (rc == GEOMLIB_MESH_SUCCESS && ((closed && st.boundary_edges) || out->triangle_count))
                 rc = GEOMLIB_MESH_ERROR_INVALID;
         }
-        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: closed pairing %d rc=%d\n", attempt, rc);
+        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: pairing %d rc=%d\n", attempt, rc);
         if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) break;
         geomlib_quadmesh_free(out);
     }
+    if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);
+    return rc;
+}
+
+static double part_area(const geomlib_trimesh *part)
+{
+    double area = 0.0;
+    size_t t;
+    for (t = 0; t < part->triangle_count; ++t) {
+        const uint32_t *f = &part->indices[3 * t];
+        area += 0.5 * (double)geomlib_vec3_length(geomlib_vec3_cross(
+            geomlib_vec3_sub(part->vertices[f[1]], part->vertices[f[0]]),
+            geomlib_vec3_sub(part->vertices[f[2]], part->vertices[f[0]])));
+    }
+    return area;
+}
+
+/* Splitting at the midpoints keeps the surface and gives the maps room. */
+static int part_refine(const geomlib_trimesh *part, geomlib_trimesh *fine, const geomlib_trimesh **work)
+{
+    int rc = GEOMLIB_MESH_SUCCESS;
+    *work = part;
+    while ((*work)->triangle_count < FQ_PART_MIN_TRIANGLES) {
+        geomlib_trimesh next = {0};
+        rc = geomlib_subdivide_midpoint(*work, &next);
+        geomlib_trimesh_free(fine);
+        if (rc != GEOMLIB_MESH_SUCCESS) { geomlib_trimesh_free(&next); break; }
+        *fine = next;
+        *work = fine;
+    }
+    return rc;
+}
+
+int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
+                         const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+{
+    /* Which corners count, how often the mesh is refined first, and whether maps with
+     * folds are unfolded, which is slow. Small holes need room for the cones around them,
+     * and outlines like a saw make no good grid lines. */
+    static const struct { int strict, level, rounds; } plan[7] = {
+        {0, 0, 1}, {0, 1, 1}, {0, 0, 2}, {1, 0, 1}, {2, 0, 1}, {1, 0, 2}, {2, 0, 2}};
+    geomlib_accel *acc;
+    geomlib_trimesh fine = {0};
+    const geomlib_trimesh *w;
+    uint32_t *opp = (uint32_t *)malloc((3 * part->triangle_count + 1) * sizeof(uint32_t));
+    double want = part_area(part) / (quad * quad), best = -1e300;
+    int rc, k, two_sided;
+    memset(out, 0, sizeof(*out));
+    if (!opp) return GEOMLIB_MESH_ERROR_MEMORY;
+    two_sided = geomlib_fq_half_edges(part, opp) == GEOMLIB_MESH_SUCCESS;
+    free(opp);
+    acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+    if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
+    rc = part_refine(part, &fine, &w);
+    for (k = 0; k < 7 && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
+        geomlib_trimesh work = {0}, next = {0};
+        fq_boundary bd = {0}, all = {0};
+        geomlib_quadmesh q = {0};
+        geomlib_quadmesh_stats st;
+        double score = -1e300;
+        int level, same = 0;
+        if (plan[k].level && (w->triangle_count << (2 * plan[k].level)) > FQ_OPEN_MAX_REFINED) continue;
+        rc = geomlib_qm_copy_trimesh(w, &work);
+        for (level = 0; level < plan[k].level && rc == GEOMLIB_MESH_SUCCESS; ++level) {
+            rc = geomlib_subdivide_midpoint(&work, &next);
+            geomlib_trimesh_free(&work);
+            work = next;
+            memset(&next, 0, sizeof(next));
+        }
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_split_bridges(&work, &next);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&next, quad, plan[k].strict, &bd);
+        if (rc == GEOMLIB_MESH_SUCCESS && plan[k].strict) {
+            rc = geomlib_fq_boundary_build(&next, quad, plan[k].strict - 1, &all);
+            same = rc == GEOMLIB_MESH_SUCCESS &&
+                   memcmp(bd.corner, all.corner, next.vertex_count * sizeof(int32_t)) == 0;
+        }
+        if (rc == GEOMLIB_MESH_SUCCESS && !same) rc = open_attempt(&next, &bd, want, plan[k].rounds, p, acc, &q, &score);
+        if (rc == GEOMLIB_MESH_SUCCESS && !same && score > best) {
+            geomlib_quadmesh_free(out);
+            *out = q;
+            memset(&q, 0, sizeof(q));
+            best = score;
+        }
+        geomlib_quadmesh_free(&q);
+        geomlib_fq_boundary_free(&bd);
+        geomlib_fq_boundary_free(&all);
+        geomlib_trimesh_free(&work);
+        geomlib_trimesh_free(&next);
+        if (out->quad_count && geomlib_quadmesh_compute_stats(out, &st) == GEOMLIB_MESH_SUCCESS &&
+            st.min_scaled_jacobian > 0.2f) break;
+    }
+    if (rc != GEOMLIB_MESH_ERROR_MEMORY)
+        rc = out->quad_count ? GEOMLIB_MESH_SUCCESS : part_pairing(part, quad, p, 0, !two_sided, out);
+    geomlib_accel_free(acc);
+    geomlib_trimesh_free(&fine);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);
     return rc;
 }
@@ -286,9 +493,8 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
     geomlib_accel *acc = NULL;
     geomlib_trimesh fine = {0};
     const geomlib_trimesh *work = part;
-    double area = 0.0, want, score;
+    double area, want, score;
     long long chi;
-    size_t t;
     int rc, k;
     memset(out, 0, sizeof(*out));
     memset(&es, 0, sizeof(es));
@@ -296,26 +502,13 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     chi = (long long)part->vertex_count - (long long)es.count + (long long)part->triangle_count;
     geomlib_qm_edgeset_free(&es);
-    for (t = 0; t < part->triangle_count; ++t) {
-        const uint32_t *f = &part->indices[3 * t];
-        area += 0.5 * (double)geomlib_vec3_length(geomlib_vec3_cross(
-            geomlib_vec3_sub(part->vertices[f[1]], part->vertices[f[0]]),
-            geomlib_vec3_sub(part->vertices[f[2]], part->vertices[f[0]])));
-    }
+    area = part_area(part);
     /* No all-quad sphere of valence 3 and 4 has fewer faces than a cube. */
     want = area / (quad * quad);
     if (chi == 2 && want < 6.0) want = 6.0;
     acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
     if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
-    /* Splitting at the midpoints keeps the surface and gives the maps room. */
-    while (work->triangle_count < FQ_CLOSED_MIN_TRIANGLES) {
-        geomlib_trimesh next = {0};
-        rc = geomlib_subdivide_midpoint(work, &next);
-        geomlib_trimesh_free(&fine);
-        if (rc != GEOMLIB_MESH_SUCCESS) { geomlib_trimesh_free(&next); break; }
-        fine = next;
-        work = &fine;
-    }
+    rc = part_refine(part, &fine, &work);
     if (rc == GEOMLIB_MESH_SUCCESS) {
         for (k = 0; k < 2; ++k) {
             rc = closed_attempt(work, chi, want, k ? !p->use_miq : p->use_miq != 0,
@@ -323,7 +516,7 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
             if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) break;
         }
         if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY)
-            rc = closed_pairing(part, quad, p, out);
+            rc = part_pairing(part, quad, p, 1, 0, out);
     }
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);

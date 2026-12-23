@@ -26,6 +26,8 @@ typedef struct {
 int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
 /* Solve A x = b. b and x may alias. */
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x);
+/* Diagonal of the inverse of A, for about the cost of the factorization. */
+int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d);
 void geomlib_chol_free(geomlib_chol *f);
 
 #endif

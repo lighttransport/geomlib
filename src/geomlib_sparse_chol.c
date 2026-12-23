@@ -310,6 +310,39 @@ void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x)
     for (i = 0; i < n; ++i) x[f->perm[i]] = w[i];
 }
 
+/* Entries of the inverse on the pattern of L, from the last column to the first
+ * (Takahashi, Fagan and Chin 1973). */
+int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d)
+{
+    size_t n = f->n, j, p, q, nnz = f->lp[n];
+    double *z = (double *)malloc((nnz ? nnz : 1) * sizeof(double));
+    size_t *at = (size_t *)malloc((n ? n : 1) * sizeof(size_t)); /* place in the current column */
+    if (!z || !at) { free(z); free(at); return GEOMLIB_SPARSE_ERROR_MEMORY; }
+    for (j = 0; j < n; ++j) at[j] = SIZE_MAX;
+    for (j = n; j-- > 0;) {
+        size_t b = f->lp[j], e = f->lp[j + 1];
+        double s = 1.0 / f->lx[b];
+        for (p = b; p < e; ++p) { at[f->li[p]] = p; z[p] = 0.0; }
+        for (p = b + 1; p < e; ++p) {
+            size_t k = f->li[p];
+            /* Column k of the inverse holds all pairs of rows of column j from k on. */
+            for (q = f->lp[k]; q < f->lp[k + 1]; ++q) {
+                size_t i = at[f->li[q]];
+                if (i == SIZE_MAX) continue;
+                z[i] -= f->lx[p] * z[q];
+                if (i != p) z[p] -= f->lx[i] * z[q];
+            }
+        }
+        for (p = b + 1; p < e; ++p) z[p] *= s;
+        for (p = b + 1; p < e; ++p) z[b] -= f->lx[p] * z[p];
+        z[b] = (z[b] + s) * s;
+        for (p = b; p < e; ++p) at[f->li[p]] = SIZE_MAX;
+        d[f->perm[j]] = z[b];
+    }
+    free(z); free(at);
+    return GEOMLIB_SPARSE_SUCCESS;
+}
+
 void geomlib_chol_free(geomlib_chol *f)
 {
     if (!f) return;

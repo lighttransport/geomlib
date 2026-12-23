@@ -1,5 +1,5 @@
 /*
- * geomlib - Field-aligned quadrangulation of closed surfaces: integer maps.
+ * geomlib - Field-aligned quadrangulation: integer maps.
  *
  * A closed surface cut to a disk along a graph through its cones maps to a
  * polygon. Each chain of the cut graph gives two sides of this polygon, d and
@@ -16,6 +16,12 @@
  * most conformal maps: one map up to scale and rotation. The integer points near
  * this plane are the candidates, ranked by the excess of the energy, by the
  * number of quads against the requested one, and by the angle to the field.
+ *
+ * The boundary of an open surface adds sides without a partner. The part of a loop
+ * between two corners lies on one grid line, so such a side has a whole length and a
+ * fixed direction. Its points may slide along the line, and so may the ends of the
+ * chains that meet it. This fixes the rotation of the map, so one direction is left
+ * instead of a plane.
  *
  * C11, no external dependencies, wasm32 safe.
  */
@@ -34,7 +40,8 @@
 
 typedef struct fq_lattice_run {
     size_t first, count; /* boundary half-edges, first is an index into loop[] */
-    size_t chain;
+    size_t chain;        /* SIZE_MAX for an arc of the boundary */
+    size_t arc;          /* its number among the arcs */
     int primary;         /* the first of the two runs of its chain */
 } fq_lattice_run;
 
@@ -50,12 +57,23 @@ typedef struct fq_lattice_ctx {
     int *ck;              /* quarter turns of each chain */
     size_t *pchain;       /* chain of each seam pair */
     uint8_t *pside;       /* 1 when side 1 of the pair is on the first run */
-    int *active;          /* first of the two variables of a chain, or -1 */
+    const fq_boundary *bd; /* NULL for a closed surface */
+    size_t narc;
+    size_t *arcrun;       /* run of each arc */
+    int *ak;              /* the arc runs along R^-ak of the x axis */
+    int *side;            /* variables of the x and y side of each chain, or -1 */
+    int *arcvar;          /* variable of the length of each arc, or -1 */
+    int *dof;             /* unknown number of both parts of each vertex unknown, or -1 */
+    size_t ndof;
+    int slide;            /* a tube slides along x (0) or y (1); -1 otherwise */
+    double *len;          /* nlen x n: lengths of arcs between corners and of loops */
+    double *lenmin;
+    size_t nlen;
     int *var;             /* unknown of each cut vertex, or -1 if it is fixed */
     int *rot;             /* quarter turns of each cut vertex against its unknown */
     double *w;            /* half cotangent of each corner, 3 per triangle */
-    int64_t *basis;       /* n vectors of 2 * nactive side coordinates */
-    size_t nside;         /* 2 * nactive */
+    int64_t *basis;       /* n vectors of nside side coordinates */
+    size_t nside;         /* number of side variables */
     double *offs;         /* n maps of 2 * nloop boundary offsets */
     double *maps;         /* n maps of 2 * V coordinates */
     double *m, *s;        /* n x n forms: energy and signed area */
@@ -73,11 +91,15 @@ static void lattice_rot(int k, double x, double y, double *ox, double *oy)
     }
 }
 
+/* Chains meet at the nodes of the cut graph, and arcs end at corners and chains. */
+#define LATTICE_NODE(v) (cones[v] != 0 || (c->bd && c->bd->loop[v] >= 0 ? deg[v] != 0 : deg[v] != 2))
+
 /* Walk the boundary of the cut disk and split it into runs between nodes. */
 static int lattice_topology(fq_lattice_ctx *c, const fq_seam_pair *pairs, size_t np,
                             const int32_t *cones, size_t norig)
 {
-    size_t nh = 2 * np, i, j, r, start = SIZE_MAX, nrun = 0;
+    size_t nb = c->bd ? c->bd->nb : 0, nh = 2 * np + nb, i, j, r, start = SIZE_MAX, nrun = 0;
+    uint32_t *rim = NULL;
     uint32_t *next = NULL, *deg = NULL;
     size_t *half = NULL, *pchain;
     uint8_t *seen = NULL;
@@ -86,11 +108,12 @@ static int lattice_topology(fq_lattice_ctx *c, const fq_seam_pair *pairs, size_t
     next = (uint32_t *)malloc(c->V * sizeof(uint32_t));
     half = (size_t *)malloc(c->V * sizeof(size_t));
     deg = (uint32_t *)calloc(norig, sizeof(uint32_t));
-    pchain = c->pchain = (size_t *)malloc(np * sizeof(size_t));
-    c->pside = (uint8_t *)malloc(np);
+    pchain = c->pchain = (size_t *)malloc((np + 1) * sizeof(size_t));
+    c->pside = (uint8_t *)malloc(np + 1);
+    rim = (uint32_t *)malloc((3 * c->T + 1) * sizeof(uint32_t));
     seen = (uint8_t *)calloc(norig, 1);
     c->loop = (uint32_t *)malloc(nh * sizeof(uint32_t));
-    if (!next || !half || !deg || !pchain || !c->pside || !seen || !c->loop) goto done;
+    if (!next || !half || !deg || !pchain || !c->pside || !seen || !c->loop || !rim) goto done;
     rc = GEOMLIB_MESH_ERROR_INVALID;
     for (i = 0; i < c->V; ++i) half[i] = SIZE_MAX;
     for (i = 0; i < np; ++i) {
@@ -104,25 +127,41 @@ static int lattice_topology(fq_lattice_ctx *c, const fq_seam_pair *pairs, size_t
         ++deg[p->orig_b];
         pchain[i] = SIZE_MAX;
     }
+    if (nb) { /* the edges of the cut disk that are no seams */
+        size_t found = 0;
+        rc = geomlib_fq_half_edges(c->cut, rim);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+        rc = GEOMLIB_MESH_ERROR_INVALID;
+        for (i = 0; i < 3 * c->T; ++i) {
+            uint32_t a = c->cut->indices[i], b = c->cut->indices[i % 3 == 2 ? i - 2 : i + 1];
+            if (rim[i] != UINT32_MAX || (half[a] != SIZE_MAX && next[a] == b)) continue;
+            if (half[a] != SIZE_MAX || found == nb) goto done;
+            half[a] = 2 * np + found++;
+            next[a] = b;
+            start = a;
+        }
+        if (found != nb) goto done;
+    }
     {
-        uint32_t v = pairs[0].a0;
+        uint32_t v0 = np ? pairs[0].a0 : (uint32_t)start, v = v0;
+        start = SIZE_MAX;
         for (i = 0; i < nh; ++i) {
-            if (half[v] == SIZE_MAX || (i > 0 && v == pairs[0].a0)) goto done;
+            if (half[v] == SIZE_MAX || (i > 0 && v == v0)) goto done;
             c->loop[i] = v;
             v = next[v];
         }
-        if (v != pairs[0].a0) goto done; /* more than one boundary loop */
+        if (v != v0) goto done; /* more than one boundary loop */
     }
     c->nloop = nh;
     for (i = 0; i < nh; ++i) {
         uint32_t ov = c->orig[c->loop[i]];
         seen[ov] = 1;
-        if (deg[ov] != 2 || cones[ov] != 0) {
+        if (LATTICE_NODE(ov)) {
             if (start == SIZE_MAX) start = i;
             ++nrun;
         }
     }
-    if (nrun < 2 || (nrun & 1)) goto done;
+    if (nrun < 2 || (!c->bd && (nrun & 1))) goto done;
     for (i = 0; i < norig; ++i)
         if (cones[i] != 0 && !seen[i]) goto done;
     if (start > 0) { /* begin at a node */
@@ -137,17 +176,24 @@ static int lattice_topology(fq_lattice_ctx *c, const fq_seam_pair *pairs, size_t
     c->arun = (size_t *)malloc(nrun * sizeof(size_t));
     c->brun = (size_t *)malloc(nrun * sizeof(size_t));
     c->ck = (int *)malloc(nrun * sizeof(int));
-    if (!c->runs || !c->arun || !c->brun || !c->ck) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    c->arcrun = (size_t *)malloc(nrun * sizeof(size_t));
+    c->ak = (int *)malloc(nrun * sizeof(int));
+    if (!c->runs || !c->arun || !c->brun || !c->ck || !c->arcrun || !c->ak) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     for (i = 0, r = 0; i < nh; i = j, ++r) {
         fq_lattice_run *run = &c->runs[r];
         size_t h = half[c->loop[i]];
         for (j = i + 1; j < nh; ++j) {
             uint32_t ov = c->orig[c->loop[j]];
-            if (deg[ov] != 2 || cones[ov] != 0) break;
+            if (LATTICE_NODE(ov)) break;
         }
         run->first = i;
         run->count = j - i;
-        if (pchain[h / 2] == SIZE_MAX) {
+        if (h >= 2 * np) {
+            run->chain = SIZE_MAX;
+            run->arc = c->narc;
+            run->primary = 1;
+            c->arcrun[c->narc++] = r;
+        } else if (pchain[h / 2] == SIZE_MAX) {
             size_t e, ch = c->nchain++;
             run->chain = ch;
             run->primary = 1;
@@ -170,10 +216,10 @@ static int lattice_topology(fq_lattice_ctx *c, const fq_seam_pair *pairs, size_t
                     goto done;
         }
     }
-    if (c->nchain * 2 != nrun) goto done;
+    if (c->nchain * 2 + c->narc != nrun) goto done;
     rc = GEOMLIB_MESH_SUCCESS;
 done:
-    free(next); free(half); free(deg); free(seen);
+    free(next); free(half); free(deg); free(seen); free(rim);
     return rc;
 }
 
@@ -184,24 +230,29 @@ static uint32_t lattice_run_end(const fq_lattice_ctx *c, size_t r)
     return c->loop[(run->first + run->count) % c->nloop];
 }
 
+/* The run of a chain, or of an arc, which are numbered after the chains. */
+#define LATTICE_RUN(ch) ((ch) < c->nchain ? c->arun[ch] : c->arcrun[(ch) - c->nchain])
+
 /* Quarter turns across the chains, from the smallest connection that is flat but
  * for the cones (Crane et al., "Trivial Connections on Discrete Surfaces", 2010).
  * Crossing the edge a -> b turns by w (x_b - x_a) with L x = K - cones * pi / 2.
  * The turn between the two copies of a chain is then the same all along it. On a
  * sphere it is a multiple of 90 degrees. Otherwise it is free on one chain per
  * independent loop. Those are rounded, and the others follow, because the change
- * is conserved at every node. */
+ * is conserved at every node. An arc counts as a chain whose other side is a straight
+ * line along the x axis. */
 static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const int32_t *cones,
                          fq_seam_pair *pairs, size_t np)
 {
     const double pi = 3.14159265358979323846;
-    size_t T = c->T, nv = work->vertex_count, t, i, ch, qh = 0, qt = 0;
+    size_t T = c->T, nv = work->vertex_count, t, i, ch, qh = 0, qt = 0, ne = c->nchain + c->narc;
     double *w = (double *)calloc(3 * T, sizeof(double)), *b = (double *)malloc(2 * nv * sizeof(double));
     double *x = b ? b + nv : NULL, *th = (double *)calloc(T, sizeof(double));
-    double *turn = (double *)calloc(c->nchain, sizeof(double)), *delta = NULL;
+    double *turn = (double *)calloc(ne, sizeof(double)), *delta = NULL;
     size_t *queue = (size_t *)malloc(T * sizeof(size_t)), *count = (size_t *)calloc(c->nchain, sizeof(size_t));
-    uint8_t *seen = (uint8_t *)calloc(T, 1), *tree = (uint8_t *)calloc(c->nchain, 1);
+    uint8_t *seen = (uint8_t *)calloc(T, 1), *tree = (uint8_t *)calloc(ne, 1);
     int *hop = NULL, e, rc = GEOMLIB_MESH_ERROR_MEMORY, changed;
+    double ref = 0.0;
     fq_map he;
     memset(&he, 0, sizeof(he));
     delta = (double *)calloc(nv, sizeof(double));
@@ -210,7 +261,10 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
         geomlib_fq_map_init(&he, 3 * T + 1, 1) != GEOMLIB_MESH_SUCCESS) goto done;
 
     geomlib_fq_connection_weights(work, w, b);
-    for (i = 0; i < nv; ++i) b[i] -= 0.5 * pi * cones[i];
+    for (i = 0; i < nv; ++i) {
+        if (c->bd && c->bd->loop[i] >= 0) b[i] -= pi;
+        b[i] -= 0.5 * pi * cones[i];
+    }
     {
         double *wi = (double *)malloc(3 * T * sizeof(double));
         int src;
@@ -275,24 +329,42 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
         else turn[ch] += remainder(k - turn[ch], 4.0) / (double)(count[ch] + 1);
         ++count[ch];
     }
+    for (i = 0; i < c->narc; ++i) {
+        const fq_lattice_run *run = &c->runs[c->arcrun[i]];
+        size_t k;
+        for (k = 0; k < run->count; ++k) {
+            uint32_t va = c->loop[run->first + k], vb = c->loop[(run->first + k + 1) % c->nloop];
+            size_t h = geomlib_fq_map_find(&he, ((uint64_t)va << 32) | vb);
+            double phi;
+            if (h == SIZE_MAX) goto done;
+            t = he.val[h] / 3;
+            e = (int)(he.val[h] % 3);
+            phi = th[t] + geomlib_fq_edge_angle(c->cut, t, e, (e + 1) % 3) +
+                  w[3 * t + (size_t)((e + 2) % 3)] * (x[c->orig[vb]] - x[c->orig[va]]);
+            if (i == 0 && k == 0) ref = phi;
+            phi = (ref - phi) / (0.5 * pi);
+            if (k == 0) turn[c->nchain + i] = phi;
+            else turn[c->nchain + i] += remainder(phi - turn[c->nchain + i], 4.0) / (double)(k + 1);
+        }
+    }
     /* Spanning tree of the nodes; hop is the order in which it reaches them. */
     hop[c->orig[c->loop[0]]] = 1;
     {
         int order = 1;
         do {
             changed = 0;
-            for (ch = 0; ch < c->nchain; ++ch) {
-                uint32_t p = c->orig[c->loop[c->runs[c->arun[ch]].first]];
-                uint32_t q = c->orig[lattice_run_end(c, c->arun[ch])];
+            for (ch = 0; ch < ne; ++ch) {
+                uint32_t p = c->orig[c->loop[c->runs[LATTICE_RUN(ch)].first]];
+                uint32_t q = c->orig[lattice_run_end(c, LATTICE_RUN(ch))];
                 if (!hop[p] == !hop[q]) continue;
                 if (hop[p]) hop[q] = ++order; else hop[p] = ++order;
                 tree[ch] = 1;
                 changed = 1;
             }
         } while (changed);
-        for (ch = 0; ch < c->nchain; ++ch) {
-            uint32_t p = c->orig[c->loop[c->runs[c->arun[ch]].first]];
-            uint32_t q = c->orig[lattice_run_end(c, c->arun[ch])];
+        for (ch = 0; ch < ne; ++ch) {
+            uint32_t p = c->orig[c->loop[c->runs[LATTICE_RUN(ch)].first]];
+            uint32_t q = c->orig[lattice_run_end(c, LATTICE_RUN(ch))];
             double d;
             if (tree[ch]) continue;
             d = floor(turn[ch] + 0.5) - turn[ch];
@@ -301,9 +373,9 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
             delta[q] += d;
         }
         for (; order > 1; --order) /* leaves first */
-            for (ch = 0; ch < c->nchain; ++ch) {
-                uint32_t p = c->orig[c->loop[c->runs[c->arun[ch]].first]];
-                uint32_t q = c->orig[lattice_run_end(c, c->arun[ch])];
+            for (ch = 0; ch < ne; ++ch) {
+                uint32_t p = c->orig[c->loop[c->runs[LATTICE_RUN(ch)].first]];
+                uint32_t q = c->orig[lattice_run_end(c, LATTICE_RUN(ch))];
                 double d;
                 if (!tree[ch] || (hop[p] > hop[q] ? hop[p] : hop[q]) != order) continue;
                 /* flow out of the leaf cancels what the other chains bring in */
@@ -313,12 +385,12 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
                 delta[q] += d;
             }
     }
-    for (ch = 0; ch < c->nchain; ++ch) {
+    for (ch = 0; ch < ne; ++ch) {
         double k = floor(turn[ch] + 0.5);
         if (getenv("FQ_DEBUG") && fabs(k - turn[ch]) > 0.01)
             fprintf(stderr, "fq: lattice chain %zu turn %.3f\n", ch, turn[ch]);
         if (fabs(k - turn[ch]) > 0.1) goto done;
-        c->ck[ch] = (int)(((long)k % 4 + 4) % 4);
+        *(ch < c->nchain ? &c->ck[ch] : &c->ak[ch - c->nchain]) = (int)(((long)k % 4 + 4) % 4);
     }
     for (i = 0; i < np; ++i) {
         int k = c->ck[c->pchain[i]];
@@ -332,48 +404,116 @@ done:
     return rc;
 }
 
-/* Give every cut vertex its unknown and its turn, and pick the free sides. A
- * regular node may lie anywhere, so one chain that ties it to a cone (or to the
- * first node when there is none) can have length zero. */
+/* Turns of the copies of every cut vertex: chain interiors directly, nodes by going
+ * around. A node on the boundary has a first and a last copy, at its two arcs. */
+static int lattice_copies(fq_lattice_ctx *c, const int32_t *cones)
+{
+    uint8_t *seen = (uint8_t *)calloc(c->V, 1);
+    size_t i, ch;
+    int rc = GEOMLIB_MESH_ERROR_INVALID;
+    if (!seen) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (ch = 0; ch < c->nchain; ++ch) {
+        const fq_lattice_run *b = &c->runs[c->brun[ch]];
+        for (i = 1; i < b->count; ++i) c->rot[c->loop[b->first + i]] = c->ck[ch];
+    }
+    for (i = 0; i < c->nrun; ++i) {
+        uint32_t v0 = c->loop[c->runs[i].first], v = v0;
+        size_t r = i, guard;
+        int rim = c->bd && c->bd->loop[c->orig[v0]] >= 0;
+        if (seen[v0] || (rim && c->runs[(i + c->nrun - 1) % c->nrun].chain != SIZE_MAX)) continue;
+        c->rot[v0] = 0;
+        seen[v0] = 1;
+        for (guard = 0; guard <= c->nrun; ++guard) {
+            /* Cross the chain of the run that starts at v. */
+            const fq_lattice_run *run = &c->runs[r];
+            size_t mate;
+            int turn;
+            if (run->chain == SIZE_MAX) {
+                if (!rim) goto done;
+                break;
+            }
+            mate = run->primary ? c->brun[run->chain] : c->arun[run->chain];
+            turn = c->rot[v] + (run->primary ? c->ck[run->chain] : 4 - c->ck[run->chain]);
+            v = lattice_run_end(c, mate);
+            r = (mate + 1) % c->nrun;
+            turn &= 3;
+            if (v == v0) {
+                if (rim || (cones[c->orig[v0]] == 0 && turn != 0)) goto done;
+                break;
+            }
+            if (seen[v]) goto done;
+            c->rot[v] = turn;
+            seen[v] = 1;
+        }
+        if (guard > c->nrun) goto done;
+    }
+    for (i = 0; i < c->nrun; ++i) if (!seen[c->loop[c->runs[i].first]]) goto done;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(seen);
+    return rc;
+}
+
+/* Give every cut vertex its unknown, and pick the free sides. A regular node may lie
+ * anywhere, so one chain that ties it to a cone (or to the first node when there is
+ * none) can have length zero. A node on the boundary may only slide along its line,
+ * so this holds for one arc, or for one of the two sides of a chain. */
 static int lattice_unknowns(fq_lattice_ctx *c, const int32_t *cones, size_t norig)
 {
-    int *ovar = NULL;
-    uint8_t *reached = NULL, *done_rot = NULL;
+    int *ovar = NULL, *axis = NULL; /* axis: the free part of a boundary unknown */
+    uint8_t *reached = NULL;
     size_t i, ch, changed;
-    int rc = GEOMLIB_MESH_ERROR_MEMORY, have_cone = 0;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY, have_cone = 0, e;
     uint32_t root;
 
     ovar = (int *)malloc(norig * sizeof(int));
+    axis = (int *)malloc(norig * sizeof(int));
     reached = (uint8_t *)calloc(norig, 1);
-    done_rot = (uint8_t *)calloc(c->V, 1);
     c->var = (int *)malloc(c->V * sizeof(int));
     c->rot = (int *)calloc(c->V, sizeof(int));
-    c->active = (int *)malloc(c->nchain * sizeof(int));
-    if (!ovar || !reached || !done_rot || !c->var || !c->rot || !c->active) goto done;
-    rc = GEOMLIB_MESH_ERROR_INVALID;
+    c->side = (int *)malloc((2 * c->nchain + 1) * sizeof(int));
+    c->arcvar = (int *)malloc((c->narc + 1) * sizeof(int));
+    if (!ovar || !axis || !reached || !c->var || !c->rot || !c->side || !c->arcvar) goto done;
+    rc = lattice_copies(c, cones);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
 
-    root = c->orig[c->loop[0]];
+    for (i = 0; i < norig; ++i) axis[i] = -1;
+    for (i = 0; i < c->narc; ++i) {
+        const fq_lattice_run *run = &c->runs[c->arcrun[i]];
+        size_t k;
+        /* The first copy of a node ends an arc; all others have a single copy. */
+        for (k = 1; k <= run->count; ++k)
+            axis[c->orig[c->loop[(run->first + k) % c->nloop]]] = c->ak[i] & 1;
+    }
+    root = c->orig[c->loop[c->narc ? c->runs[c->arcrun[0]].first : 0]];
     for (i = 0; i < norig; ++i)
         if (cones[i] != 0) { have_cone = 1; reached[i] = 1; }
     if (!have_cone) reached[root] = 1;
-    c->nside = 0;
-    for (ch = 0; ch < c->nchain; ++ch) c->active[ch] = -2;
+    if (!have_cone && c->narc) {
+        c->slide = axis[root];
+        for (ch = 0; ch < c->nchain; ++ch) if (c->ck[ch]) c->slide = -1;
+    }
+    for (ch = 0; ch < 2 * c->nchain; ++ch) c->side[ch] = -2;
+    for (ch = 0; ch < c->narc; ++ch) c->arcvar[ch] = -2;
     do {
         changed = 0;
-        for (ch = 0; ch < c->nchain; ++ch) {
-            uint32_t a = c->orig[c->loop[c->runs[c->arun[ch]].first]];
-            uint32_t b = c->orig[lattice_run_end(c, c->arun[ch])];
-            if (c->active[ch] != -2 || reached[a] == reached[b]) continue;
+        for (ch = 0; ch < c->nchain + c->narc; ++ch) {
+            uint32_t v = c->loop[c->runs[LATTICE_RUN(ch)].first], w = lattice_run_end(c, LATTICE_RUN(ch));
+            uint32_t a = c->orig[v], b = c->orig[w];
+            if (reached[a] == reached[b]) continue;
+            if (ch >= c->nchain) c->arcvar[ch - c->nchain] = -1;
+            else {
+                uint32_t n = reached[a] ? b : a;
+                if (axis[n] < 0) c->side[2 * ch] = c->side[2 * ch + 1] = -1;
+                else c->side[2 * ch + (size_t)((axis[n] + c->rot[reached[a] ? w : v]) & 1)] = -1;
+            }
             reached[a] = reached[b] = 1;
-            c->active[ch] = -1;
             changed = 1;
         }
     } while (changed);
-    for (ch = 0; ch < c->nchain; ++ch)
-        if (c->active[ch] == -2) {
-            c->active[ch] = (int)c->nside;
-            c->nside += 2;
-        }
+    c->nside = 0;
+    for (ch = 0; ch < 2 * c->nchain; ++ch) if (c->side[ch] == -2) c->side[ch] = (int)c->nside++;
+    for (ch = 0; ch < c->narc; ++ch) if (c->arcvar[ch] == -2) c->arcvar[ch] = (int)c->nside++;
 
     for (i = 0; i < norig; ++i) ovar[i] = -2;
     c->nvar = 0;
@@ -383,38 +523,18 @@ static int lattice_unknowns(fq_lattice_ctx *c, const int32_t *cones, size_t nori
             ovar[ov] = (cones[ov] != 0 || (!have_cone && ov == root)) ? -1 : (int)c->nvar++;
         c->var[i] = ovar[ov];
     }
-    /* Turns of the copies: chain interiors directly, nodes by going around. */
-    for (ch = 0; ch < c->nchain; ++ch) {
-        const fq_lattice_run *b = &c->runs[c->brun[ch]];
-        for (i = 1; i < b->count; ++i) c->rot[c->loop[b->first + i]] = c->ck[ch];
-    }
-    for (i = 0; i < c->nrun; ++i) {
-        uint32_t v0 = c->loop[c->runs[i].first], v = v0;
-        size_t r = i, guard;
-        if (done_rot[v0]) continue;
-        c->rot[v0] = 0;
-        done_rot[v0] = 1;
-        for (guard = 0; guard <= c->nrun; ++guard) {
-            /* Cross the chain of the run that starts at v. */
-            const fq_lattice_run *run = &c->runs[r];
-            size_t mate = run->primary ? c->brun[run->chain] : c->arun[run->chain];
-            int turn = c->rot[v] + (run->primary ? c->ck[run->chain] : 4 - c->ck[run->chain]);
-            v = lattice_run_end(c, mate);
-            r = (mate + 1) % c->nrun;
-            turn &= 3;
-            if (v == v0) {
-                if (cones[c->orig[v0]] == 0 && turn != 0) goto done;
-                break;
-            }
-            if (done_rot[v]) goto done;
-            c->rot[v] = turn;
-            done_rot[v] = 1;
-        }
-        if (guard > c->nrun) goto done;
-    }
+    c->dof = (int *)malloc((2 * c->nvar + 1) * sizeof(int));
+    if (!c->dof) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (i = 0; i < 2 * c->nvar; ++i) c->dof[i] = 0;
+    for (i = 0; i < norig; ++i)
+        if (ovar[i] >= 0 && axis[i] >= 0) c->dof[2 * (size_t)ovar[i] + (size_t)(1 - axis[i])] = -1;
+    c->ndof = 0;
+    for (i = 0; i < c->nvar; ++i)
+        for (e = 0; e < 2; ++e)
+            if (c->dof[2 * i + (size_t)e] == 0) c->dof[2 * i + (size_t)e] = (int)c->ndof++;
     rc = GEOMLIB_MESH_SUCCESS;
 done:
-    free(ovar); free(reached); free(done_rot);
+    free(ovar); free(axis); free(reached);
     return rc;
 }
 
@@ -432,16 +552,22 @@ static int lattice_basis(fq_lattice_ctx *c)
     if (!row || !u) goto done;
     for (i = 0; i < n; ++i) u[i * n + i] = 1;
     for (ch = 0; ch < c->nchain; ++ch) {
-        size_t a;
         int e;
-        if (c->active[ch] < 0) continue;
-        a = (size_t)c->active[ch];
         for (e = 0; e < 2; ++e) {
             double x, y;
+            int a = c->side[2 * ch + (size_t)e];
+            if (a < 0) continue;
             lattice_rot(c->ck[ch], e == 0, e == 1, &x, &y);
-            row[a + (size_t)e] = (e == 0) - (int64_t)x;
-            row[n + a + (size_t)e] = (e == 1) - (int64_t)y;
+            row[(size_t)a] = (e == 0) - (int64_t)x;
+            row[n + (size_t)a] = (e == 1) - (int64_t)y;
         }
+    }
+    for (ch = 0; ch < c->narc; ++ch) {
+        double x, y;
+        if (c->arcvar[ch] < 0) continue;
+        lattice_rot(4 - c->ak[ch], 1.0, 0.0, &x, &y);
+        row[(size_t)c->arcvar[ch]] = (int64_t)x;
+        row[n + (size_t)c->arcvar[ch]] = (int64_t)y;
     }
     for (r = 0; r < 2; ++r) {
         int64_t *w = row + (size_t)r * n;
@@ -478,7 +604,7 @@ static int lattice_basis(fq_lattice_ctx *c)
     }
     c->n = n - first;
     rc = GEOMLIB_MESH_ERROR_INVALID;
-    if (c->n < 2) goto done;
+    if (c->n < (c->bd ? 1u : 2u)) goto done;
     c->basis = (int64_t *)malloc(c->n * n * sizeof(int64_t));
     if (!c->basis) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     memcpy(c->basis, u + first * n, c->n * n * sizeof(int64_t));
@@ -500,10 +626,17 @@ static void lattice_offsets(const fq_lattice_ctx *c, const int64_t *side, double
         double dx = 0.0, dy = 0.0;
         off[2 * run->first] = x;
         off[2 * run->first + 1] = y;
-        if (c->active[run->chain] >= 0) {
-            size_t a = (size_t)c->active[run->chain];
-            dx = (double)side[a];
-            dy = (double)side[a + 1];
+        if (run->chain == SIZE_MAX) {
+            int a = c->arcvar[run->arc];
+            if (a >= 0) lattice_rot(4 - c->ak[run->arc], (double)side[a], 0.0, &dx, &dy);
+            for (i = 1; i < run->count; ++i) {
+                off[2 * (run->first + i)] = x;
+                off[2 * (run->first + i) + 1] = y;
+            }
+        } else {
+            int a = c->side[2 * run->chain], b = c->side[2 * run->chain + 1];
+            if (a >= 0) dx = (double)side[a];
+            if (b >= 0) dy = (double)side[b];
         }
         if (!run->primary) {
             lattice_rot(c->ck[run->chain] + 2, dx, dy, &dx, &dy);
@@ -549,7 +682,7 @@ static int lattice_weights(fq_lattice_ctx *c)
 /* Harmonic map of every basis vector, and the two quadratic forms. */
 static int lattice_harmonic(fq_lattice_ctx *c)
 {
-    size_t N = 2 * c->nvar, nnz = 0, t, i, j, v, nl = 0;
+    size_t N = c->ndof, nnz = 0, t, i, j, v, nl = 0;
     uint32_t *rows = NULL, *cols = NULL, *lpos = NULL;
     double *vals = NULL, *rhs = NULL;
     size_t *ledge = NULL; /* corners whose opposite edge touches the cut */
@@ -580,8 +713,9 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             double w = c->w[3 * t + (size_t)e];
             if (lpos[p] != UINT32_MAX || lpos[q] != UINT32_MAX) ledge[nl++] = 3 * t + (size_t)e;
             for (i = 0; i < 2; ++i) {
-                if (a >= 0) { rows[nnz] = cols[nnz] = (uint32_t)(2 * (size_t)a + i); vals[nnz++] = w; }
-                if (b >= 0) { rows[nnz] = cols[nnz] = (uint32_t)(2 * (size_t)b + i); vals[nnz++] = w; }
+                int da = a >= 0 ? c->dof[2 * (size_t)a + i] : -1, db = b >= 0 ? c->dof[2 * (size_t)b + i] : -1;
+                if (da >= 0) { rows[nnz] = cols[nnz] = (uint32_t)da; vals[nnz++] = w; }
+                if (db >= 0) { rows[nnz] = cols[nnz] = (uint32_t)db; vals[nnz++] = w; }
             }
             if (a >= 0 && b >= 0) {
                 /* -w * R^(rot q - rot p) in block (a, b), its transpose in (b, a) */
@@ -590,10 +724,10 @@ static int lattice_harmonic(fq_lattice_ctx *c)
                     lattice_rot(c->rot[q] - c->rot[p] + 4, j == 0, j == 1, &x, &y);
                     for (i = 0; i < 2; ++i) {
                         double g = i == 0 ? x : y;
-                        uint32_t ra = (uint32_t)(2 * (size_t)a + i), rb = (uint32_t)(2 * (size_t)b + j);
-                        if (g == 0.0) continue;
-                        rows[nnz] = ra; cols[nnz] = rb; vals[nnz++] = -w * g;
-                        rows[nnz] = rb; cols[nnz] = ra; vals[nnz++] = -w * g;
+                        int ra = c->dof[2 * (size_t)a + i], rb = c->dof[2 * (size_t)b + j];
+                        if (g == 0.0 || ra < 0 || rb < 0) continue;
+                        rows[nnz] = (uint32_t)ra; cols[nnz] = (uint32_t)rb; vals[nnz++] = -w * g;
+                        rows[nnz] = (uint32_t)rb; cols[nnz] = (uint32_t)ra; vals[nnz++] = -w * g;
                     }
                 }
             }
@@ -625,21 +759,22 @@ static int lattice_harmonic(fq_lattice_ctx *c)
                 if (dx == 0.0 && dy == 0.0) continue;
                 if (c->var[p] >= 0) {
                     lattice_rot(4 - c->rot[p], dx, dy, &rx, &ry);
-                    rhs[2 * (size_t)c->var[p]] -= w * rx;
-                    rhs[2 * (size_t)c->var[p] + 1] -= w * ry;
+                    if (c->dof[2 * c->var[p]] >= 0) rhs[c->dof[2 * c->var[p]]] -= w * rx;
+                    if (c->dof[2 * c->var[p] + 1] >= 0) rhs[c->dof[2 * c->var[p] + 1]] -= w * ry;
                 }
                 if (c->var[q] >= 0) {
                     lattice_rot(4 - c->rot[q], dx, dy, &rx, &ry);
-                    rhs[2 * (size_t)c->var[q]] += w * rx;
-                    rhs[2 * (size_t)c->var[q] + 1] += w * ry;
+                    if (c->dof[2 * c->var[q]] >= 0) rhs[c->dof[2 * c->var[q]]] += w * rx;
+                    if (c->dof[2 * c->var[q] + 1] >= 0) rhs[c->dof[2 * c->var[q] + 1]] += w * ry;
                 }
             }
             geomlib_chol_solve(&chol, rhs, rhs);
         }
         for (v = 0; v < c->V; ++v) {
-            if (c->var[v] >= 0)
-                lattice_rot(c->rot[v], rhs[2 * (size_t)c->var[v]], rhs[2 * (size_t)c->var[v] + 1],
-                            &x[2 * v], &x[2 * v + 1]);
+            if (c->var[v] >= 0) {
+                int dx = c->dof[2 * c->var[v]], dy = c->dof[2 * c->var[v] + 1];
+                lattice_rot(c->rot[v], dx >= 0 ? rhs[dx] : 0.0, dy >= 0 ? rhs[dy] : 0.0, &x[2 * v], &x[2 * v + 1]);
+            }
             if (lpos[v] != UINT32_MAX) {
                 x[2 * v] += off[2 * lpos[v]];
                 x[2 * v + 1] += off[2 * lpos[v] + 1];
@@ -745,13 +880,14 @@ static int lattice_chol(const double *a, size_t n, double *l)
 }
 
 /* Two vectors that span the most conformal plane, scaled to area 1. Returns the
- * ratio of twice the area to the energy (1 for a conformal map), or 0. */
+ * ratio of twice the area to the energy (1 for a conformal map), or 0. With a boundary
+ * only e1 counts, the most conformal map. */
 static double lattice_plane(const fq_lattice_ctx *c, const double *l, double *e1, double *e2)
 {
     size_t n = c->n, i, j, k;
     double *b = (double *)malloc(n * n * sizeof(double));
     double *q = (double *)calloc(n * n, sizeof(double));
-    double top[2] = {-1e300, -1e300};
+    double top[2] = {-1e300, -1e300}, ratio;
     size_t at[2] = {0, 0};
     int sweep, g;
     if (!b || !q) { free(b); free(q); return 0.0; }
@@ -815,7 +951,8 @@ static double lattice_plane(const fq_lattice_ctx *c, const double *l, double *e1
             for (i = 0; i < n; ++i) e[i] /= sqrt(top[g]);
     }
     free(b); free(q);
-    return top[1] > 0.0 ? 2.0 * top[1] : 0.0;
+    ratio = 2.0 * top[c->bd ? 0 : 1];
+    return ratio > 0.0 ? ratio : 0.0;
 }
 
 static double lattice_form(const double *a, size_t n, const double *x, const double *y)
@@ -966,6 +1103,62 @@ static double lattice_narrow(const fq_lattice_ctx *c, const double *z)
     return worst > 1e-6 ? worst : 0.0;
 }
 
+/* Lengths of the boundary between corners, at least 1, and of the whole loops, at
+ * least 3, as linear functions of the lattice point. */
+static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
+{
+    size_t l, i, j, cap = c->narc + (c->bd ? c->bd->nloop : 0), *next;
+    uint8_t *used;
+    if (!c->bd) return GEOMLIB_MESH_SUCCESS;
+    c->len = (double *)calloc((2 * cap + 1) * c->n, sizeof(double));
+    c->lenmin = (double *)malloc((2 * cap + 1) * sizeof(double));
+    next = (size_t *)malloc((c->narc + 1) * sizeof(size_t));
+    used = (uint8_t *)calloc(c->narc + 1, 1);
+    if (!c->len || !c->lenmin || !next || !used) { free(next); free(used); return GEOMLIB_MESH_ERROR_MEMORY; }
+#define FIRST(a) c->orig[c->loop[c->runs[c->arcrun[a]].first]]
+#define LAST(a) c->orig[lattice_run_end(c, c->arcrun[a])]
+    for (i = 0; i < c->narc; ++i)
+        for (j = 0; j < c->narc; ++j) if (FIRST(j) == LAST(i)) next[i] = j;
+    for (l = 0; l < c->bd->nloop; ++l) {
+        size_t loop = c->nlen++, at;
+        c->lenmin[loop] = 3.0;
+        for (i = 0; i < c->narc; ++i) {
+            if (used[i] || c->bd->loop[FIRST(i)] != (int32_t)l) continue;
+            for (j = 0; j < c->n; ++j)
+                if (c->arcvar[i] >= 0) c->len[loop * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[i]];
+            if (cones[FIRST(i)] == 0) continue;
+            c->lenmin[c->nlen] = 1.0;
+            for (at = i;; at = next[at]) {
+                for (j = 0; j < c->n; ++j)
+                    if (c->arcvar[at] >= 0)
+                        c->len[c->nlen * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[at]];
+                if (cones[LAST(at)] != 0) break;
+            }
+            ++c->nlen;
+        }
+    }
+#undef FIRST
+#undef LAST
+    free(next); free(used);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* How much the sides on the boundary lack to their smallest length. */
+static double lattice_short(const fq_lattice_ctx *c, const double *z)
+{
+    size_t l, j;
+    double sum = 0.0, all = 0.0, sign;
+    for (l = 0; l < c->nlen; ++l)
+        if (c->lenmin[l] == 3.0) for (j = 0; j < c->n; ++j) all += c->len[l * c->n + j] * z[j];
+    sign = all < 0.0 ? -1.0 : 1.0; /* z and -z are the same grid */
+    for (l = 0; l < c->nlen; ++l) {
+        double x = 0.0;
+        for (j = 0; j < c->n; ++j) x += c->len[l * c->n + j] * z[j];
+        if (sign * x < c->lenmin[l]) sum += c->lenmin[l] - sign * x;
+    }
+    return sum;
+}
+
 static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want, const double *e1,
                            const double *e2, const double fsum[2], double sense,
                            double *area_out, double *excess_out)
@@ -973,6 +1166,12 @@ static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want
     double area = lattice_form(c->s, c->n, z, z), energy, th, turn, lg;
     if (!(area > 0.5)) return 1e300;
     energy = lattice_form(c->m, c->n, z, z);
+    if (c->bd) {
+        lg = log(area / want);
+        if (area_out) *area_out = area;
+        if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
+        return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * lattice_short(c, z);
+    }
     th = 4.0 * sense * atan2(lattice_form(c->m, c->n, e2, z), lattice_form(c->m, c->n, e1, z));
     turn = 0.5 * (1.0 - (fsum[0] * cos(th) - fsum[1] * sin(th)));
     lg = log(area / want);
@@ -1012,19 +1211,19 @@ static int lattice_search(const fq_lattice_ctx *c, const float *alpha, double wa
     double *l = (double *)malloc(n * n * sizeof(double));
     double *z = (double *)malloc(4 * n * sizeof(double));
     double *tz = z ? z + n : NULL, *e1 = z ? z + 2 * n : NULL, *e2 = z ? z + 3 * n : NULL;
-    double fsum[2], sense, *r = NULL;
-    int si, ti, rc = GEOMLIB_MESH_ERROR_MEMORY;
+    double fsum[2] = {0.0, 0.0}, sense = 1.0, *r = NULL;
+    int si, ti, rc = GEOMLIB_MESH_ERROR_MEMORY, ns = c->bd ? 20 : 4, nt = c->bd ? 1 : 45;
     *count = 0;
     if (!l || !z) goto done;
     rc = GEOMLIB_MESH_ERROR_INVALID;
     if (!lattice_chol(c->m, n, l)) goto done;
     *conformal = lattice_plane(c, l, e1, e2);
     if (!(*conformal > 0.0)) goto done;
-    lattice_field_sum(c, alpha, e1, e2, fsum, &sense);
+    if (!c->bd) lattice_field_sum(c, alpha, e1, e2, fsum, &sense);
     r = l; /* energy = |L^T z|^2, so L^T is the upper factor for rounding */
-    for (si = -4; si <= 4; ++si) {
-        double scale = sqrt(want) * exp(0.04 * si);
-        for (ti = 0; ti < 45; ++ti) {
+    for (si = -ns; si <= ns; ++si) {
+        double scale = sqrt(want) * exp((c->bd ? 0.015 : 0.04) * si);
+        for (ti = 0; ti < nt; ++ti) {
             double th = ti * (3.14159265358979323846 / 90.0), best, area = 0.0, ex = 0.0;
             int moved, guard;
             for (i = 0; i < n; ++i) tz[i] = scale * (cos(th) * e1[i] + sin(th) * e2[i]);
@@ -1048,7 +1247,8 @@ static int lattice_search(const fq_lattice_ctx *c, const float *alpha, double wa
                 }
             }
             for (i = 0; i < n; ++i) z[i] += 0.0; /* no negative zero */
-            if (best < 1e299) lattice_keep(pts, cap, count, n, z, best, area, ex);
+            /* A side of length zero can never be unfolded. */
+            if (best < 1e299 && lattice_short(c, z) == 0.0) lattice_keep(pts, cap, count, n, z, best, area, ex);
         }
     }
     rc = *count ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
@@ -1060,7 +1260,7 @@ done:
 void geomlib_fq_lattice_free(fq_lattice *lat)
 {
     if (!lat) return;
-    free(lat->var); free(lat->rot); free(lat->maps); free(lat->fixed);
+    free(lat->var); free(lat->rot); free(lat->maps); free(lat->fixed); free(lat->dof);
     memset(lat, 0, sizeof(*lat));
 }
 
@@ -1078,7 +1278,8 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv)
 
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const float *alpha, double want, size_t max_maps, fq_lattice *out)
+                            const fq_boundary *bd, const float *alpha, double want, size_t max_maps,
+                            fq_lattice *out)
 {
     fq_lattice_ctx c;
     fq_lattice_point *pts = NULL;
@@ -1088,7 +1289,9 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
 
     memset(out, 0, sizeof(*out));
     memset(&c, 0, sizeof(c));
-    if (np == 0 || max_maps == 0 || !(want > 0.0)) return GEOMLIB_MESH_ERROR_INVALID;
+    if ((np == 0 && !bd) || max_maps == 0 || !(want > 0.0)) return GEOMLIB_MESH_ERROR_INVALID;
+    c.bd = bd;
+    c.slide = -1;
     c.cut = cut;
     c.orig = orig;
     c.V = cut->vertex_count;
@@ -1101,7 +1304,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_harmonic(&c);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     lattice_reduce(&c);
-    rc = lattice_periods(&c, pairs, np);
+    rc = bd ? lattice_lengths(&c, cones) : lattice_periods(&c, pairs, np);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
 
     pts = (fq_lattice_point *)calloc(max_maps, sizeof(fq_lattice_point));
@@ -1141,17 +1344,25 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
                 m->uv[2 * k] += 0.3819660113;     m->uv[2 * k + 1] += 0.2360679775;
                 m->off[2 * k] += 0.3819660113;    m->off[2 * k + 1] += 0.2360679775;
             }
+        /* A tube without corners and cones slides along its boundary only. */
+        if (c.slide >= 0)
+            for (k = 0; k < c.V; ++k) {
+                m->uv[2 * k + (size_t)c.slide] += 0.3819660113;
+                m->off[2 * k + (size_t)c.slide] += 0.3819660113;
+            }
         m->folds = geomlib_fq_count_folds(cut, m->uv);
     }
     out->var = c.var;
     out->rot = c.rot;
-    c.var = c.rot = NULL;
+    out->dof = c.dof;
+    c.var = c.rot = c.dof = NULL;
 done:
     if (getenv("FQ_DEBUG"))
-        fprintf(stderr, "fq: lattice rc=%d chains=%zu dim=%zu conformal=%.4f maps=%zu\n", rc,
-                c.nchain, c.n, conformal, count);
+        fprintf(stderr, "fq: lattice rc=%d chains=%zu arcs=%zu dim=%zu conformal=%.4f maps=%zu\n", rc,
+                c.nchain, c.narc, c.n, conformal, count);
     free(pts); free(zs);
-    free(c.runs); free(c.loop); free(c.arun); free(c.brun); free(c.ck); free(c.active);
+    free(c.runs); free(c.loop); free(c.arun); free(c.brun); free(c.ck); free(c.side);
+    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin);
     free(c.pchain); free(c.pside);
     free(c.var); free(c.rot); free(c.w); free(c.basis); free(c.offs); free(c.maps);
     free(c.m); free(c.s); free(c.period);

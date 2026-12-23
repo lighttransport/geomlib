@@ -472,7 +472,10 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
     auto t0 = std::chrono::steady_clock::now();
     const int rc = geomlib_quadrangulate_field(&in, &p, &q);
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    const bool valid = rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS;
+    bool valid = rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS;
+    /* A one-sided surface has no orientation. */
+    if (rc == GEOMLIB_MESH_SUCCESS && c.name == "moebius")
+        valid = st.is_manifold && st.min_scaled_jacobian > 1e-6f;
     uint64_t h = 14695981039346656037ull;
     h = hash_bytes(h, q.vertices, q.vertex_count * sizeof(geomlib_vec3));
     h = hash_bytes(h, q.quads, q.quad_count * 4 * sizeof(uint32_t));

@@ -1,5 +1,5 @@
 /*
- * geomlib - Field-aligned quadrangulation of closed surfaces: cone placement.
+ * geomlib - Field-aligned quadrangulation: cone placement.
  *
  * A flat metric with cones K' has the log scale u with L u = K' - K, where K is
  * the curvature of the surface. Its Dirichlet energy measures how much the size
@@ -14,6 +14,11 @@
  * Both parts are cheap to evaluate at all vertices, so the cones move one after
  * the other to the best vertex until none moves.
  *
+ * On an open surface the metric has straight boundary lines with corners. The corners
+ * are fixed charges, and a cone is pushed away from the boundary by its mirror image,
+ * which is part of its own energy. Lines on different loops must be a whole number of
+ * quarter turns apart; these conditions are of the same kind as those of the handles.
+ *
  * C11, no external dependencies, wasm32 safe.
  */
 
@@ -25,6 +30,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Every cone needs a vector over all vertices, and a larger lattice. */
+#define FQ_OPEN_MAX_CONES 200
 
 /* Positive cotangent-like weight of every corner, and the angle defects. */
 int geomlib_fq_connection_weights(const geomlib_trimesh *m, double *w, double *curvature)
@@ -312,6 +320,268 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
         for (i = 0; i < nloop; ++i) {
             double r = base[i];
             for (j = 0; j < ncone; ++j) r -= sign * h[i * V + at[j]];
+            fprintf(stderr, " %.3f", r - floor(r + 0.5));
+        }
+        fprintf(stderr, "\n");
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    if (s.ready) geomlib_chol_free(&s.chol);
+    free(w); free(k); free(g); free(h); free(base); free(at);
+    return rc;
+}
+
+/* Add the crossing of half-edge g to the turn of a path: a fixed part, and the weights
+ * f of the potential. */
+static void cones_cross(const geomlib_trimesh *m, const double *w, const uint32_t *opp, uint32_t g, double dir,
+                        double *turn, double *f)
+{
+    uint32_t o = opp[g];
+    int e1 = (int)(g % 3), e2 = (int)(o % 3);
+    double we = w[e1 == 0 ? g + 2 : g - 1] + w[e2 == 0 ? o + 2 : o - 1];
+    *turn += dir * (geomlib_fq_edge_angle(m, g / 3, e1, (e1 + 1) % 3) -
+                    geomlib_fq_edge_angle(m, o / 3, (e2 + 1) % 3, e2));
+    f[m->indices[o]] += dir * we;
+    f[m->indices[g]] -= dir * we;
+}
+
+/* Turning conditions of an open surface: two per handle, then one per loop but the
+ * first, which compares the direction of one of its edges with one of the first loop. */
+static int cones_open_loops(const geomlib_trimesh *m, const fq_boundary *bd, const double *w, const double *u,
+                            fq_cone_solver *s, size_t nloop, double *base, double *h)
+{
+    const double quarter = 0.5 * 3.14159265358979323846;
+    size_t T = m->triangle_count, V = m->vertex_count, n = 3 * T, P = V + bd->nloop, i, k, v, qh, qt, found = 0;
+    uint32_t *opp = (uint32_t *)malloc(n * sizeof(uint32_t)), *up = (uint32_t *)malloc(T * sizeof(uint32_t));
+    uint32_t *depth = (uint32_t *)calloc(T, sizeof(uint32_t)), *queue = (uint32_t *)malloc((P + T) * sizeof(uint32_t));
+    uint32_t *start = (uint32_t *)calloc(P + 1, sizeof(uint32_t)), *fan = (uint32_t *)malloc(n * sizeof(uint32_t));
+    uint32_t *edge = (uint32_t *)malloc((bd->nloop + 1) * sizeof(uint32_t)), *fill = (uint32_t *)calloc(P + 1, sizeof(uint32_t));
+    uint8_t *mark = (uint8_t *)calloc(n, 1), *seen = (uint8_t *)calloc(P + T, 1);
+    double *f = (double *)malloc(V * sizeof(double));
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+#define NODE(x) (bd->loop[x] >= 0 ? V + (size_t)bd->loop[x] : (size_t)(x))
+#define TIP(g) m->indices[(g) % 3 == 2 ? (g) - 2 : (g) + 1]
+    if (!opp || !up || !depth || !queue || !start || !fan || !edge || !fill || !mark || !seen || !f) goto done;
+    rc = geomlib_fq_half_edges(m, opp);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < n; ++i) {
+        ++start[NODE(m->indices[i]) + 1];
+        if (opp[i] != UINT32_MAX) continue;
+        edge[bd->loop[m->indices[i]]] = (uint32_t)i;
+        mark[i] = 1;
+    }
+    for (i = 0; i < P; ++i) start[i + 1] += start[i];
+    for (i = 0; i < n; ++i) { v = NODE(m->indices[i]); fan[start[v] + fill[v]++] = (uint32_t)i; }
+    /* The trees of geomlib_fq_open_cut. */
+    queue[0] = (uint32_t)V;
+    seen[V] = 1;
+    for (qh = 0, qt = 1; qh < qt; ++qh)
+        for (k = start[queue[qh]]; k < start[queue[qh] + 1]; ++k) {
+            uint32_t g = fan[k];
+            size_t q = NODE(TIP(g));
+            if (opp[g] == UINT32_MAX || seen[q]) continue;
+            seen[q] = 1;
+            mark[g] = mark[opp[g]] = 1;
+            queue[qt++] = (uint32_t)q;
+        }
+    memset(seen, 0, P + T);
+    queue[0] = 0;
+    seen[0] = 1;
+    up[0] = UINT32_MAX;
+    for (qh = 0, qt = 1; qh < qt; ++qh)
+        for (k = 0; k < 3; ++k) {
+            size_t g = 3 * (size_t)queue[qh] + k, t2;
+            if (mark[g] || seen[t2 = opp[g] / 3]) continue;
+            seen[t2] = 1;
+            mark[g] = mark[opp[g]] = 1;
+            up[t2] = opp[g];
+            depth[t2] = depth[queue[qh]] + 1;
+            queue[qt++] = (uint32_t)t2;
+        }
+    rc = GEOMLIB_MESH_ERROR_INVALID;
+    if (qt != T) goto done;
+    /* Edges in neither tree close the handles; then come the pairs of loops. */
+    for (i = 0; i < n + bd->nloop - 1; ++i) {
+        uint32_t t1, t2, g;
+        double turn = 0.0, way = i < n ? 1.0 : -1.0;
+        int pass, e;
+        if (i < n && (mark[i] || opp[i] < i)) continue;
+        if (found == nloop) goto done;
+        memset(f, 0, V * sizeof(double));
+        if (i < n) {
+            t1 = (uint32_t)(i / 3);
+            t2 = opp[i] / 3;
+            cones_cross(m, w, opp, (uint32_t)i, 1.0, &turn, f);
+        } else {
+            t1 = edge[0] / 3;
+            t2 = edge[i - n + 1] / 3;
+            for (pass = 0; pass < 2; ++pass) {
+                double dir = pass ? 1.0 : -1.0;
+                g = edge[pass ? i - n + 1 : 0];
+                e = (int)(g % 3);
+                turn += dir * geomlib_fq_edge_angle(m, g / 3, e, (e + 1) % 3);
+                f[TIP(g)] += dir * w[e == 0 ? g + 2 : g - 1];
+                f[m->indices[g]] -= dir * w[e == 0 ? g + 2 : g - 1];
+            }
+        }
+        /* Go up from both triangles to where the paths meet. A loop goes on from t2
+         * and comes back to t1; the way between two boundaries leads from t1 to t2. */
+        while (t1 != t2) {
+            if (depth[t2] >= depth[t1]) {
+                cones_cross(m, w, opp, up[t2], way, &turn, f);
+                t2 = opp[up[t2]] / 3;
+            } else {
+                cones_cross(m, w, opp, up[t1], -way, &turn, f);
+                t1 = opp[up[t1]] / 3;
+            }
+        }
+        base[found] = turn / quarter;
+        for (v = 0; v < V; ++v) base[found] += f[v] * u[v] / quarter;
+        cones_solve(s, f, h + found * V);
+        ++found;
+    }
+    rc = found == nloop ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
+#undef NODE
+#undef TIP
+done:
+    free(opp); free(up); free(depth); free(queue); free(start); free(fan);
+    free(edge); free(fill); free(mark); free(seen); free(f);
+    return rc;
+}
+
+int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32_t *cones, size_t *ncone)
+{
+    const double pi = 3.14159265358979323846, q = 0.5 * pi;
+    size_t V = m->vertex_count, T = m->triangle_count, i, j, v, n, nloop, placed;
+    long long chi, total;
+    double *w = NULL, *k = NULL, *u, *rhs, *pot, *self, *room, need, *g = NULL, *h = NULL, *base = NULL, sign;
+    uint32_t *at = NULL;
+    fq_cone_solver s;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY, sweep, moved = 1, e;
+    memset(&s, 0, sizeof(s));
+    /* E = (3 T + nb) / 2 */
+    chi = (long long)V - (long long)(3 * T + bd->nb) / 2 + (long long)T;
+    total = 4 * chi - (long long)bd->turns;
+    n = (size_t)(total < 0 ? -total : total);
+    sign = total < 0 ? -1.0 : 1.0;
+    memcpy(cones, bd->corner, V * sizeof(int32_t));
+    *ncone = n;
+    if (n == 0) return GEOMLIB_MESH_SUCCESS;
+    if (n > FQ_OPEN_MAX_CONES || n + bd->nb >= V) return GEOMLIB_MESH_ERROR_INVALID;
+    nloop = (size_t)(2 - chi - (long long)bd->nloop) + bd->nloop - 1; /* 2 genus + loops - 1 */
+    w = (double *)malloc(3 * T * sizeof(double));
+    k = (double *)malloc(6 * V * sizeof(double));
+    g = (double *)malloc(n * V * sizeof(double));
+    h = (double *)malloc((nloop ? nloop : 1) * V * sizeof(double));
+    base = (double *)calloc(nloop ? nloop : 1, sizeof(double));
+    at = (uint32_t *)malloc(n * sizeof(uint32_t));
+    if (!w || !k || !g || !h || !base || !at) goto done;
+    u = k + V; rhs = u + V; pot = rhs + V; self = pot + V; room = self + V;
+    geomlib_fq_connection_weights(m, w, k);
+    for (i = 0; i < bd->nb; ++i) k[bd->vert[i]] -= pi + q * bd->corner[bd->vert[i]];
+    rc = cones_factor(m, w, &s);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    {   /* Energy of a unit cone at every vertex. The part that only comes from the size
+         * of the triangles around it, log(1 / size) / 2 pi, is taken out. */
+        double mean = 0.0, ones = 0.0;
+        if (geomlib_chol_inverse_diagonal(&s.chol, self) != GEOMLIB_SPARSE_SUCCESS) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        self[V - 1] = 0.0;
+        for (v = 0; v < V; ++v) rhs[v] = 1.0;
+        geomlib_chol_solve(&s.chol, rhs, u);
+        u[V - 1] = 0.0;
+        for (v = 0; v < V; ++v) ones += u[v];
+        memset(pot, 0, V * sizeof(double));
+        for (i = 0; i < T; ++i) {
+            const uint32_t *f = &m->indices[3 * i];
+            double a = (double)geomlib_vec3_length(geomlib_vec3_cross(
+                geomlib_vec3_sub(m->vertices[f[1]], m->vertices[f[0]]),
+                geomlib_vec3_sub(m->vertices[f[2]], m->vertices[f[0]])));
+            for (e = 0; e < 3; ++e) pot[f[e]] += a;
+        }
+        for (v = 0; v < V; ++v)
+            self[v] += -2.0 * u[v] / (double)V + ones / ((double)V * (double)V) +
+                       0.25 / pi * log(fmax(pot[v], 1e-30));
+        for (v = 0; v < V; ++v) mean += k[v];
+        mean /= (double)V;
+        for (v = 0; v < V; ++v) rhs[v] = k[v] - mean;
+        cones_solve(&s, rhs, u);
+    }
+    if (nloop) {
+        rc = cones_open_loops(m, bd, w, u, &s, nloop, base, h);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    }
+    /* Cones and boundary lines are at least one quad apart in the grid. Keep that room
+     * on the surface too, or less where there is none. */
+    for (v = 0; v < V; ++v) room[v] = bd->loop[v] >= 0 ? -1.0 : 1e300;
+    for (i = 0; i < bd->nb; ++i) {
+        geomlib_vec3 a = m->vertices[bd->vert[i]];
+        geomlib_vec3 e1 = geomlib_vec3_sub(m->vertices[bd->vert[geomlib_fq_rim_next(bd, i)]], a);
+        float l = geomlib_vec3_dot(e1, e1);
+        for (v = 0; v < V; ++v) {
+            geomlib_vec3 d = geomlib_vec3_sub(m->vertices[v], a);
+            float t = l > 0.0f ? qm_clampf(geomlib_vec3_dot(d, e1) / l, 0.0f, 1.0f) : 0.0f;
+            room[v] = fmin(room[v], (double)geomlib_vec3_length(geomlib_vec3_sub(d, geomlib_vec3_mul(e1, t))));
+        }
+    }
+    for (need = 0.9 * bd->quad;; need = need > 0.2 * bd->quad ? 0.5 * need : 0.0) {
+        size_t open = 0;
+        for (v = 0; v < V; ++v) open += room[v] >= need;
+        if (open >= 4 * n || need == 0.0) break;
+    }
+    /* Sweep 0 puts in one cone after the other; then they move as on closed surfaces. */
+    for (sweep = 0, placed = 0; sweep < 41 && moved; ++sweep) {
+        double loops = nloop && sweep ? fmin(100.0, pow(2.0, sweep - 1)) : 0.0;
+        moved = sweep == 0 || (loops > 0.0 && loops < 100.0);
+        for (j = 0; j < n; ++j) {
+            size_t best = V;
+            double e0 = 1e300, eb = 1e300;
+            if (sweep == 0) placed = j;
+            for (v = 0; v < V; ++v) pot[v] = -sign * q * u[v] + 0.5 * q * q * self[v];
+            for (i = 0; i < placed; ++i) {
+                const double *gi = g + i * V;
+                if (i == j) continue;
+                for (v = 0; v < V; ++v) pot[v] += q * q * gi[v];
+            }
+            for (i = 0; i < nloop && loops > 0.0; ++i) {
+                const double *hi = h + i * V;
+                double r = base[i];
+                size_t c;
+                for (c = 0; c < n; ++c) if (c != j) r -= sign * hi[at[c]];
+                for (v = 0; v < V; ++v) {
+                    double d = r - sign * hi[v];
+                    d -= floor(d + 0.5);
+                    pot[v] += loops * d * d;
+                }
+            }
+            for (v = 0; v < V; ++v) if (room[v] < need) pot[v] = 1e300;
+            for (i = 0; i < placed; ++i) {
+                if (i == j) continue;
+                for (v = 0; v < V; ++v) {
+                    geomlib_vec3 d = geomlib_vec3_sub(m->vertices[v], m->vertices[at[i]]);
+                    if ((double)geomlib_vec3_length(d) < need) pot[v] = 1e300;
+                }
+                pot[at[i]] = 1e300;
+            }
+            if (sweep) { best = at[j]; e0 = eb = pot[best]; }
+            for (v = 0; v < V; ++v) if (pot[v] < eb - 1e-9) { eb = pot[v]; best = v; }
+            if (best == V) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
+            if (sweep && (best == at[j] || !(eb < e0 - 1e-6))) continue;
+            at[j] = (uint32_t)best;
+            moved = 1;
+            for (v = 0; v < V; ++v) rhs[v] = -1.0 / (double)V;
+            rhs[best] += 1.0;
+            cones_solve(&s, rhs, g + j * V);
+        }
+        placed = n;
+    }
+    for (j = 0; j < n; ++j) cones[at[j]] = (int32_t)sign;
+    if (getenv("FQ_DEBUG")) {
+        fprintf(stderr, "fq: open cones placed in %d sweeps:", sweep);
+        for (j = 0; j < n; ++j) fprintf(stderr, " %u", at[j]);
+        fprintf(stderr, "; turns off by");
+        for (i = 0; i < nloop; ++i) {
+            double r = base[i];
+            for (j = 0; j < n; ++j) r -= sign * h[i * V + at[j]];
             fprintf(stderr, " %.3f", r - floor(r + 0.5));
         }
         fprintf(stderr, "\n");

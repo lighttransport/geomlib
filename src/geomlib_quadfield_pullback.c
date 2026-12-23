@@ -448,7 +448,7 @@ static geomlib_vec3 fq_pb_lift(const geomlib_trimesh *cut, const double *U,
 int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                          const double *u, const double *v,
                          const fq_seam_pair *pairs, size_t np,
-                         long long expected_chi,
+                         long long expected_chi, size_t expected_loops,
                          geomlib_vec3 **out_verts, size_t *out_nverts,
                          uint32_t **out_quads, size_t *out_nquads)
 {
@@ -857,9 +857,13 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
         fq_pb_outedge *edges;
         size_t bnd = 0, nm = 0, ori_bad = 0, ne = 0;
         long long chi;
+        size_t loops = 0, rim = 0;
+        uint32_t *up;
         int pass;
         edges = (fq_pb_outedge *)malloc((nquads ? 4 * nquads : 1) * sizeof(fq_pb_outedge));
-        if (!edges) goto cleanup;
+        up = (uint32_t *)malloc((nverts ? nverts : 1) * sizeof(uint32_t));
+        if (!edges || !up) { free(edges); free(up); goto cleanup; }
+        for (size_t i = 0; i < nverts; ++i) up[i] = UINT32_MAX;
         for (size_t q = 0; q < nquads; ++q) {
             for (int m = 0; m < 4; ++m) {
                 uint32_t va = oquads[4 * q + (size_t)m];
@@ -875,7 +879,18 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             size_t j = i + 1;
             while (j < 4 * nquads && edges[j].lo == edges[i].lo && edges[j].hi == edges[i].hi) ++j;
             ++ne;
-            if (j - i == 1) ++bnd;
+            if (j - i == 1) {
+                /* Count the boundary loops: groups of joined edges, as many vertices as edges. */
+                uint32_t e[2];
+                int m;
+                e[0] = edges[i].lo; e[1] = edges[i].hi;
+                ++bnd;
+                for (m = 0; m < 2; ++m) {
+                    if (up[e[m]] == UINT32_MAX) { up[e[m]] = e[m]; ++loops; ++rim; }
+                    while (up[e[m]] != e[m]) e[m] = up[e[m]];
+                }
+                if (e[0] != e[1]) { up[e[0]] = e[1]; --loops; }
+            }
             else if (j - i > 2) ++nm;
             else if (edges[i].dir == edges[i + 1].dir) ++ori_bad;
             i = j;
@@ -886,9 +901,10 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                     "fq: PB V=%zu E=%zu F=%zu chi=%lld badface=%zu(dup=%zu miss=%zu) bnd=%zu nm=%zu ori_bad=%zu incon=%zu seam_miss=%zu\n",
                     nverts, ne, nquads, chi, badface, bad_dup, missing, bnd, nm,
                     ori_bad, incon, seam_miss);
-        pass = badface == 0 && bnd == 0 && nm == 0 && ori_bad == 0 &&
+        pass = badface == 0 && loops == expected_loops && rim == bnd && nm == 0 && ori_bad == 0 &&
                nquads > 0 && chi == expected_chi;
         free(edges);
+        free(up);
         if (pass) {
             *out_verts = overts; *out_nverts = nverts;
             *out_quads = oquads; *out_nquads = nquads;
