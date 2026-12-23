@@ -56,6 +56,9 @@ geomlib_decimation_params geomlib_decimation_params_default(float target_reducti
 /* Decimate mesh using QEM
  * Returns GEOMLIB_MESH_SUCCESS on success
  * The input mesh is modified in place
+ * No collapse turns a remaining face over or makes one thinner than 1/100 of its
+ * length. This may also stop it before the target is reached, mostly when all
+ * border vertices are kept.
  */
 int geomlib_decimate_qem(
     geomlib_trimesh *mesh,

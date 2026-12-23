@@ -24,8 +24,7 @@ geomlib_decimation_params geomlib_decimation_params_default(float target_reducti
     return params;
 }
 
-/* Initialize a quadric from a plane */
-geomlib_quadric geomlib_quadric_from_plane(float a, float b, float c, float d) {
+static geomlib_quadric qem_plane(double a, double b, double c, double d) {
     geomlib_quadric q;
     q.a2 = a * a;
     q.ab = a * b;
@@ -38,6 +37,11 @@ geomlib_quadric geomlib_quadric_from_plane(float a, float b, float c, float d) {
     q.cd = c * d;
     q.d2 = d * d;
     return q;
+}
+
+/* Initialize a quadric from a plane */
+geomlib_quadric geomlib_quadric_from_plane(float a, float b, float c, float d) {
+    return qem_plane(a, b, c, d);
 }
 
 /* Add two quadrics */
@@ -73,36 +77,44 @@ double geomlib_quadric_error(geomlib_quadric q, geomlib_vec3 v) {
  * Quadric error edge-collapse decimation
  * ============================================================================ */
 
-/* Solve the quadric for its optimal position, falling back to the endpoints and midpoint. */
-static geomlib_vec3 qem_optimal_position(geomlib_quadric q, geomlib_vec3 a, geomlib_vec3 b,
-                                         double *cost) {
-    double a2 = q.a2, ab = q.ab, ac = q.ac, b2 = q.b2, bc = q.bc, c2 = q.c2;
-    double det = a2 * (b2 * c2 - bc * bc) - ab * (ab * c2 - bc * ac) +
-                 ac * (ab * bc - b2 * ac);
-    if (fabs(det) > 1e-18) {
-        double r0 = -q.ad, r1 = -q.bd, r2 = -q.cd;
-        double x = (r0 * (b2 * c2 - bc * bc) - ab * (r1 * c2 - bc * r2) +
-                    ac * (r1 * bc - b2 * r2)) / det;
-        double y = (a2 * (r1 * c2 - bc * r2) - r0 * (ab * c2 - bc * ac) +
-                    ac * (ab * r2 - r1 * ac)) / det;
-        double z = (a2 * (b2 * r2 - r1 * bc) - ab * (ab * r2 - r1 * ac) +
-                    r0 * (ab * bc - b2 * ac)) / det;
-        if (isfinite(x) && isfinite(y) && isfinite(z)) {
-            geomlib_vec3 point = {(float)x, (float)y, (float)z};
-            *cost = geomlib_quadric_error(q, point);
-            if (isfinite(*cost)) return point;
-        }
-    }
-    geomlib_vec3 midpoint = geomlib_vec3_mul(geomlib_vec3_add(a, b), 0.5f);
-    geomlib_vec3 candidates[3] = {a, b, midpoint};
-    geomlib_vec3 best = midpoint;
-    double best_cost = DBL_MAX;
-    for (int i = 0; i < 3; i++) {
-        double value = geomlib_quadric_error(q, candidates[i]);
-        if (value < best_cost) { best_cost = value; best = candidates[i]; }
-    }
-    *cost = best_cost;
-    return best;
+typedef struct { double x, y, z; } qem_vec;
+
+static qem_vec qem_sub(geomlib_vec3 a, geomlib_vec3 b) {
+    return (qem_vec){(double)a.x - b.x, (double)a.y - b.y, (double)a.z - b.z};
+}
+
+static qem_vec qem_cross(qem_vec a, qem_vec b) {
+    return (qem_vec){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+static double qem_dot(qem_vec a, qem_vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+/* Weighted square of the distance to the plane through p at a right angle to n.
+ * Zero for n = 0. */
+static geomlib_quadric qem_plane_through(geomlib_vec3 p, qem_vec n, double weight) {
+    double length = sqrt(qem_dot(n, n));
+    double scale = length > 0.0 ? sqrt(weight) / length : 0.0;
+    double x = n.x * scale, y = n.y * scale, z = n.z * scale;
+    return qem_plane(x, y, z, -(x * p.x + y * p.y + z * p.z));
+}
+
+/* Position of least error near m. Along a flat or straight part the error changes
+ * little or only by rounding, so moving away from m costs something too: 1e-5 of
+ * what the steepest direction costs, which hardly shifts the others. */
+static geomlib_vec3 qem_optimal_position(geomlib_quadric q, geomlib_vec3 m) {
+    double pull = 1e-5 * (q.a2 + q.b2 + q.c2);
+    double a2 = q.a2 + pull, b2 = q.b2 + pull, c2 = q.c2 + pull;
+    double ab = q.ab, ac = q.ac, bc = q.bc;
+    /* Gradient at m, so that the solution is a move away from m. */
+    double r0 = -(q.a2 * m.x + ab * m.y + ac * m.z + q.ad);
+    double r1 = -(ab * m.x + q.b2 * m.y + bc * m.z + q.bd);
+    double r2 = -(ac * m.x + bc * m.y + q.c2 * m.z + q.cd);
+    double det = a2 * (b2 * c2 - bc * bc) - ab * (ab * c2 - bc * ac) + ac * (ab * bc - b2 * ac);
+    double x = (r0 * (b2 * c2 - bc * bc) - ab * (r1 * c2 - bc * r2) + ac * (r1 * bc - b2 * r2)) / det;
+    double y = (a2 * (r1 * c2 - bc * r2) - r0 * (ab * c2 - bc * ac) + ac * (ab * r2 - r1 * ac)) / det;
+    double z = (a2 * (b2 * r2 - r1 * bc) - ab * (ab * r2 - r1 * ac) + r0 * (ab * bc - b2 * ac)) / det;
+    geomlib_vec3 p = {(float)(m.x + x), (float)(m.y + y), (float)(m.z + z)};
+    return isfinite(p.x) && isfinite(p.y) && isfinite(p.z) ? p : m;
 }
 
 typedef struct qem_face {
@@ -145,7 +157,7 @@ typedef struct qem_state {
     uint8_t *parked;            /* per vertex: has edges that could not collapse */
     uint8_t *boundary;          /* per vertex: 0, 1 or QEM_UNKNOWN */
     size_t live_triangles;
-    bool weighted_borders;      /* flat faces could fold over the fixed outline */
+    double rounding;            /* square of a distance that is lost to rounding */
 } qem_state;
 
 enum { QEM_UNKNOWN = 2 };
@@ -157,23 +169,36 @@ static void qem_next_stamp(qem_state *s) {
     }
 }
 
+/* Error of moving a and b to p. What is lost to rounding counts as zero. */
+static double qem_cost(const qem_state *s, geomlib_quadric sum, geomlib_vec3 p) {
+    double cost = geomlib_quadric_error(sum, p);
+    return cost <= s->rounding * (sum.a2 + sum.b2 + sum.c2) ? 0.0 : cost;
+}
+
+static bool qem_cost_allowed(const qem_state *s, double cost) {
+    return cost < DBL_MAX && !(s->params->max_error > 0.0f && cost > s->params->max_error);
+}
+
+static geomlib_vec3 qem_midpoint(const qem_state *s, uint32_t a, uint32_t b) {
+    geomlib_vec3 p = s->mesh->vertices[a], q = s->mesh->vertices[b];
+    return geomlib_vec3_mul(geomlib_vec3_add(p, q), 0.5f);
+}
+
 /* Best position and cost for collapsing the edge a < b. */
 static bool qem_edge_cost(const qem_state *s, uint32_t a, uint32_t b,
                           geomlib_vec3 *target, double *cost) {
     geomlib_quadric sum = geomlib_quadric_add(s->quadrics[a], s->quadrics[b]);
-    *target = qem_optimal_position(sum, s->mesh->vertices[a], s->mesh->vertices[b], cost);
-    if (!isfinite(*cost)) return false;
-    if (*cost < 0.0) *cost = 0.0;
-    return !(s->params->max_error > 0.0f && *cost > s->params->max_error) && *cost < DBL_MAX;
+    *target = qem_optimal_position(sum, qem_midpoint(s, a, b));
+    *cost = qem_cost(s, sum, *target);
+    return qem_cost_allowed(s, *cost);
 }
 
 /* Order among edges of equal cost: the shorter first, then the lower a. On flat
  * ground every cost is zero, and by index alone one vertex would take in all
  * others. The bits of a float that is not negative sort like the float. */
 static uint64_t qem_edge_tie(const qem_state *s, uint32_t a, uint32_t b) {
-    geomlib_vec3 p = s->mesh->vertices[a], q = s->mesh->vertices[b];
-    double x = (double)p.x - q.x, y = (double)p.y - q.y, z = (double)p.z - q.z;
-    float length = (float)sqrt(x * x + y * y + z * z);
+    qem_vec side = qem_sub(s->mesh->vertices[a], s->mesh->vertices[b]);
+    float length = (float)sqrt(qem_dot(side, side));
     uint32_t bits;
     memcpy(&bits, &length, sizeof(bits));
     return (uint64_t)bits << 32 | a;
@@ -209,18 +234,28 @@ static bool qem_on_boundary(qem_state *s, uint32_t v) {
     return s->boundary[v] != 0;
 }
 
+/* Whether a, x and y are the corners of a face. */
+static bool qem_has_face(const qem_state *s, uint32_t a, uint32_t x, uint32_t y) {
+    for (uint32_t c = s->table.first[a]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+        uint32_t v = s->mesh->indices[geomlib_corner_next(c)];
+        uint32_t w = s->mesh->indices[geomlib_corner_prev(c)];
+        if ((v == x && w == y) || (v == y && w == x)) return true;
+    }
+    return false;
+}
+
 /* Whether merging a and b keeps the surface as it is connected: no new holes,
  * no edges with three faces, no pinched vertices and no lost parts. The ends may
- * have only the vertices opposite the edge as common neighbors, and those may
- * not be connected. The outside of a border acts like one more vertex that all
- * border vertices are connected to. */
+ * have only the vertices opposite the edge as common neighbors, and may not both
+ * have a face with these two. The outside of a border acts like one more vertex
+ * that all border vertices are connected to. */
 static bool qem_keeps_topology(qem_state *s, uint32_t a, uint32_t b, size_t faces,
                                const uint32_t halves[2]) {
     const uint32_t *indices = s->mesh->indices;
     uint32_t unused[2], x = indices[geomlib_corner_prev(halves[0])], y = x;
     if (faces == 2) {
         y = indices[geomlib_corner_prev(halves[1])];
-        if (x == y || geomlib_corners_edge(&s->table, indices, x, y, unused)) return false;
+        if (x == y || (qem_has_face(s, a, x, y) && qem_has_face(s, b, x, y))) return false;
         if (qem_on_boundary(s, a) && qem_on_boundary(s, b)) return false;
     } else if (geomlib_corners_edge(&s->table, indices, a, x, unused) == 1 &&
                geomlib_corners_edge(&s->table, indices, b, x, unused) == 1) {
@@ -236,41 +271,78 @@ static bool qem_keeps_topology(qem_state *s, uint32_t a, uint32_t b, size_t face
     return true;
 }
 
-/* Whether moving a and b to `target` turns one of the remaining faces over. */
-static bool qem_turns_face(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 target) {
+/* Below this a triangle is so thin, at a height of 1/100 of its longest side, that
+ * small moves decide which way it faces. */
+#define QEM_THIN 1e-4
+
+/* Square of a triangle's height over its longest side, relative to that side. */
+static double qem_width(qem_vec normal, qem_vec e0, qem_vec e1, qem_vec e2) {
+    double longest = fmax(qem_dot(e0, e0), fmax(qem_dot(e1, e1), qem_dot(e2, e2)));
+    return longest > 0.0 ? qem_dot(normal, normal) / (longest * longest) : 0.0;
+}
+
+/* Sum of the normals of the faces around a and b, by area. */
+static qem_vec qem_surroundings(const qem_state *s, uint32_t a, uint32_t b) {
+    const geomlib_vec3 *p = s->mesh->vertices;
     uint32_t ends[2] = {a, b};
+    qem_vec sum = {0, 0, 0};
+    for (int k = 0; k < 2; k++)
+        for (uint32_t c = s->table.first[ends[k]]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
+            uint32_t v = s->mesh->indices[geomlib_corner_next(c)];
+            uint32_t w = s->mesh->indices[geomlib_corner_prev(c)];
+            if (k == 1 && (v == a || w == a)) continue;
+            qem_vec n = qem_cross(qem_sub(p[v], p[ends[k]]), qem_sub(p[w], p[ends[k]]));
+            sum.x += n.x;
+            sum.y += n.y;
+            sum.z += n.z;
+        }
+    return sum;
+}
+
+/* Whether moving a and b to `target` turns one of the remaining faces over: by 90
+ * degrees from its own direction, or to 78 degrees from the faces around it (a
+ * cosine of 0.2), which also catches a turn made in several small steps. Making a
+ * face thin counts too, as nothing could tell its direction afterwards. */
+static bool qem_turns_face(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 target) {
+    const geomlib_vec3 *p = s->mesh->vertices;
+    uint32_t ends[2] = {a, b};
+    qem_vec around = qem_surroundings(s, a, b);
     for (int k = 0; k < 2; k++)
         for (uint32_t c = s->table.first[ends[k]]; c != GEOMLIB_NO_CORNER; c = s->table.next[c]) {
             uint32_t v = s->mesh->indices[geomlib_corner_next(c)];
             uint32_t w = s->mesh->indices[geomlib_corner_prev(c)];
             if (v == ends[1 - k] || w == ends[1 - k]) continue;
-            geomlib_vec3 p = s->mesh->vertices[v], side = geomlib_vec3_sub(s->mesh->vertices[w], p);
-            geomlib_vec3 before = geomlib_vec3_cross(
-                side, geomlib_vec3_sub(s->mesh->vertices[ends[k]], p));
-            geomlib_vec3 after = geomlib_vec3_cross(side, geomlib_vec3_sub(target, p));
-            if (geomlib_vec3_length(before) > 0.0f && !(geomlib_vec3_dot(before, after) > 0.0f))
+            qem_vec side = qem_sub(p[w], p[v]);
+            qem_vec from = qem_sub(p[ends[k]], p[v]), to = qem_sub(target, p[v]);
+            qem_vec before = qem_cross(side, from), after = qem_cross(side, to);
+            double old_width = qem_width(before, side, from, qem_sub(p[ends[k]], p[w]));
+            double new_width = qem_width(after, side, to, qem_sub(target, p[w]));
+            if (new_width < QEM_THIN && new_width < old_width) return true;
+            if (old_width >= QEM_THIN && !(qem_dot(before, after) > 0.0)) return true;
+            double facing = qem_dot(after, around);
+            if (qem_dot(before, around) > 0.0 &&
+                !(facing > 0.0 && 25 * facing * facing > qem_dot(after, after) * qem_dot(around, around)))
                 return true;
         }
     return false;
 }
 
-/* If collapsing to `target` would turn a face over, look for another position
- * that is as good: on flat ground many are. */
-static bool qem_avoid_folds(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 *target,
-                            double *cost) {
+/* Cheapest position for collapsing a and b that turns no face over. */
+static bool qem_safe_position(const qem_state *s, uint32_t a, uint32_t b, geomlib_vec3 *target,
+                              double *cost) {
     if (!qem_turns_face(s, a, b, *target)) return true;
-    geomlib_vec3 p = s->mesh->vertices[a], q = s->mesh->vertices[b], side = geomlib_vec3_sub(p, q);
-    geomlib_vec3 candidates[3] = {p, q, geomlib_vec3_mul(geomlib_vec3_add(p, q), 0.5f)};
+    geomlib_vec3 candidates[3] = {s->mesh->vertices[a], s->mesh->vertices[b], qem_midpoint(s, a, b)};
     geomlib_quadric sum = geomlib_quadric_add(s->quadrics[a], s->quadrics[b]);
-    double limit = *cost + 1e-6 * geomlib_vec3_dot(side, side);
+    bool found = false;
     for (int i = 0; i < 3; i++) {
-        double value = geomlib_quadric_error(sum, candidates[i]);
-        if (!(value <= limit) || qem_turns_face(s, a, b, candidates[i])) continue;
+        double value = qem_cost(s, sum, candidates[i]);
+        if (!qem_cost_allowed(s, value) || (found && value >= *cost) ||
+            qem_turns_face(s, a, b, candidates[i])) continue;
         *target = candidates[i];
-        *cost = value > 0.0 ? value : 0.0;
-        return true;
+        *cost = value;
+        found = true;
     }
-    return false;
+    return found;
 }
 
 static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
@@ -282,10 +354,15 @@ static bool qem_can_collapse(qem_state *s, uint32_t a, uint32_t b) {
     return !s->params->preserve_topology || qem_keeps_topology(s, a, b, faces, halves);
 }
 
-/* Cheapest edge that may collapse. Edges that may not collapse now are set aside
- * until something around them changes. */
+/* Marks an edge whose best position would turn a face over. It waits at the cost
+ * of the next best. */
+#define QEM_SECOND_CHOICE ((uint64_t)1 << 63)
+
+/* Cheapest edge that may collapse: false when there is none, or when out of
+ * memory. Edges that may not collapse now are set aside until something around
+ * them changes. */
 static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *target,
-                          double *cost) {
+                          double *cost, bool *ok) {
     geomlib_heap_entry entry;
     uint32_t halves[2];
     while (geomlib_heap_pop(&s->heap, &entry)) {
@@ -293,10 +370,17 @@ static bool qem_next_edge(qem_state *s, uint32_t *a, uint32_t *b, geomlib_vec3 *
         *b = entry.data[1];
         if (!geomlib_corners_edge(&s->table, s->mesh->indices, *a, *b, halves)) continue;
         /* Entries from before a change to a or b are followed by a new one. */
-        if (!qem_edge_cost(s, *a, *b, target, cost) || *cost != entry.key ||
-            qem_edge_tie(s, *a, *b) != entry.tie) continue;
-        if (qem_can_collapse(s, *a, *b) &&
-            (!s->weighted_borders || qem_avoid_folds(s, *a, *b, target, cost))) return true;
+        if (qem_edge_tie(s, *a, *b) != (entry.tie & ~QEM_SECOND_CHOICE) ||
+            !qem_edge_cost(s, *a, *b, target, cost) ||
+            (*cost != entry.key && !(entry.tie & QEM_SECOND_CHOICE))) continue;
+        if (qem_can_collapse(s, *a, *b) && qem_safe_position(s, *a, *b, target, cost)) {
+            if (*cost <= entry.key) return true;
+            entry.key = *cost;
+            entry.tie |= QEM_SECOND_CHOICE;
+            if (geomlib_heap_push(&s->heap, entry)) continue;
+            *ok = false;
+            return false;
+        }
         s->parked[*a] = s->parked[*b] = 1;
     }
     return false;
@@ -411,7 +495,6 @@ static bool qem_add_border_planes(const geomlib_trimesh *mesh, float weight,
                                   geomlib_quadric *quadrics) {
     const uint32_t *indices = mesh->indices;
     geomlib_corners table = {0};
-    float scale = sqrtf(weight);
     if (!geomlib_corners_build(&table, indices, mesh->triangle_count, mesh->vertex_count)) {
         geomlib_corners_free(&table);
         return false;
@@ -419,12 +502,10 @@ static bool qem_add_border_planes(const geomlib_trimesh *mesh, float weight,
     for (uint32_t c = 0; c < mesh->triangle_count * 3; c++) {
         uint32_t a = indices[c], b = indices[geomlib_corner_next(c)], halves[2];
         if (a == b || geomlib_corners_edge(&table, indices, a, b, halves) != 1) continue;
-        geomlib_vec3 p = mesh->vertices[a], along = geomlib_vec3_sub(mesh->vertices[b], p);
-        geomlib_vec3 face = geomlib_vec3_cross(
-            along, geomlib_vec3_sub(mesh->vertices[indices[geomlib_corner_prev(c)]], p));
-        geomlib_vec3 n = geomlib_vec3_mul(
-            geomlib_vec3_normalize(geomlib_vec3_cross(along, geomlib_vec3_normalize(face))), scale);
-        geomlib_quadric plane = geomlib_quadric_from_plane(n.x, n.y, n.z, -geomlib_vec3_dot(n, p));
+        geomlib_vec3 p = mesh->vertices[a];
+        qem_vec along = qem_sub(mesh->vertices[b], p);
+        qem_vec face = qem_cross(along, qem_sub(mesh->vertices[indices[geomlib_corner_prev(c)]], p));
+        geomlib_quadric plane = qem_plane_through(p, qem_cross(along, face), weight);
         quadrics[a] = geomlib_quadric_add(quadrics[a], plane);
         quadrics[b] = geomlib_quadric_add(quadrics[b], plane);
     }
@@ -482,11 +563,9 @@ int geomlib_decimate_qem(
     for (size_t t = 0; t < mesh->triangle_count; t++) {
         uint32_t i0 = mesh->indices[t * 3], i1 = mesh->indices[t * 3 + 1],
                  i2 = mesh->indices[t * 3 + 2];
-        geomlib_vec3 p0 = mesh->vertices[i0], p1 = mesh->vertices[i1], p2 = mesh->vertices[i2];
-        geomlib_vec3 normal = geomlib_vec3_normalize(geomlib_vec3_cross(
-            geomlib_vec3_sub(p1, p0), geomlib_vec3_sub(p2, p0)));
-        float d = -(normal.x * p0.x + normal.y * p0.y + normal.z * p0.z);
-        geomlib_quadric plane = geomlib_quadric_from_plane(normal.x, normal.y, normal.z, d);
+        geomlib_vec3 p = mesh->vertices[i0];
+        geomlib_quadric plane = qem_plane_through(
+            p, qem_cross(qem_sub(mesh->vertices[i1], p), qem_sub(mesh->vertices[i2], p)), 1.0);
         quadrics[i0] = geomlib_quadric_add(quadrics[i0], plane);
         quadrics[i1] = geomlib_quadric_add(quadrics[i1], plane);
         quadrics[i2] = geomlib_quadric_add(quadrics[i2], plane);
@@ -500,11 +579,17 @@ int geomlib_decimate_qem(
     }
 
     size_t collapsed = 0;
-    double error_sum = 0.0;
+    double error_sum = 0.0, rounding = 0.0;
+    /* Coordinates are exact to about 6e-8 of the largest. */
+    for (size_t i = 0; i < mesh->triangle_count * 3; i++) {
+        geomlib_vec3 p = mesh->vertices[mesh->indices[i]];
+        double size = fmax(fabs(p.x), fmax(fabs(p.y), fabs(p.z)));
+        if (isfinite(size)) rounding = fmax(rounding, 1e-7 * size);
+    }
     qem_state state = {0};
     state.mesh = mesh;
     state.params = params;
-    state.weighted_borders = weighted_borders;
+    state.rounding = rounding * rounding;
     state.quadrics = quadrics;
     state.mark = calloc(mesh->vertex_count, sizeof(*state.mark));
     state.ring = malloc(mesh->vertex_count * sizeof(*state.ring));
@@ -515,7 +600,7 @@ int geomlib_decimate_qem(
         uint32_t keep, drop;
         geomlib_vec3 target;
         double cost;
-        if (!qem_next_edge(&state, &keep, &drop, &target, &cost)) break;
+        if (!qem_next_edge(&state, &keep, &drop, &target, &cost, &ok)) break;
 
         size_t ring_count = qem_collect_ring(&state, keep, drop);
         mesh->vertices[keep] = target;

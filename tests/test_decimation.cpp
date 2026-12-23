@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <vector>
 #include "geomlib/geomlib.h"
 
 #define CHECK(condition, message) do { \
@@ -303,6 +304,97 @@ static int test_flat_sheet() {
     return 0;
 }
 
+/* Rounding makes the best position arbitrary on a sheet that is not parallel to an
+ * axis, and faces once turned over by the hundreds. */
+static int test_folding() {
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 3, 9);
+    for (int shape = 0; shape < 5; shape++)
+        for (int mode = 0; mode < 6; mode++) {
+            geomlib_trimesh mesh = make_sheet(64, [&](float x, float y) {
+                float noise = 2 * geomlib_pcg32_nextf(&rng) - 1;
+                return shape == 0 ? 0.3f * x + 0.1f * y : shape == 1 ? 1e-4f * noise
+                     : shape == 2 ? 1e-2f * noise : shape == 3 ? 3.0f * x + 100.0f
+                     : 0.2f * std::sin(4 * x) * std::cos(3 * y) + 0.05f * std::sin(11 * x + 7 * y);
+            });
+            const float area = geomlib_trimesh_surface_area(&mesh);
+            geomlib_decimation_params params = geomlib_decimation_params_default(0.0f);
+            params.target_triangle_count = mesh.triangle_count / (mode < 3 ? 10 : 40);
+            params.preserve_boundaries = mode % 3 == 0;
+            params.boundary_weight = mode % 3 == 1 ? 1000.0f : 0.0f;
+            CHECK(geomlib_decimate_qem(&mesh, &params, nullptr) == GEOMLIB_MESH_SUCCESS, "Sheet decimation succeeds");
+            size_t turned = 0;
+            for (size_t t = 0; t < mesh.triangle_count; t++) {
+                geomlib_vec3 a, b, c;
+                geomlib_trimesh_get_triangle_vertices(&mesh, t, &a, &b, &c);
+                turned += !(geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a)).z > 0.0f);
+            }
+            std::printf("sheet %d, mode %d: %zu of %zu triangles, %zu turned over, area %.6f\n", shape, mode,
+                        mesh.triangle_count, params.target_triangle_count, turned,
+                        geomlib_trimesh_surface_area(&mesh) / area);
+            CHECK(turned == 0, "No face turns over");
+            CHECK(edge_manifold(&mesh), "A decimated sheet stays manifold");
+            /* 256 border edges need 254 triangles. */
+            CHECK(mesh.triangle_count <= (mode == 3 ? 300 : params.target_triangle_count), "Sheets reach their target");
+            if (mode % 3 != 2 && (shape < 2 || shape == 3))
+                CHECK(std::fabs(geomlib_trimesh_surface_area(&mesh) / area - 1) < 1e-4f, "A plane keeps its area");
+            geomlib_trimesh_free(&mesh);
+        }
+    return 0;
+}
+
+/* Six flat faces, one collapse after the other: all corners and edges stay. */
+static int test_box() {
+    geomlib_trimesh box = {};
+    geomlib_create_box(&box, 2.0f, 2.0f, 2.0f);
+    for (int level = 0; level < 4; level++) {
+        geomlib_trimesh fine = {};
+        geomlib_trimesh_init(&fine, box.triangle_count * 6, box.triangle_count * 4);
+        for (size_t t = 0; t < box.triangle_count; t++) {
+            geomlib_vec3 p[3];
+            geomlib_trimesh_get_triangle_vertices(&box, t, &p[0], &p[1], &p[2]);
+            uint32_t base = (uint32_t)fine.vertex_count;
+            for (int k = 0; k < 3; k++) geomlib_trimesh_add_vertex(&fine, p[k], nullptr, nullptr);
+            for (int k = 0; k < 3; k++)
+                geomlib_trimesh_add_vertex(&fine, geomlib_vec3_mul(geomlib_vec3_add(p[k], p[(k + 1) % 3]), 0.5f),
+                                           nullptr, nullptr);
+            geomlib_trimesh_add_triangle(&fine, base, base + 3, base + 5);
+            geomlib_trimesh_add_triangle(&fine, base + 3, base + 1, base + 4);
+            geomlib_trimesh_add_triangle(&fine, base + 5, base + 4, base + 2);
+            geomlib_trimesh_add_triangle(&fine, base + 3, base + 4, base + 5);
+        }
+        geomlib_trimesh_free(&box);
+        box = fine;
+        weld_mesh(&box);
+    }
+    for (size_t target : {(size_t)60, (size_t)12}) {
+        CHECK(geomlib_decimate_to_triangle_count(&box, target) == GEOMLIB_MESH_SUCCESS, "Box decimation succeeds");
+        std::printf("box: %zu of %zu triangles, area %.6f, volume %.6f\n", box.triangle_count, target,
+                    geomlib_trimesh_surface_area(&box), mesh_volume(&box));
+        CHECK(box.triangle_count <= target, "The box reaches its target");
+        CHECK(std::fabs(geomlib_trimesh_surface_area(&box) - 24.0f) < 0.02f, "The box keeps its area");
+        CHECK(std::fabs(mesh_volume(&box) - 8.0) < 0.02, "The box keeps its volume");
+    }
+    geomlib_trimesh_free(&box);
+    return 0;
+}
+
+static int test_scale() {
+    std::vector<uint32_t> reference;
+    for (int exponent : {0, -60, 40}) {
+        geomlib_trimesh mesh = make_sheet(32, [](float x, float y) { return 0.3f * std::sin(3 * x + y) + 0.1f * y; });
+        for (size_t i = 0; i < mesh.vertex_count; i++)
+            for (float *c : {&mesh.vertices[i].x, &mesh.vertices[i].y, &mesh.vertices[i].z})
+                *c = std::ldexp(*c, exponent);
+        CHECK(geomlib_decimate_to_triangle_count(&mesh, 300) == GEOMLIB_MESH_SUCCESS, "Scaled decimation succeeds");
+        std::vector<uint32_t> indices(mesh.indices, mesh.indices + 3 * mesh.triangle_count);
+        if (exponent == 0) reference = indices;
+        CHECK(indices == reference && indices.size() <= 900, "The size of a mesh does not change the result");
+        geomlib_trimesh_free(&mesh);
+    }
+    return 0;
+}
+
 int main() {
     std::printf("=== Decimation Test Suite ===\n\n");
     int failures = 0;
@@ -313,6 +405,9 @@ int main() {
     failures += test_topology_limit();
     failures += test_boundary_weight();
     failures += test_flat_sheet();
+    failures += test_folding();
+    failures += test_box();
+    failures += test_scale();
     if (!failures) std::printf("=== ALL TESTS PASSED ===\n");
     else std::printf("=== %d TESTS FAILED ===\n", failures);
     return failures;

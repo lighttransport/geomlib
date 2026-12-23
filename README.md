@@ -189,6 +189,7 @@ outward normals.
 
 `geomlib_decimate_qem` performs quadric-error edge collapses with link-condition
 and manifold checks, optional boundary preservation, and a maximum-error cutoff.
+Collapses that would turn a face over are refused.
 Overdraw analysis rasterizes the mesh orthographically toward its center, culls
 back faces, and reports average and maximum per-pixel fragment counts;
 `geomlib_optimize_overdraw` reorders triangles front-to-back. Auto reconstruction
