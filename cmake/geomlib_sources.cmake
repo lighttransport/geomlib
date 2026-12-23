@@ -66,6 +66,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_partition.c
     ${GEOMLIB_ROOT}/src/geomlib_clustering.c
     ${GEOMLIB_ROOT}/src/geomlib_marching_squares.c
+    ${GEOMLIB_ROOT}/src/geomlib_tri2d.c
     ${GEOMLIB_ROOT}/src/geomlib_delaunay2d.c
     ${GEOMLIB_ROOT}/src/geomlib_geodesic_fmm.c
     ${GEOMLIB_ROOT}/src/geomlib_geodesic_exact.c

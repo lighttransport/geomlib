@@ -134,7 +134,7 @@ static uint32_t quantize(double v, double lo, double hi, uint32_t levels)
     double t;
     if (!(hi > lo)) return 0;
     t = (v-lo)/(hi-lo);
-    if (t < 0.0) t = 0.0;
+    if (!(t > 0.0)) t = 0.0;   /* also NaN */
     if (t > 1.0) t = 1.0;
     return (uint32_t)(t*levels) & levels;
 }
@@ -144,7 +144,8 @@ int geomlib_spatial_sort2(const geomlib_vec2 *points, size_t count,
 {
     keyed *keys;
     double minx=DBL_MAX,miny=DBL_MAX,maxx=-DBL_MAX,maxy=-DBL_MAX;
-    uint32_t side = 1, levels;
+    const uint32_t side = 32768, levels = side-1;
+    double extent;
     size_t i;
     if (!points || !order || !count) return GEOMLIB_MESH_ERROR_INVALID;
     for (i = 0; i < count; ++i) {
@@ -153,14 +154,14 @@ int geomlib_spatial_sort2(const geomlib_vec2 *points, size_t count,
         if (points[i].x>maxx) maxx=points[i].x;
         if (points[i].y>maxy) maxy=points[i].y;
     }
-    while (side < 32768 && (double)side < maxx-minx+1.0) side *= 2;
-    while (side < 32768 && (double)side < maxy-miny+1.0) side *= 2;
-    levels = side-1;
+    /* Square cells, fitted to the longer side, keep the order local at any
+     * scale and aspect ratio. */
+    extent = maxx-minx > maxy-miny ? maxx-minx : maxy-miny;
     keys = (keyed *)malloc(count*sizeof(keyed));
     if (!keys) return GEOMLIB_MESH_ERROR_MEMORY;
     for (i = 0; i < count; ++i) {
-        uint32_t qx = quantize(points[i].x, minx, maxx, levels);
-        uint32_t qy = quantize(points[i].y, miny, maxy, levels);
+        uint32_t qx = quantize(points[i].x, minx, minx+extent, levels);
+        uint32_t qy = quantize(points[i].y, miny, miny+extent, levels);
         keys[i].code = geomlib_hilbert2_encode(side, qx, qy);
         keys[i].id = (uint32_t)i;
     }

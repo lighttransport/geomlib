@@ -13,7 +13,7 @@
 Interleave coordinate bits with fixed spread/compact masks for 2D/3D Morton
 codes. Hilbert 2D uses the quadrant rotation at each grid level. Sorting is a
 stable qsort on (code, original index) after quantizing input bounds to the
-code grid.
+code grid. The 2D grid has 32768 square cells along the longer side of the bounds.
 
 ## API / constraints
 

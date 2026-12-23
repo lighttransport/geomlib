@@ -4,27 +4,35 @@
 
 ## Source (paper only)
 
-- Bowyer, "Computing Dirichlet Tessellations", 1981; Watson, "Computing the
-  n-dimensional Delaunay tessellation", 1981.
+- Lawson, "Software for C1 surface interpolation", 1977 (edge flips).
+- Amenta, Choi, Rote, "Incremental constructions con BRIO", SoCG 2003.
+- Devillers, Pion, Teillaud, "Walking in a triangulation", IJFCS 13(2), 2002.
+- Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust
+  Geometric Predicates", 1997.
 
 ## Approach
 
-Incremental Bowyer-Watson insertion with a super-triangle; bad triangles whose
-circumcircle contains the new point are removed, their boundary edges are
-extracted, and new triangles are connected to the point. Super-triangle
-triangles are dropped at the end. The exact in-circle predicate from the
-Wave 0 predicates module is used in verification.
+`src/geomlib_tri2d.c` is the core shared with the constrained Delaunay,
+polygon-with-holes and Voronoi modules. Points are inserted in a biased random
+order along a Hilbert curve, located by walking, and made Delaunay by flips.
+Ghost triangles with a corner at infinity cover the outside of the hull, so there
+is no super-triangle. Predicates are exact for all finite floats.
 
 ## API / constraints
 
-`geomlib_delaunay2d(points, count, out)` returning triangle indices.
-C11, wasm32 safe.
+`geomlib_delaunay2d(points, count, out)`: counterclockwise triangles that tile the
+hull and refer to the caller's array. Only exactly equal points are merged, into
+the first one. Collinear input succeeds with no triangles; fewer than 3 different
+points or non-finite input is INVALID. Cocircular points give one of the valid
+triangulations. The random order is fixed, so the output is reproducible. Expected
+O(n log n). C11, wasm32 safe.
 
 ## Acceptance
 
-`tests/test_delaunay2d.cpp`: square gives exactly 2 triangles; 40 random points
-give 69 triangles satisfying the empty circumcircle property under the exact
-in-circle predicate. WASM smoke triangulates a square.
+`tests/test_delaunay2d.cpp`: exact empty circles, area equal to the hull area and
+the same count at scales 1, 1e-2, 1e-4 and 1e4, for random points; also grids,
+cocircular, nearly collinear and duplicate points. WASM smoke triangulates a
+square.
 
 ## Lean target
 

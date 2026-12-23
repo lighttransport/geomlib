@@ -84,6 +84,18 @@ int main(void)
     std::printf("spatial sort consecutive=%.4f random=%.4f\n", consecutive, random);
     check(consecutive < random*0.5, "sorted neighbours are spatially local");
 
+    /* The 2D order is as good for a small square as for a large one. */
+    std::vector<geomlib_vec2> flat;
+    for (const geomlib_vec3 &p : pts) flat.push_back(geomlib_vec2_create(p.x*0.01f, p.y*0.01f));
+    check(geomlib_spatial_sort2(flat.data(), flat.size(), order.data()) == GEOMLIB_MESH_SUCCESS,
+          "2D spatial sort succeeds");
+    double path = 0.0;
+    for (size_t i = 1; i < order.size(); ++i)
+        path += std::hypot(flat[order[i]].x-flat[order[i-1]].x,
+                           flat[order[i]].y-flat[order[i-1]].y);
+    std::printf("2D path length=%.4f in a 0.01 square\n", path);
+    check(path < 0.3, "2D order is local at a small scale");
+
     if (failures != 0) {
         std::printf("%d spatial sort test(s) failed\n", failures);
         return 1;

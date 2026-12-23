@@ -26,7 +26,8 @@ uint64_t geomlib_hilbert2_encode(uint32_t side, uint32_t x, uint32_t y);
 void geomlib_hilbert2_decode(uint32_t side, uint64_t d, uint32_t *x, uint32_t *y);
 
 /* Return a permutation placing spatially close points first. `order` must
- * hold `count` entries. spatial_sort2 uses Hilbert, spatial_sort3 Morton. */
+ * hold `count` entries. spatial_sort2 uses Hilbert, spatial_sort3 Morton. The grid
+ * follows the bounds of the points, so the order does not depend on their scale. */
 int geomlib_spatial_sort2(const geomlib_vec2 *points, size_t count,
                           uint32_t *order);
 int geomlib_spatial_sort3(const geomlib_vec3 *points, size_t count,
