@@ -403,6 +403,33 @@ int main(void)
         geomlib_orientation_field_free(&of);
         geomlib_trimesh_free(&t);
     }
+    /* Triangles that repeat a vertex: once these made the solver read edges
+     * that were never stored. */
+    for (int with_normals = 0; with_normals < 2; ++with_normals) {
+        geomlib_trimesh t;
+        geomlib_create_sphere(&t, 1.0f, 12, 6);
+        const uint32_t n = (uint32_t)t.vertex_count;
+        for (uint32_t i = 0; i < 40; ++i) {
+            uint32_t a = (i * 7) % n, b = (i * 11 + 3) % n;
+            geomlib_trimesh_add_triangle(&t, a, a, b);
+            geomlib_trimesh_add_triangle(&t, a, b, b);
+            geomlib_trimesh_add_triangle(&t, a, a, a);
+        }
+        if (with_normals) geomlib_trimesh_compute_normals(&t);
+        else { std::free(t.normals); t.normals = NULL; }
+        for (int miq = 0; miq < 2; ++miq) {
+            geomlib_orientation_field of = geomlib_orientation_field_create(0);
+            int rc = miq ? geomlib_compute_orientation_field_miq(&t, &of)
+                         : geomlib_compute_orientation_field(&t, &of);
+            check(rc == GEOMLIB_MESH_SUCCESS, "field accepts triangles that repeat a vertex");
+            bool unit = rc == GEOMLIB_MESH_SUCCESS && of.count == t.vertex_count;
+            for (size_t i = 0; unit && i < of.count; ++i)
+                unit = std::fabs(geomlib_vec3_length(of.directions[i]) - 1.0f) < 1e-3f;
+            check(unit, "field stays unit length with repeated vertices");
+            geomlib_orientation_field_free(&of);
+        }
+        geomlib_trimesh_free(&t);
+    }
     geomlib_trimesh_free(&sphere);
     if (failures != 0) {
         std::printf("%d cross field test(s) failed\n", failures);

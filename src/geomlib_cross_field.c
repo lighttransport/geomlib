@@ -431,6 +431,7 @@ static uint8_t *boundary_vertices(const geomlib_trimesh *mesh)
     if (!keys || !isb) { free(keys); free(isb); return NULL; }
     for (i = 0; i < nc; ++i) {
         uint32_t a = mesh->indices[i], b = mesh->indices[(i / 3) * 3 + ((i + 1) % 3)];
+        if (a == b) continue; /* a triangle that repeats a vertex */
         keys[2 * n] = a < b ? a : b;
         keys[2 * n + 1] = a < b ? b : a;
         ++n;
@@ -520,7 +521,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             if (!isb[i]) continue;
             for (k = 0; k < adj.neighbor_counts[i]; ++k) {
                 uint32_t nb = adj.neighbors[i][k];
-                if (!isb[nb]) continue;
+                if (nb == i || !isb[nb]) continue;
                 geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[nb], mesh->vertices[i]);
                 seed[i] = wrap90(atan2f(geomlib_vec3_dot(d, t2s[i]), geomlib_vec3_dot(d, t1s[i])));
                 pull[i] = 0.5f;
@@ -549,6 +550,9 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
                 if (i < nb) { ea[m] = (uint32_t)i; eb[m] = nb; ++m; }
             }
         }
+        /* A triangle that repeats a vertex lists it as its own neighbor, so
+         * fewer edges than half the neighbor count are stored. */
+        ne = m;
     }
 
     /* Smooth the field in the complex representation psi = exp(i 4 theta),

@@ -109,6 +109,7 @@ would need a cone-placement/energy change, not a better integer optimization.
 - orientation field on sphere, torus and cylinder: finite, unit length,
   tangent to the surface, deterministic;
 - transport is antisymmetric modulo 90 degrees;
+- triangles that repeat a vertex are accepted, by the plain and the MIQ field;
 - batched transport matches the per-pair call;
 - the singularity index (quarter turns) sums to `4 * chi` for both the plain and
   the MIQ field;
