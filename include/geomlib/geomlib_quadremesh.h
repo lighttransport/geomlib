@@ -114,6 +114,12 @@ typedef struct geomlib_quadmesh_stats {
     float max_aspect_ratio;
 
     uint32_t valence_histogram[16]; /* Last bin collects valence >= 15 */
+
+    /* Sine of the angle at every quad corner, negative where the corner turns
+     * against the normal of its quad. A square gets 1; the triangle measure above
+     * gives it 0.83 and favours some skewed quads. */
+    float min_corner_jacobian;
+    float mean_corner_jacobian;
 } geomlib_quadmesh_stats;
 
 /*

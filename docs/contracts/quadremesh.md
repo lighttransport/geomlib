@@ -83,6 +83,9 @@ resulting meshes numerically.
 - `geomlib_quadmesh_stats` reports `V - E + F`, boundary/non-manifold edges,
   all-quad ratio, scaled-jacobian proxy, angle extrema/deviation, planarity,
   aspect ratio, irregular interior vertices and a valence histogram.
+- The scaled Jacobian of the stats rates the triangles of a quad: a square gets
+  0.828 and some skewed quads more. `min/mean_corner_jacobian` is the sine of the
+  corner angle: a square gets 1, and a corner that folds over is negative.
 - Remeshing is deterministic for a fixed input and parameter set.
 
 ## API / constraints

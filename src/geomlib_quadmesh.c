@@ -100,6 +100,31 @@ static float qm_quad_planarity(const geomlib_vec3 *p, geomlib_vec3 *normal_out)
     return err;
 }
 
+/* Mean and minimum over all quad corners of the sine of the corner angle,
+ * negative where a corner turns against the normal of its quad. */
+static void qm_corner_quality(const geomlib_quadmesh *q, float *min_out, float *mean_out)
+{
+    size_t i;
+    int k;
+    double lo = 1.0, sum = 0.0;
+    for (i = 0; i < q->quad_count; ++i) {
+        const uint32_t *f = &q->quads[4 * i];
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(q->vertices[f[2]], q->vertices[f[0]]),
+                                            geomlib_vec3_sub(q->vertices[f[3]], q->vertices[f[1]]));
+        double nl = (double)geomlib_vec3_length(n);
+        for (k = 0; k < 4; ++k) {
+            geomlib_vec3 a = geomlib_vec3_sub(q->vertices[f[(k + 1) & 3]], q->vertices[f[k]]);
+            geomlib_vec3 b = geomlib_vec3_sub(q->vertices[f[(k + 3) & 3]], q->vertices[f[k]]);
+            double d = (double)geomlib_vec3_length(a) * (double)geomlib_vec3_length(b) * nl;
+            double s = d > 0.0 ? (double)geomlib_vec3_dot(geomlib_vec3_cross(a, b), n) / d : 0.0;
+            if (s < lo) lo = s;
+            sum += s;
+        }
+    }
+    *min_out = q->quad_count ? (float)lo : 0.0f;
+    *mean_out = q->quad_count ? (float)(sum / (4.0 * (double)q->quad_count)) : 0.0f;
+}
+
 int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
                                    geomlib_quadmesh_stats *stats)
 {
@@ -214,6 +239,7 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
     stats->all_quad_ratio = F ? (float)m->quad_count / (float)F : 0.0f;
 
     /* Quality. */
+    qm_corner_quality(m, &stats->min_corner_jacobian, &stats->mean_corner_jacobian);
     for (f = 0; f < m->quad_count; ++f) {
         geomlib_vec3 p[4], n;
         float plan;
