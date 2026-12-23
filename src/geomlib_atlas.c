@@ -110,47 +110,6 @@ static int add_chart(geomlib_atlas *atlas, const uint32_t *triangles, size_t cou
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Whether `candidate` joins the chart started at `seed`, next to `current`. */
-typedef bool (*chart_predicate)(const geomlib_trimesh *mesh, size_t seed, size_t current,
-                                size_t candidate, const void *context);
-
-/* Grow charts until every triangle belongs to exactly one. */
-static int segment_by_predicate(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
-                                chart_predicate accepts, const void *context)
-{
-    int rc = GEOMLIB_MESH_SUCCESS;
-    size_t count = mesh->triangle_count;
-    clear_charts(atlas);
-    if (!count) return rc;
-    bool *assigned = calloc(count, sizeof(bool));
-    uint32_t *stack = malloc(count * sizeof(uint32_t));
-    uint32_t *members = malloc(count * sizeof(uint32_t));
-    if (!assigned || !stack || !members) rc = GEOMLIB_MESH_ERROR_MEMORY;
-
-    for (size_t seed = 0; seed < count && rc == GEOMLIB_MESH_SUCCESS; ++seed) {
-        size_t stacked = 0, member_count = 0;
-        if (assigned[seed]) continue;
-        stack[stacked++] = (uint32_t)seed;
-        assigned[seed] = true;
-        while (stacked > 0) {
-            uint32_t current = stack[--stacked];
-            members[member_count++] = current;
-            for (size_t t = 0; t < count; ++t) {
-                if (assigned[t] || !accepts(mesh, seed, current, t, context)) continue;
-                assigned[t] = true;
-                stack[stacked++] = (uint32_t)t;
-            }
-        }
-        rc = add_chart(atlas, members, member_count);
-    }
-
-    free(assigned);
-    free(stack);
-    free(members);
-    if (rc != GEOMLIB_MESH_SUCCESS) clear_charts(atlas);
-    return rc;
-}
-
 /* An undirected edge, a <= b. Both are the same vertex in a triangle that repeats it. */
 typedef struct {
     uint32_t a, b;
@@ -158,6 +117,8 @@ typedef struct {
     uint32_t corner;            /* list of the corners c whose edge to the next corner
                                  * of their triangle is this one */
     uint32_t chart;             /* last chart that looked at the edge */
+    uint32_t used[2];           /* flat charts: last chart with a triangle that runs
+                                 * from a to b, and from b to a */
 } mesh_edge;
 
 typedef struct {
@@ -216,7 +177,8 @@ static int build_edge_table(const geomlib_trimesh *mesh, edge_table *table)
             if (a > b) { uint32_t swap = a; a = b; b = swap; }
             bucket = edge_bucket(table, a, b);
             edge = &table->edges[table->count];
-            *edge = (mesh_edge){a, b, *bucket, GEOMLIB_NO_CORNER, UINT32_MAX};
+            *edge = (mesh_edge){a, b, *bucket, GEOMLIB_NO_CORNER, UINT32_MAX,
+                                {UINT32_MAX, UINT32_MAX}};
             *bucket = (uint32_t)table->count++;
         }
         table->next_corner[c] = edge->corner;
@@ -232,13 +194,52 @@ static int compare_uint32(const void *pa, const void *pb)
     return a < b ? -1 : a > b;
 }
 
-/* Grow charts across shared edges until every triangle belongs to exactly one. A
- * triangle joins if its normal is close to that of the seed. That does not depend on
- * the triangle next to it, so a chart looks at every edge once, which keeps edges with
- * many triangles cheap. */
-static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
-                       const geomlib_vec3 *normals, float cos_threshold)
+/* Which triangles a chart takes. The normal of a member differs little from that of
+ * the seed; in a flat chart its corners also lie close to the plane of the seed. */
+typedef struct {
+    const geomlib_vec3 *normals;
+    float cos_threshold;
+    bool flat;
+    float plane_distance;
+} chart_rule;
+
+static bool near_plane(const geomlib_trimesh *mesh, const chart_rule *rule, size_t seed, size_t t)
 {
+    geomlib_vec3 origin = mesh->vertices[mesh->indices[seed * 3]];
+    for (int k = 0; k < 3; ++k) {
+        geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[mesh->indices[t * 3 + k]], origin);
+        if (!(fabsf(geomlib_vec3_dot(d, rule->normals[seed])) <= rule->plane_distance)) return false;
+    }
+    return true;
+}
+
+/* Note that the triangle belongs to the chart, unless a member already runs along
+ * one of its edges in the same direction. */
+static bool use_edges(const geomlib_trimesh *mesh, const edge_table *table, size_t t, uint32_t chart)
+{
+    const uint32_t *v = &mesh->indices[t * 3];
+    uint32_t *used[3];
+    for (int k = 0; k < 3; ++k) {
+        uint32_t a = v[k], b = v[(k + 1) % 3];
+        used[k] = &find_edge(table, a, b)->used[a > b];
+        if (*used[k] == chart) return false;
+    }
+    for (int k = 0; k < 3; ++k) *used[k] = chart;
+    return true;
+}
+
+/* Grow charts across shared edges until every triangle belongs to exactly one.
+ * Whether a triangle may join does not depend on the one next to it, and a triangle
+ * once refused stays so. A chart therefore looks at every edge once, which keeps edges
+ * with many triangles cheap.
+ *
+ * Flat charts always have a boundary, as the parameterization needs: they pass each
+ * edge at most once in either direction, so without a boundary their area vectors
+ * would add up to zero, but all of them point to the side of the seed. */
+static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
+                       const chart_rule *rule)
+{
+    const geomlib_vec3 *normals = rule->normals;
     size_t count = mesh->triangle_count;
     edge_table table;
     bool *assigned;
@@ -257,13 +258,14 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
         if (assigned[seed]) continue;
         stack[stacked++] = (uint32_t)seed;
         assigned[seed] = true;
+        if (rule->flat) use_edges(mesh, &table, seed, chart);
         while (stacked > 0) {
             uint32_t current = stack[--stacked];
             const uint32_t *v = &mesh->indices[(size_t)current * 3];
             size_t first = stacked;
             members[member_count++] = current;
             /* Without an area there is no normal, and nothing is close to it. */
-            if (cos_threshold > 0.0f && !(geomlib_vec3_dot(normals[seed], normals[seed]) > 0.0f))
+            if (rule->cos_threshold > 0.0f && !(geomlib_vec3_dot(normals[seed], normals[seed]) > 0.0f))
                 break;
             for (int k = 0; k < (table.loops ? 6 : 3); ++k) {
                 mesh_edge *edge = find_edge(&table, v[k % 3], k < 3 ? v[(k + 1) % 3] : v[k - 3]);
@@ -273,7 +275,9 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
                 for (c = edge->corner; c != GEOMLIB_NO_CORNER; c = table.next_corner[c]) {
                     uint32_t t = c / 3;
                     if (assigned[t] ||
-                        !(geomlib_vec3_dot(normals[seed], normals[t]) >= cos_threshold)) continue;
+                        !(geomlib_vec3_dot(normals[seed], normals[t]) >= rule->cos_threshold)) continue;
+                    if (rule->flat && !(near_plane(mesh, rule, seed, t) &&
+                                        use_edges(mesh, &table, t, chart))) continue;
                     assigned[t] = true;
                     stack[stacked++] = t;
                 }
@@ -292,12 +296,13 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
     return rc;
 }
 
-/* Segment mesh by normal clustering */
 static int segment_by_normals(
     const geomlib_trimesh *mesh,
     const geomlib_atlas_params *params,
+    bool flat,
     geomlib_atlas *atlas
 ) {
+    chart_rule rule = {0};
     geomlib_vec3 *normals = malloc(mesh->triangle_count * sizeof(geomlib_vec3));
     int rc;
     if (!normals) return GEOMLIB_MESH_ERROR_MEMORY;
@@ -306,7 +311,16 @@ static int segment_by_normals(
         normals[t] = compute_triangle_normal(mesh->vertices[v[0]], mesh->vertices[v[1]],
                                              mesh->vertices[v[2]]);
     }
-    rc = grow_charts(mesh, atlas, normals, cosf(params->normal_threshold * M_PI / 180.0f));
+    rule.normals = normals;
+    rule.cos_threshold = cosf(params->normal_threshold * M_PI / 180.0f);
+    if (flat) {
+        rule.flat = true;
+        /* Always less than 90 degrees */
+        rule.cos_threshold = fmaxf(rule.cos_threshold, 0.01f);
+        rule.plane_distance =
+            0.01f * geomlib_vec3_length(geomlib_aabb_size(geomlib_trimesh_compute_aabb(mesh)));
+    }
+    rc = grow_charts(mesh, atlas, &rule);
     free(normals);
     return rc;
 }
@@ -485,54 +499,6 @@ static int parameterize_chart(
     return result;
 }
 
-/* Planarity criterion: similar normal and vertices close to the chart plane. */
-typedef struct {
-    geomlib_vec3 *normals;
-    float cos_threshold;
-    float distance_epsilon;
-} planarity_context;
-
-static bool accepts_planar(const geomlib_trimesh *mesh, size_t seed, size_t current,
-                           size_t candidate, const void *ctx)
-{
-    const planarity_context *c = (const planarity_context *)ctx;
-    geomlib_vec3 point = mesh->vertices[mesh->indices[current*3]];
-    geomlib_vec3 normal = c->normals[current];
-    (void)seed;
-    if (geomlib_vec3_dot(normal, c->normals[candidate]) < c->cos_threshold) return 0;
-    for (int k = 0; k < 3; ++k) {
-        uint32_t v = mesh->indices[candidate*3+k];
-        geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[v], point);
-        if (fabsf(geomlib_vec3_dot(d, normal)) > c->distance_epsilon) return 0;
-    }
-    return 1;
-}
-
-static int segment_by_planarity(const geomlib_trimesh *mesh,
-                                const geomlib_atlas_params *params,
-                                geomlib_atlas *atlas)
-{
-    planarity_context ctx;
-    size_t t;
-    ctx.normals = (geomlib_vec3 *)malloc(mesh->triangle_count * sizeof(geomlib_vec3));
-    if (!ctx.normals) return GEOMLIB_MESH_ERROR_MEMORY;
-    for (t = 0; t < mesh->triangle_count; ++t) {
-        uint32_t i0 = mesh->indices[t*3], i1 = mesh->indices[t*3+1], i2 = mesh->indices[t*3+2];
-        ctx.normals[t] = compute_triangle_normal(mesh->vertices[i0], mesh->vertices[i1],
-                                                 mesh->vertices[i2]);
-    }
-    ctx.cos_threshold = cosf(params->normal_threshold * (float)M_PI / 180.0f);
-    {
-        geomlib_aabb box = geomlib_trimesh_compute_aabb(mesh);
-        geomlib_vec3 size = geomlib_aabb_size(box);
-        float diag = geomlib_vec3_length(size);
-        ctx.distance_epsilon = 0.01f * diag;
-    }
-    int rc = segment_by_predicate(mesh, atlas, accepts_planar, &ctx);
-    free(ctx.normals);
-    return rc;
-}
-
 /* Distortion criterion: triangles with comparable shape anisotropy. */
 static float triangle_anisotropy(const geomlib_trimesh *mesh, size_t t)
 {
@@ -661,9 +627,9 @@ int geomlib_atlas_segment_mesh(
     switch (params->segmentation) {
         case GEOMLIB_ATLAS_SEG_NORMAL_CLUSTER:
         case GEOMLIB_ATLAS_SEG_AUTO:
-            return segment_by_normals(mesh, params, atlas);
+            return segment_by_normals(mesh, params, false, atlas);
         case GEOMLIB_ATLAS_SEG_PLANARITY:
-            return segment_by_planarity(mesh, params, atlas);
+            return segment_by_normals(mesh, params, true, atlas);
         case GEOMLIB_ATLAS_SEG_DISTORTION:
             return segment_by_distortion(mesh, params, atlas);
 

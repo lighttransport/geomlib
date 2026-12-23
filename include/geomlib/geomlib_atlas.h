@@ -16,7 +16,8 @@ extern "C" {
 /* Chart segmentation methods */
 typedef enum geomlib_atlas_segmentation {
     GEOMLIB_ATLAS_SEG_AUTO,           /* Automatic based on curvature/boundaries */
-    GEOMLIB_ATLAS_SEG_PLANARITY,      /* Segment by planarity */
+    GEOMLIB_ATLAS_SEG_PLANARITY,      /* Nearly flat charts: see
+                                       * geomlib_atlas_segment_mesh */
     GEOMLIB_ATLAS_SEG_NORMAL_CLUSTER, /* Segment by normal clustering */
     GEOMLIB_ATLAS_SEG_DISTORTION      /* Segment by parameterization distortion */
 } geomlib_atlas_segmentation;
@@ -105,6 +106,12 @@ int geomlib_generate_atlas(
 
 /* Chart segmentation - segment mesh into charts. Every triangle ends up in
  * exactly one chart. Charts already in `atlas` are replaced. Takes about linear time.
+ * - AUTO, NORMAL_CLUSTER: triangles connected by edges whose normal is within
+ *   normal_threshold of that of the first triangle of the chart.
+ * - PLANARITY: in addition, less than 90 degrees from it, and with all corners within 1%
+ *   of the bounding box diagonal of its plane. Such charts always have a boundary and
+ *   are hardly stretched, but curved surfaces get many: about 200 for a sphere.
+ * - DISTORTION: triangles of similar anisotropy, connected or not.
  * Returns GEOMLIB_MESH_ERROR_INVALID if an index is out of range. */
 int geomlib_atlas_segment_mesh(
     const geomlib_trimesh *mesh,

@@ -141,9 +141,94 @@ static int test_reference_charts() {
     return 0;
 }
 
+/* Planarity charts are connected, lie close to a plane and always unfold, also those of
+ * closed, separate, doubled and entangled triangles. */
+static int test_planarity() {
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 9, 9);
+    for (int kind = 0; kind < 26; ++kind) {
+        geomlib_trimesh m;
+        size_t least = 1, most = SIZE_MAX;
+        if (kind == 0) { geomlib_create_sphere(&m, 1.0f, 64, 33); least = 58; most = 300; }
+        else if (kind == 1) {
+            geomlib_create_box(&m, 4.0f, 1.0f, 0.3f);
+            geomlib_remove_duplicate_vertices(&m, 1e-5f);
+            least = most = 6;
+        } else if (kind == 2) { geomlib_create_plane(&m, 1.0f, 1.0f, 20); most = 1; }
+        else if (kind == 3) {
+            /* Coplanar, but not connected. */
+            geomlib_trimesh_init(&m, 2100, 700);
+            for (uint32_t i = 0; i < 700; ++i) {
+                float x = 2.0f * (float)i;
+                geomlib_trimesh_add_vertex(&m, {x, 0, 0}, nullptr, nullptr);
+                geomlib_trimesh_add_vertex(&m, {x + 1, 0, 0}, nullptr, nullptr);
+                geomlib_trimesh_add_vertex(&m, {x, 1, 0}, nullptr, nullptr);
+                geomlib_trimesh_add_triangle(&m, 3 * i, 3 * i + 1, 3 * i + 2);
+            }
+            least = most = 700;
+        } else if (kind == 4) {
+            /* Every triangle twice: no edge of the square has a single one. */
+            m = make_square(1.0f, 1.0f);
+            geomlib_trimesh_add_triangle(&m, 0, 1, 2);
+            geomlib_trimesh_add_triangle(&m, 0, 2, 3);
+            least = 2;
+        } else {
+            geomlib_trimesh_init(&m, 12, 40);
+            for (int i = 0; i < 12; ++i)
+                geomlib_trimesh_add_vertex(&m, {geomlib_pcg32_nextf(&rng), geomlib_pcg32_nextf(&rng),
+                                                (float)(kind % 3) * 0.1f * geomlib_pcg32_nextf(&rng)}, nullptr, nullptr);
+            for (int i = 0; i < 40; ++i) {
+                uint32_t v[3];
+                for (uint32_t &x : v) x = geomlib_pcg32_next(&rng) % 12;
+                geomlib_trimesh_add_triangle(&m, v[0], v[1], v[2]);
+            }
+        }
+        const geomlib_aabb box = geomlib_trimesh_compute_aabb(&m);
+        const float distance = 0.0101f * geomlib_vec3_length(geomlib_vec3_sub(box.max, box.min));
+        geomlib_atlas_params params = geomlib_atlas_params_default();
+        params.segmentation = GEOMLIB_ATLAS_SEG_PLANARITY;
+        if (kind % 2) params.normal_threshold = 180.0f;
+        geomlib_atlas a = geomlib_atlas_create(1);
+        CHECK(geomlib_generate_atlas(&m, &params, &a) == GEOMLIB_MESH_SUCCESS, "a planarity atlas always succeeds");
+        CHECK(a.chart_count >= least && a.chart_count <= most, "number of planarity charts");
+        std::vector<int> uses(m.triangle_count, 0);
+        for (size_t c = 0; c < a.chart_count; ++c) {
+            const geomlib_atlas_chart &chart = a.charts[c];
+            const geomlib_vec3 normal = geomlib_trimesh_triangle_normal(&m, chart.triangles[0]);
+            const geomlib_vec3 origin = m.vertices[m.indices[chart.triangles[0] * 3]];
+            for (size_t t = 0; t < chart.triangle_count; ++t) {
+                uses[chart.triangles[t]]++;
+                bool joined = t == 0;
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t v = m.indices[chart.triangles[t] * 3 + k], w = m.indices[chart.triangles[t] * 3 + (k + 1) % 3];
+                    CHECK(std::fabs(geomlib_vec3_dot(geomlib_vec3_sub(m.vertices[v], origin), normal)) <= distance,
+                          "charts lie close to a plane");
+                    for (size_t o = 0; o < t && !joined; ++o)
+                        for (int j = 0; j < 3; ++j) {
+                            uint32_t x = m.indices[chart.triangles[o] * 3 + j], y = m.indices[chart.triangles[o] * 3 + (j + 1) % 3];
+                            if (x == w && y == v) joined = true;
+                        }
+                }
+                CHECK(joined, "charts are connected across edges");
+            }
+        }
+        for (int n : uses) CHECK(n == 1, "every triangle is in exactly one planarity chart");
+        for (size_t v = 0; v < a.uv_count; ++v)
+            CHECK(a.uvs[v].x >= -1e-5f && a.uvs[v].x <= 1.00001f && a.uvs[v].y >= -1e-5f && a.uvs[v].y <= 1.00001f,
+                  "planarity UVs lie in the unit square");
+        if (kind < 5) {
+            std::printf("  planarity shape %d: %zu charts, max stretch %.3f\n", kind, a.chart_count, a.max_stretch);
+            CHECK(a.max_stretch < 1.02f, "planarity charts are hardly stretched");
+        }
+        geomlib_atlas_free(&a);
+        geomlib_trimesh_free(&m);
+    }
+    return 0;
+}
+
 int main() {
     std::printf("=== Atlas Test Suite ===\n\n");
-    if (test_reference_charts()) return 1;
+    if (test_reference_charts() || test_planarity()) return 1;
 
     geomlib_trimesh isometric = make_square(1.0f, 1.0f);
     geomlib_atlas atlas = make_atlas_for_all_triangles(&isometric);
