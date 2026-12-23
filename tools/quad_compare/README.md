@@ -73,6 +73,11 @@ open output), `TOPOLOGY`, `SIZE` (the number of quads is off by more than a thir
 `SKEWED` (corners more than 15 degrees off on average), and `NARROW` for tubes with too
 little room for the requested size.
 
+Input with a boundary has more columns and flags: `COVER` (the area is off by more than
+3%), `GAP` (the boundaries are more than 0.15 quads apart), `LOOPS` (the number of holes
+changed), `CORNERS` (a sharp corner of the input has no vertex), `JACOBIAN` (minimum
+scaled Jacobian of 0.2 or less) and `PAIRED` (the result of the pairing method).
+
 ## Semantics of each baseline
 
 | Baseline | Output | Comparison class |

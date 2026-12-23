@@ -11,6 +11,11 @@
  *
  * `want` is area / size^2, the number of quads that the requested size asks for. `dev` is
  * the mean deviation of the corners from 90 degrees. `hash` covers all output bytes.
+ *
+ * Input with a boundary also gets: `cover`, the area of the output against the input;
+ * `gap`, the largest distance between the two boundaries in quad sizes; `loops`, the
+ * boundary loops of the output and of the input; `lost`, the input corners (under 135 or
+ * over 225 degrees) without an output vertex. PAIRED marks the result of the pairing method.
  */
 #include <geomlib/geomlib_mesh.h>
 #include <geomlib/geomlib_quadremesh.h>
@@ -46,6 +51,7 @@ struct Case {
 
 struct Totals {
     int runs = 0, failed = 0, open = 0, wrong_topology = 0, wrong_size = 0, skewed = 0, narrow = 0;
+    int paired = 0, uncovered = 0, gap = 0, corners = 0, flat = 0;
     double seconds = 0.0, slowest = 0.0;
 };
 
@@ -231,6 +237,187 @@ Mesh grid(int nu, int nv, bool wrap, const std::function<geomlib_vec3(double, do
     return m;
 }
 
+/* The grid without the cells whose center fails `keep`. */
+Mesh cut_out(const Mesh &in, const std::function<bool(geomlib_vec3)> &keep) {
+    Mesh m;
+    std::vector<uint32_t> id(in.v.size(), UINT32_MAX);
+    for (size_t t = 0; t + 5 < in.f.size(); t += 6) { /* two triangles per cell: a b c, a c d */
+        geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(in.v[in.f[t]], in.v[in.f[t + 2]]), 0.5f);
+        if (!keep(c)) continue;
+        for (size_t k = t; k < t + 6; ++k) {
+            uint32_t v = in.f[k];
+            if (id[v] == UINT32_MAX) { id[v] = (uint32_t)m.v.size(); m.v.push_back(in.v[v]); }
+            m.f.push_back(id[v]);
+        }
+    }
+    return m;
+}
+
+Mesh flat_grid(int n, double size) {
+    return grid(n, n, false, [size](double u, double v) {
+        return geomlib_vec3_create((float)(size * u), (float)(size * v), 0.0f); });
+}
+
+/* Plate with round holes: the cells inside are removed and the rim is moved onto the circle. */
+Mesh plate_with_holes(int n, const std::vector<std::pair<double, double>> &at, double r) {
+    auto dist = [&](geomlib_vec3 p, size_t k) { return std::hypot(p.x - at[k].first, p.y - at[k].second); };
+    Mesh m = cut_out(flat_grid(n, 1.0), [&](geomlib_vec3 c) {
+        for (size_t k = 0; k < at.size(); ++k) if (dist(c, k) < r) return false;
+        return true; });
+    for (geomlib_vec3 &p : m.v)
+        for (size_t k = 0; k < at.size(); ++k) {
+            double d = dist(p, k);
+            if (d < r + 0.71 / n && d > 1e-9) {
+                p.x = (float)(at[k].first + (p.x - at[k].first) * r / d);
+                p.y = (float)(at[k].second + (p.y - at[k].second) * r / d);
+            }
+        }
+    return m;
+}
+
+/* Disk of rings around a center vertex; `at(u, r)` with u and r in 0..1. */
+Mesh polar(int n, int rings, const std::function<geomlib_vec3(double, double)> &at) {
+    Mesh m;
+    m.v.push_back(at(0, 0));
+    for (int r = 1; r <= rings; ++r)
+        for (int i = 0; i < n; ++i) m.v.push_back(at((double)i / n, (double)r / rings));
+    auto id = [n](int r, int i) { return (uint32_t)(1 + (r - 1) * n + i % n); };
+    for (int i = 0; i < n; ++i)
+        for (uint32_t k : {0u, id(1, i), id(1, i + 1)}) m.f.push_back(k);
+    for (int r = 1; r < rings; ++r)
+        for (int i = 0; i < n; ++i)
+            for (uint32_t k : {id(r, i), id(r + 1, i), id(r + 1, i + 1), id(r, i), id(r + 1, i + 1), id(r, i + 1)})
+                m.f.push_back(k);
+    return m;
+}
+
+Mesh polygon(int sides, int per_side, int rings) {
+    return polar(sides * per_side, rings, [sides](double u, double r) {
+        double t = u * sides, k = std::floor(t), w = t - k, a = 2 * kPi * k / sides, b = 2 * kPi * (k + 1) / sides;
+        return geomlib_vec3_create((float)(r * ((1 - w) * std::cos(a) + w * std::cos(b))),
+                                   (float)(r * ((1 - w) * std::sin(a) + w * std::sin(b))), 0.0f);
+    });
+}
+
+/* The mesh without the triangles whose center lies within r of one of the points. */
+Mesh punched(const Mesh &in, const std::vector<geomlib_vec3> &at, float r) {
+    Mesh m;
+    std::vector<uint32_t> id(in.v.size(), UINT32_MAX);
+    for (size_t t = 0; t < in.f.size(); t += 3) {
+        geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(in.v[in.f[t]], in.v[in.f[t + 1]]),
+                                                           in.v[in.f[t + 2]]), 1.0f / 3.0f);
+        bool cut = false;
+        for (geomlib_vec3 p : at) cut = cut || geomlib_vec3_length(geomlib_vec3_sub(c, p)) < r;
+        if (cut) continue;
+        for (size_t k = t; k < t + 3; ++k) {
+            uint32_t v = in.f[k];
+            if (id[v] == UINT32_MAX) { id[v] = (uint32_t)m.v.size(); m.v.push_back(in.v[v]); }
+            m.f.push_back(id[v]);
+        }
+    }
+    return m;
+}
+
+/* Square with a cut from the middle of one side to the center. */
+Mesh slit(int n) {
+    Mesh m = flat_grid(n, 1.0);
+    const int row = n / 2;
+    for (int i = 0; i < n / 2; ++i) {
+        uint32_t v = (uint32_t)(row * (n + 1) + i), copy = (uint32_t)m.v.size();
+        m.v.push_back(m.v[v]);
+        for (size_t k = (size_t)row * (size_t)n * 6; k < m.f.size(); ++k) if (m.f[k] == v) m.f[k] = copy;
+    }
+    return m;
+}
+
+Mesh moebius(int nu, int nv) {
+    Mesh m = grid(nu, nv, false, [](double u, double v) {
+        double a = 2 * kPi * u, w = 0.6 * (v - 0.5), r = 1 + w * std::cos(0.5 * a);
+        return geomlib_vec3_create((float)(r * std::cos(a)), (float)(r * std::sin(a)), (float)(w * std::sin(0.5 * a)));
+    });
+    for (uint32_t &k : m.f)
+        if (k % (uint32_t)(nu + 1) == (uint32_t)nu)
+            k = (uint32_t)(nv - (int)(k / (uint32_t)(nu + 1))) * (uint32_t)(nu + 1);
+    return m;
+}
+
+/* Interior vertices of a flat grid moved at random. */
+Mesh shaken(int n) {
+    Mesh m = flat_grid(n, 1.0);
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 5u, 3u);
+    for (geomlib_vec3 &p : m.v) {
+        float dx = (float)(geomlib_pcg32_nextd(&rng) - 0.5), dy = (float)(geomlib_pcg32_nextd(&rng) - 0.5);
+        if (p.x > 0.0f && p.x < 1.0f) p.x += 0.5f * dx / (float)n;
+        if (p.y > 0.0f && p.y < 1.0f) p.y += 0.5f * dy / (float)n;
+    }
+    return m;
+}
+
+struct Rim {
+    std::vector<std::pair<uint32_t, uint32_t>> edges;
+    int loops = 0;
+};
+
+/* Edges with one face, and their connected groups. */
+Rim rim(const uint32_t *f, size_t faces, int corners, size_t vertices) {
+    std::vector<std::pair<uint32_t, uint32_t>> e;
+    for (size_t i = 0; i < faces; ++i)
+        for (int k = 0; k < corners; ++k) {
+            uint32_t a = f[i * (size_t)corners + (size_t)k], b = f[i * (size_t)corners + (size_t)((k + 1) % corners)];
+            e.push_back({std::min(a, b), std::max(a, b)});
+        }
+    std::sort(e.begin(), e.end());
+    Rim out;
+    std::vector<uint32_t> up(vertices);
+    for (size_t i = 0; i < vertices; ++i) up[i] = (uint32_t)i;
+    auto root = [&](uint32_t v) { while (up[v] != v) v = up[v] = up[up[v]]; return v; };
+    std::vector<uint8_t> on(vertices, 0);
+    for (size_t i = 0, j; i < e.size(); i = j) {
+        for (j = i; j < e.size() && e[j] == e[i]; ++j) {}
+        if (j - i != 1) continue;
+        out.edges.push_back(e[i]);
+        on[e[i].first] = on[e[i].second] = 1;
+        up[root(e[i].first)] = root(e[i].second);
+    }
+    for (size_t i = 0; i < vertices; ++i) out.loops += on[i] && root((uint32_t)i) == i;
+    return out;
+}
+
+/* Largest distance of the vertices and edge centers of rim a from rim b. */
+double rim_distance(const Rim &a, const geomlib_vec3 *va, const Rim &b, const geomlib_vec3 *vb) {
+    double worst = 0.0;
+    for (const auto &e : a.edges)
+        for (geomlib_vec3 p : {va[e.first], va[e.second], geomlib_vec3_mul(geomlib_vec3_add(va[e.first], va[e.second]), 0.5f)}) {
+            double best = 1e30;
+            for (const auto &g : b.edges) {
+                geomlib_vec3 d = geomlib_vec3_sub(vb[g.second], vb[g.first]), w = geomlib_vec3_sub(p, vb[g.first]);
+                double l = geomlib_vec3_dot(d, d), t = l > 0.0 ? geomlib_vec3_dot(d, w) / l : 0.0;
+                t = std::max(0.0, std::min(1.0, t));
+                best = std::min(best, (double)geomlib_vec3_length(geomlib_vec3_sub(w, geomlib_vec3_mul(d, (float)t))));
+            }
+            worst = std::max(worst, best);
+        }
+    return worst;
+}
+
+/* Boundary vertices with an angle under 135 or over 225 degrees. */
+std::vector<uint32_t> sharp_corners(const Mesh &m, const Rim &r) {
+    std::vector<double> sum(m.v.size(), 0.0);
+    std::vector<uint8_t> on(m.v.size(), 0);
+    std::vector<uint32_t> out;
+    for (const auto &e : r.edges) on[e.first] = on[e.second] = 1;
+    for (size_t t = 0; t < m.f.size(); t += 3)
+        for (size_t k = 0; k < 3; ++k) {
+            geomlib_vec3 o = m.v[m.f[t + k]], a = geomlib_vec3_sub(m.v[m.f[t + (k + 1) % 3]], o);
+            geomlib_vec3 b = geomlib_vec3_sub(m.v[m.f[t + (k + 2) % 3]], o);
+            sum[m.f[t + k]] += std::atan2(geomlib_vec3_length(geomlib_vec3_cross(a, b)), geomlib_vec3_dot(a, b));
+        }
+    for (size_t v = 0; v < sum.size(); ++v)
+        if (on[v] && std::fabs(sum[v] - kPi) > 0.25 * kPi + 1e-4) out.push_back((uint32_t)v);
+    return out;
+}
+
 uint64_t hash_bytes(uint64_t h, const void *data, size_t n) {
     const unsigned char *p = (const unsigned char *)data;
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
@@ -291,6 +478,37 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
     h = hash_bytes(h, q.quads, q.quad_count * 4 * sizeof(uint32_t));
     h = hash_bytes(h, q.triangles, q.triangle_count * 3 * sizeof(uint32_t));
 
+    double cover = 0.0, gap = 0.0;
+    int loops_in = 0, loops_out = 0, lost = 0;
+    bool paired = false;
+    if (!closed && valid) {
+        const Rim ri = rim(m.f.data(), m.f.size() / 3, 3, m.v.size()), ro = rim(q.quads, q.quad_count, 4, q.vertex_count);
+        loops_in = ri.loops;
+        loops_out = ro.loops;
+        gap = ro.edges.empty() || ri.edges.empty() ? 99.0 :
+              std::max(rim_distance(ri, m.v.data(), ro, q.vertices), rim_distance(ro, q.vertices, ri, m.v.data())) / size;
+        for (size_t i = 0; i < q.quad_count; ++i) {
+            geomlib_vec3 k[4];
+            for (size_t j = 0; j < 4; ++j) k[j] = q.vertices[q.quads[4 * i + j]];
+            cover += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(k[2], k[0]), geomlib_vec3_sub(k[3], k[1])));
+        }
+        cover /= area;
+        for (uint32_t v : sharp_corners(m, ri)) {
+            float best = 1e30f;
+            for (size_t i = 0; i < q.vertex_count; ++i)
+                best = std::min(best, geomlib_vec3_length(geomlib_vec3_sub(q.vertices[i], m.v[v])));
+            lost += best > 1e-3 * size;
+        }
+        geomlib_quadremesh_params pp = geomlib_quadremesh_params_default();
+        geomlib_quadmesh w;
+        std::memset(&w, 0, sizeof(w));
+        pp.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+        pp.target_edge_length = 2.0f * (float)size;
+        if (geomlib_remesh_to_quads(&in, &pp, &w) == GEOMLIB_MESH_SUCCESS)
+            paired = w.quad_count == q.quad_count && w.vertex_count == q.vertex_count;
+        geomlib_quadmesh_free(&w);
+    }
+
     const double ratio = (double)q.quad_count / want;
     Totals &sum = totals[c.group + (closed ? "" : " (open input)") + (p5 ? " p5" : "") + (miq ? " miq" : " field")];
     std::string notes;
@@ -306,6 +524,14 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
             if (c.around > 0.0 && fit < 3.5) { sum.narrow++; notes += " NARROW"; }
             else { sum.skewed++; notes += " SKEWED"; }
         }
+        if (!closed) {
+            if (paired) { sum.paired++; notes += " PAIRED"; }
+            if (loops_in != loops_out && st.euler_characteristic == chi) { sum.wrong_topology++; notes += " LOOPS"; }
+            if (cover < 0.97 || cover > 1.03) { sum.uncovered++; notes += " COVER"; }
+            if (gap > 0.15) { sum.gap++; notes += " GAP"; }
+            if (lost) { sum.corners++; notes += " CORNERS"; }
+            if (!(st.min_scaled_jacobian > 0.2f)) { sum.flat++; notes += " JACOBIAN"; }
+        }
     }
     std::printf("%-26s %-5s p5=%d rc=%d tri=%zu want=%.0f Q=%zu T=%zu ratio=%.2f chi=%d/%d bnd=%zu irr=%zu "
                 "angles=%.0f..%.0f dev=%.1f jac=%.3f/%.3f hash=%016llx",
@@ -314,6 +540,7 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
                 st.min_angle, st.max_angle, st.mean_angle_deviation, st.min_scaled_jacobian,
                 st.mean_scaled_jacobian, (unsigned long long)h);
     if (c.around > 0.0) std::printf(" fit=%.1f", fit);
+    if (!closed) std::printf(" cover=%.3f gap=%.2f loops=%d/%d lost=%d", cover, gap, loops_out, loops_in, lost);
     if (timing) std::printf(" time=%.3f", sec);
     std::printf("%s\n", notes.c_str());
     std::fflush(stdout);
@@ -420,6 +647,63 @@ std::vector<Case> make_cases(int tori) {
                                        (float)(std::sin(t) * std::sin(2 * kPi * u)));
         });
     });
+    const std::vector<std::pair<double, double>> one = {{0.5, 0.5}}, four = {{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}};
+    auto box = [](geomlib_vec3 c, double x, double y, double h) { return std::fabs(c.x - x) < h && std::fabs(c.y - y) < h; };
+    const std::vector<Shape> sheets = {
+        {"L-shape", [] { return cut_out(flat_grid(16, 1.0), [](geomlib_vec3 c) { return c.x < 0.5f || c.y < 0.5f; }); }},
+        {"square-hole", [=] { return cut_out(flat_grid(24, 1.0), [=](geomlib_vec3 c) { return !box(c, 0.5, 0.5, 0.125); }); }},
+        {"annulus", [] { return grid(40, 9, true, [](double u, double v) {
+            double r = 1 - 0.65 * v;
+            return geomlib_vec3_create((float)(r * std::cos(2 * kPi * u)), (float)(r * std::sin(2 * kPi * u)), 0.0f); }); }},
+        {"disk", [] { return polar(36, 9, [](double u, double r) {
+            return geomlib_vec3_create((float)(r * std::cos(2 * kPi * u)), (float)(r * std::sin(2 * kPi * u)), 0.0f); }); }},
+        {"half-sphere", [] { return polar(40, 10, [](double u, double r) {
+            double t = 0.5 * kPi * r;
+            return geomlib_vec3_create((float)(std::sin(t) * std::cos(2 * kPi * u)),
+                                       (float)(std::sin(t) * std::sin(2 * kPi * u)), (float)std::cos(t)); }); }},
+        {"torus-hole", [] { return punched(plain_torus(40, 20, 0.4), {geomlib_vec3_create(1.4f, 0, 0)}, 0.35f); }}};
+    for (const Shape &s : sheets)
+        for (int k = 0; k < 3; ++k) {
+            auto make = s.make;
+            add("open", std::string(s.name) + (k ? "@" + std::to_string(k) : ""), [=]() {
+                if (k == 0) return make();
+                return placed(make(), k == 1 ? 0.7 : 2.5, k == 1 ? 0.4 : 1.1, k == 1 ? 0.9 : 2.2, k == 1 ? 1.0 : 7.5,
+                              geomlib_vec3_create(k == 2 ? 3.0f : 0.0f, k == 2 ? -2.0f : 0.0f, 0.0f));
+            });
+        }
+    add("open", "two-square-holes", [=] { return cut_out(flat_grid(32, 1.0), [=](geomlib_vec3 c) {
+        return !box(c, 0.25, 0.5, 0.09) && !box(c, 0.75, 0.5, 0.09); }); });
+    add("open", "T-shape", [] { return cut_out(flat_grid(18, 1.0), [](geomlib_vec3 c) {
+        return c.y > 0.66f || std::fabs(c.x - 0.5f) < 0.17f; }); });
+    add("open", "triangle", [] { return polygon(3, 10, 9); });
+    add("open", "pentagon", [] { return polygon(5, 8, 9); });
+    add("open", "hexagon", [] { return polygon(6, 7, 9); });
+    add("open", "octagon", [] { return polygon(8, 5, 9); });
+    add("open", "widening-tube", [] { return grid(40, 14, true, [](double u, double v) {
+        double r = 0.2 + 0.6 * v;
+        return geomlib_vec3_create((float)(r * std::cos(2 * kPi * u)), (float)(r * std::sin(2 * kPi * u)), (float)(1.2 * v)); }); });
+    add("open", "round-hole", [=] { return plate_with_holes(24, one, 0.2); });
+    add("open", "four-round-holes", [=] { return plate_with_holes(40, four, 0.1); });
+    add("open", "small-round-holes", [=] { return plate_with_holes(24, four, 0.07); });
+    add("open", "jagged-disk", [] { return cut_out(flat_grid(24, 1.0), [](geomlib_vec3 c) {
+        return std::hypot(c.x - 0.5, c.y - 0.5) < 0.45; }); });
+    add("open", "slit", [] { return slit(16); });
+    add("open", "shaken-plane", [] { return shaken(16); });
+    add("open", "plane-coarse", [] { return flat_grid(3, 1.0); });
+    add("open", "two-triangles", [] { return flat_grid(1, 1.0); });
+    add("open", "strip", [] { return grid(20, 1, false, [](double u, double v) {
+        return geomlib_vec3_create((float)u, (float)(0.05 * v), 0.0f); }); });
+    add("open", "long-strip", [] { return grid(48, 4, false, [](double u, double v) {
+        return geomlib_vec3_create((float)(3 * std::cos(2 * u)), (float)(3 * std::sin(2 * u)), (float)(0.5 * v)); }); });
+    add("open", "tube-coarse", [] { return grid(8, 3, true, [](double u, double v) {
+        return geomlib_vec3_create((float)(0.4 * std::cos(2 * kPi * u)), (float)(0.4 * std::sin(2 * kPi * u)), (float)v); }); });
+    add("open", "disk-coarse", [] { return polar(8, 2, [](double u, double r) {
+        return geomlib_vec3_create((float)(r * std::cos(2 * kPi * u)), (float)(r * std::sin(2 * kPi * u)), 0.0f); }); });
+    add("open", "moebius", [] { return moebius(48, 6); });
+    add("open", "sphere-3-holes", [] { return punched(sphere(40, 20), {geomlib_vec3_create(1, 0, 0),
+        geomlib_vec3_create(-0.5f, 0.0f, 0.866f), geomlib_vec3_create(-0.5f, 0.0f, -0.866f)}, 0.4f); });
+    add("open", "genus2-hole", [] { return punched(ring_chain(2, 30), {geomlib_vec3_create(1.8f, 0.0f, 0.0f)}, 0.4f); });
+    add("open", "two-sheets", [] { return joined(flat_grid(12, 1.0), flat_grid(12, 1.0), 2.0f); });
     return out;
 }
 
@@ -461,6 +745,8 @@ int main(int argc, char **argv) {
         const Totals &s = t.second;
         std::printf("TOTAL %-30s runs=%d failed=%d open=%d topology=%d size=%d skewed=%d narrow=%d", t.first.c_str(),
                     s.runs, s.failed, s.open, s.wrong_topology, s.wrong_size, s.skewed, s.narrow);
+        if (t.first.find("(open input)") != std::string::npos)
+            std::printf(" paired=%d cover=%d gap=%d corners=%d jacobian=%d", s.paired, s.uncovered, s.gap, s.corners, s.flat);
         if (timing) std::printf(" time=%.1f slowest=%.1f", s.seconds, s.slowest);
         std::printf("\n");
     }
