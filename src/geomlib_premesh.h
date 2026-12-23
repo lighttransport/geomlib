@@ -1,6 +1,6 @@
 /*
  * geomlib - Internal whole-mesh split / collapse / flip sweeps, used by the
- * quad pairing pipeline's pre-remesh and by ACVD remeshing.
+ * quad pairing pipeline's pre-remesh, by ACVD and by anisotropic remeshing.
  *
  * Not part of the public API. Unlike geomlib_refine_edges() and
  * geomlib_coarsen_edges(), which perform one operation per pass, every sweep
@@ -11,6 +11,7 @@
 #define GEOMLIB_PREMESH_H
 
 #include "geomlib/geomlib_mesh.h"
+#include "geomlib/geomlib_metric.h"
 
 typedef struct geomlib_premesh_params {
     float target_edge_length;
@@ -25,6 +26,30 @@ typedef struct geomlib_premesh_params {
  * but its contents are unspecified. */
 int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
                               const geomlib_premesh_params *params);
+
+/* What the input surface says at a point of it. */
+typedef struct geomlib_premesh_site {
+    geomlib_metric3 metric;
+    geomlib_vec3 normal;      /* zero where it is not defined, as on a sharp edge */
+} geomlib_premesh_site;
+
+/* Metric in which edges are measured, and the surface to stay on. The arrays
+ * come from malloc; the remesher grows them and the caller frees them. */
+typedef struct geomlib_premesh_field {
+    geomlib_premesh_site *site;  /* one per vertex */
+    uint8_t *sharp;              /* one per corner: is the edge to the next one sharp? */
+    /* Move p to the closest point of the input surface and describe that point. */
+    void (*project)(const void *ctx, geomlib_vec3 *p, geomlib_premesh_site *site);
+    const void *ctx;
+} geomlib_premesh_field;
+
+/* Remesh in place toward edges of metric length 1 by rounds of splitting (above
+ * 1.33), collapsing (below 0.8), flipping and smoothing. The length of an edge
+ * is the mean over the metrics of its ends. Sharp edges and boundaries keep
+ * their shape: vertices move along straight parts only. Topology is kept. Input
+ * rules and failures are those of geomlib_premesh_split(). */
+int geomlib_premesh_metric(geomlib_trimesh *mesh, geomlib_premesh_field *field,
+                           int iterations, size_t max_triangles);
 
 /* The three functions below need every face to have three distinct, in-range
  * vertices, and expect no normals or texture coordinates. */

@@ -3,8 +3,8 @@
  *
  * Clean-room implementation of the split / collapse / flip loop described in
  * Botsch and Kobbelt, "A Remeshing Approach to Multiresolution Modeling",
- * SGP 2004, with creases and boundaries kept in place. There is no tangential
- * smoothing here; the quad pipeline relaxes its own output.
+ * SGP 2004, with creases and boundaries kept in place. Only the variant that
+ * measures in a metric also smooths; the quad pipeline relaxes its own output.
  *
  * Each sweep rebuilds the edge table once and applies operations that do not
  * touch each other, so a sweep costs O(T log T) and the number of sweeps grows
@@ -13,6 +13,7 @@
 
 #include "geomlib_premesh.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #define PM_NONE UINT32_MAX
 #define PM_MAX_SWEEPS 64
 #define PM_FLIP_SWEEPS 12
+#define PM_MIN_AREA 1e-5   /* least 2 * metric area of a face */
 
 /* One record per undirected edge; its incident faces are
  * corner_tri[first .. first + count). */
@@ -94,6 +96,25 @@ static float pm_len(const geomlib_trimesh *m, uint32_t a, uint32_t b)
     return isfinite(l) ? l : 0.0f;
 }
 
+typedef geomlib_premesh_site pm_site;
+
+static double pm_dot_metric(const geomlib_metric3 *g, geomlib_vec3 u, geomlib_vec3 v)
+{
+    double x = v.x, y = v.y, z = v.z;
+    return u.x * (g->m[0][0] * x + g->m[0][1] * y + g->m[0][2] * z) +
+           u.y * (g->m[1][0] * x + g->m[1][1] * y + g->m[1][2] * z) +
+           u.z * (g->m[2][0] * x + g->m[2][1] * y + g->m[2][2] * z);
+}
+
+/* Length of d: the mean over the metrics of its two ends, or 0 when it is not
+ * finite, as in pm_len(). */
+static float pm_metric_len(const pm_site *r, const pm_site *s, geomlib_vec3 d)
+{
+    float l = (float)(0.5 * (sqrt(fmax(0.0, pm_dot_metric(&r->metric, d, d))) +
+                             sqrt(fmax(0.0, pm_dot_metric(&s->metric, d, d)))));
+    return isfinite(l) ? l : 0.0f;
+}
+
 static uint32_t pm_opposite(const uint32_t *f, uint32_t a, uint32_t b)
 {
     int k;
@@ -111,8 +132,21 @@ static void pm_topo_free(pm_topo *tp)
     memset(tp, 0, sizeof(*tp));
 }
 
-/* Edge table, crease flags and vertex rings of the current mesh. */
-static int pm_topo_build(pm_topo *tp, const geomlib_trimesh *m, float crease_cos)
+/* The corner of f that starts the edge between a and b, in either direction. */
+static int pm_edge_corner(const uint32_t *f, uint32_t a, uint32_t b)
+{
+    int k;
+    for (k = 0; k < 2; ++k) {
+        uint32_t u = f[k], v = f[k + 1];
+        if ((u == a && v == b) || (u == b && v == a)) return k;
+    }
+    return 2;
+}
+
+/* Edge table, crease flags and vertex rings of the current mesh. With a field,
+ * lengths are metric and creases are the edges marked sharp. */
+static int pm_topo_build(pm_topo *tp, const geomlib_trimesh *m, float crease_cos,
+                         geomlib_premesh_field *fd)
 {
     size_t T = m->triangle_count, V = m->vertex_count, nc = 3 * T, i, n = 0;
     pm_corner *cs = (pm_corner *)malloc(nc * sizeof(pm_corner));
@@ -171,9 +205,27 @@ static int pm_topo_build(pm_topo *tp, const geomlib_trimesh *m, float crease_cos
         e->b = cs[i].b;
         e->first = (uint32_t)i;
         e->count = (uint32_t)(j - i);
-        e->len = pm_len(m, e->a, e->b);
+        if (fd) {
+            /* Rounded, so that edges of equal length stay equal in a turned mesh. */
+            float l = pm_metric_len(&fd->site[e->a], &fd->site[e->b],
+                                    geomlib_vec3_sub(m->vertices[e->a], m->vertices[e->b]));
+            e->len = l < 1024.0f ? floorf(l * 4096.0f + 0.5f) / 4096.0f : l;
+        } else {
+            e->len = pm_len(m, e->a, e->b);
+        }
         e->crease = e->count != 2;
-        if (e->count == 2 && crease_cos > -1.0f) {
+        if (fd) {
+            size_t c;
+            uint8_t sharp = 0;
+            for (c = i; c < j; ++c)
+                sharp |= fd->sharp[3 * (size_t)cs[c].tri + (size_t)pm_edge_corner(
+                             &m->indices[3 * (size_t)cs[c].tri], e->a, e->b)];
+            /* A collapse can lay a sharp edge on a smooth one: mark both sides. */
+            for (c = i; sharp && c < j; ++c)
+                fd->sharp[3 * (size_t)cs[c].tri + (size_t)pm_edge_corner(
+                              &m->indices[3 * (size_t)cs[c].tri], e->a, e->b)] = 1;
+            e->crease |= sharp;
+        } else if (e->count == 2 && crease_cos > -1.0f) {
             geomlib_vec3 n0 = pm_tri_normal(m, cs[i].tri);
             geomlib_vec3 n1 = pm_tri_normal(m, cs[i + 1].tri);
             float l = geomlib_vec3_length(n0) * geomlib_vec3_length(n1);
@@ -186,16 +238,109 @@ static int pm_topo_build(pm_topo *tp, const geomlib_trimesh *m, float crease_cos
     return GEOMLIB_MESH_SUCCESS;
 }
 
+static int pm_field_grow(geomlib_premesh_field *fd, size_t vertices, size_t triangles)
+{
+    pm_site *site;
+    uint8_t *sharp;
+    if (vertices > SIZE_MAX / sizeof(*site) || triangles > SIZE_MAX / 3) return 0;
+    site = (pm_site *)realloc(fd->site, vertices * sizeof(*site));
+    if (site) fd->site = site;
+    sharp = (uint8_t *)realloc(fd->sharp, 3 * triangles);
+    if (sharp) fd->sharp = sharp;
+    return site && sharp;
+}
+
+/* May a face with the normal `after` take the place of one with `before`? It
+ * must turn by less than 45 degrees and face the way of the input surface at its
+ * corners a, b, c, unless that improves on the old face. */
+static int pm_turn_ok(geomlib_vec3 before, geomlib_vec3 after, const pm_site *a,
+                      const pm_site *b, const pm_site *c)
+{
+    const pm_site *at[3];
+    float l0 = geomlib_vec3_length(before), l1 = geomlib_vec3_length(after);
+    int k;
+    if (l0 > 0.0f && !(geomlib_vec3_dot(before, after) > 0.7f * l0 * l1)) return 0;
+    at[0] = a; at[1] = b; at[2] = c;
+    for (k = 0; k < 3; ++k) {
+        geomlib_vec3 n = at[k]->normal;
+        float d0 = geomlib_vec3_dot(before, n), d1 = geomlib_vec3_dot(after, n);
+        if (d1 < 0.2f * l1 * geomlib_vec3_length(n) && !(d1 * l0 > d0 * l1)) return 0;
+    }
+    return 1;
+}
+
+/* Twice the area of the triangle with sides u and v in the metric g. */
+static double pm_metric_area(const geomlib_metric3 *g, geomlib_vec3 u, geomlib_vec3 v)
+{
+    double uv = pm_dot_metric(g, u, v);
+    return sqrt(fmax(0.0, pm_dot_metric(g, u, u) * pm_dot_metric(g, v, v) - uv * uv));
+}
+
+/* Does the triangle with the corners f stay valid when its corner v goes to p,
+ * described by `at`? */
+static int pm_replace_ok(const geomlib_trimesh *m, const geomlib_premesh_field *fd,
+                         const uint32_t *f, uint32_t v, geomlib_vec3 p, const pm_site *at)
+{
+    const pm_site *s[3];
+    geomlib_vec3 q[3];
+    int k;
+    for (k = 0; k < 3; ++k) {
+        q[k] = f[k] == v ? p : m->vertices[f[k]];
+        s[k] = f[k] == v ? at : &fd->site[f[k]];
+    }
+    return pm_metric_area(&at->metric, geomlib_vec3_sub(q[1], q[0]),
+                          geomlib_vec3_sub(q[2], q[0])) > PM_MIN_AREA &&
+           pm_turn_ok(pm_area_normal(m->vertices[f[0]], m->vertices[f[1]], m->vertices[f[2]]),
+                      pm_area_normal(q[0], q[1], q[2]), s[0], s[1], s[2]);
+}
+
+/* A vertex to come, and the input surface there. */
+typedef struct pm_mid {
+    geomlib_vec3 p;
+    pm_site site;
+} pm_mid;
+
+/* The midpoint of e: on the edge itself if that is sharp or a boundary, else on
+ * the input surface. Returns 0 if a triangle that it divides would turn over. */
+static int pm_split_point(const geomlib_trimesh *m, const pm_topo *tp, const pm_edge *e,
+                          const geomlib_premesh_field *fd, pm_mid *mid)
+{
+    geomlib_vec3 a = m->vertices[e->a], b = m->vertices[e->b], p;
+    uint32_t j;
+    mid->p = p = geomlib_vec3_mul(geomlib_vec3_add(a, b), 0.5f);
+    fd->project(fd->ctx, &p, &mid->site);
+    if (e->crease) {
+        if (e->count != 1) mid->site.normal = geomlib_vec3_create(0, 0, 0);
+        return 1;
+    }
+    mid->p = p;
+    for (j = 0; j < e->count; ++j) {
+        const uint32_t *f = &m->indices[3 * (size_t)tp->corner_tri[e->first + j]];
+        if (!pm_replace_ok(m, fd, f, e->a, p, &mid->site) ||
+            !pm_replace_ok(m, fd, f, e->b, p, &mid->site))
+            return 0;
+    }
+    return 1;
+}
+
+/* Clear the mark of the edge between mid and c, which divides a triangle. */
+static void pm_unmark(uint8_t *sharp, const uint32_t *f, uint32_t mid, uint32_t c)
+{
+    sharp[pm_edge_corner(f, mid, c)] = 0;
+}
+
 /* Split every edge longer than max_len at its midpoint, longest first and at
  * most one per triangle and sweep. */
-int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
+static int pm_split(geomlib_trimesh *m, float max_len, size_t max_tris,
+                    geomlib_premesh_field *fd)
 {
     int sweep;
     for (sweep = 0; sweep < PM_MAX_SWEEPS; ++sweep) {
         pm_topo tp;
         uint8_t *used;
+        pm_mid *mids = NULL;
         size_t T = m->triangle_count, V = m->vertex_count, i, n = 0, nv = 0, nt = 0, w;
-        int rc = pm_topo_build(&tp, m, -2.0f);
+        int rc = pm_topo_build(&tp, m, -2.0f, fd);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
         for (i = 0; i < tp.edge_count; ++i)
             if (tp.edges[i].len > max_len) tp.edges[n++] = tp.edges[i];
@@ -205,7 +350,10 @@ int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
         }
         qsort(tp.edges, n, sizeof(pm_edge), pm_cmp_longest);
         used = (uint8_t *)calloc(T, 1);
-        if (!used) {
+        if (fd) mids = (pm_mid *)malloc((n < T ? n : T) * sizeof(pm_mid));
+        if (!used || (fd && !mids)) {
+            free(used);
+            free(mids);
             pm_topo_free(&tp);
             return GEOMLIB_MESH_ERROR_MEMORY;
         }
@@ -215,14 +363,17 @@ int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
             for (j = 0; j < e.count; ++j)
                 if (used[tp.corner_tri[e.first + j]]) break;
             if (j < e.count) continue;
+            if (fd && !pm_split_point(m, &tp, &e, fd, &mids[w])) continue;
             for (j = 0; j < e.count; ++j) used[tp.corner_tri[e.first + j]] = 1;
             tp.edges[w++] = e;
             ++nv;
             nt += e.count;
         }
         free(used);
-        if (T + nt > max_tris || V + nv >= PM_NONE) {
+        if (!w || T + nt > max_tris || V + nv >= PM_NONE) {
+            free(mids);
             pm_topo_free(&tp);
+            if (!w) break;
             return GEOMLIB_MESH_ERROR_MEMORY;
         }
         {
@@ -237,7 +388,8 @@ int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
                 m->indices = ii;
                 m->triangle_capacity = T + nt;
             }
-            if (!vv || !ii) {
+            if (!vv || !ii || (fd && !pm_field_grow(fd, V + nv, T + nt))) {
+                free(mids);
                 pm_topo_free(&tp);
                 return GEOMLIB_MESH_ERROR_MEMORY;
             }
@@ -247,36 +399,67 @@ int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
             uint32_t mid = (uint32_t)m->vertex_count++, j;
             m->vertices[mid] = geomlib_vec3_mul(
                 geomlib_vec3_add(m->vertices[e->a], m->vertices[e->b]), 0.5f);
+            if (fd) {
+                m->vertices[mid] = mids[i].p;
+                fd->site[mid] = mids[i].site;
+            }
             for (j = 0; j < e->count; ++j) {
                 uint32_t *f = &m->indices[3 * (size_t)tp.corner_tri[e->first + j]];
                 uint32_t *g = &m->indices[3 * m->triangle_count++];
+                uint32_t c = pm_opposite(f, e->a, e->b);
                 int k;
                 /* f keeps the a half and g takes the b half, both wound as f. */
                 for (k = 0; k < 3; ++k) {
                     g[k] = f[k] == e->a ? mid : f[k];
                     if (f[k] == e->b) f[k] = mid;
                 }
+                if (fd) {
+                    uint8_t *sf = &fd->sharp[f - m->indices], *sg = &fd->sharp[g - m->indices];
+                    memcpy(sg, sf, 3);
+                    pm_unmark(sf, f, mid, c);
+                    pm_unmark(sg, g, mid, c);
+                }
             }
         }
+        free(mids);
         pm_topo_free(&tp);
     }
     return GEOMLIB_MESH_SUCCESS;
 }
 
+int geomlib_premesh_split(geomlib_trimesh *m, float max_len, size_t max_tris)
+{
+    return pm_split(m, max_len, max_tris, NULL);
+}
+
 /* How far a vertex may move: anywhere, along its crease, or not at all. */
 enum { PM_FREE = 0, PM_CREASE = 1, PM_FIXED = 2 };
 
+/* Can the vertex q between p and r be dropped or moved along the line without
+ * changing its shape? Allows a turn of 1/10000 and the rounding of positions. */
+static int pm_straight(geomlib_vec3 p, geomlib_vec3 q, geomlib_vec3 r)
+{
+    geomlib_vec3 u = geomlib_vec3_sub(q, p), v = geomlib_vec3_sub(r, q);
+    float lu = geomlib_vec3_length(u), lv = geomlib_vec3_length(v);
+    float size = fmaxf(fabsf(q.x), fmaxf(fabsf(q.y), fabsf(q.z)));
+    return geomlib_vec3_dot(u, v) > 0.0f &&
+           geomlib_vec3_length(geomlib_vec3_cross(u, v)) <=
+               1e-4f * lu * lv + 2.0f * FLT_EPSILON * size * (lu + lv);
+}
+
+/* With `line`, only straight parts of creases and boundaries may change, and
+ * line[2 * v] and line[2 * v + 1] receive the neighbors of a PM_CREASE vertex. */
 static uint8_t *pm_vertex_class(const geomlib_trimesh *m, const pm_topo *tp,
-                                int preserve_boundary)
+                                int preserve_boundary, uint32_t *line)
 {
     size_t V = m->vertex_count, i;
     uint8_t *cls = (uint8_t *)calloc(V, 1);
     uint8_t *deg = (uint8_t *)calloc(V, 1);
-    uint32_t *nb = (uint32_t *)malloc(2 * V * sizeof(uint32_t));
+    uint32_t *nb = line ? line : (uint32_t *)malloc(2 * V * sizeof(uint32_t));
     if (!cls || !deg || !nb) {
         free(cls);
         free(deg);
-        free(nb);
+        if (!line) free(nb);
         return NULL;
     }
     for (i = 0; i < tp->edge_count; ++i) {
@@ -293,7 +476,11 @@ static uint8_t *pm_vertex_class(const geomlib_trimesh *m, const pm_topo *tp,
     for (i = 0; i < V; ++i) {
         if (cls[i] == PM_FIXED || deg[i] == 0) continue;
         cls[i] = PM_FIXED;
-        if (deg[i] == 2) {
+        if (line) {
+            if (deg[i] == 2 && pm_straight(m->vertices[nb[2 * i]], m->vertices[i],
+                                           m->vertices[nb[2 * i + 1]]))
+                cls[i] = PM_CREASE;
+        } else if (deg[i] == 2) {
             geomlib_vec3 u = geomlib_vec3_sub(m->vertices[i], m->vertices[nb[2 * i]]);
             geomlib_vec3 v = geomlib_vec3_sub(m->vertices[nb[2 * i + 1]], m->vertices[i]);
             /* Turns above 30 degrees are corners. */
@@ -303,14 +490,16 @@ static uint8_t *pm_vertex_class(const geomlib_trimesh *m, const pm_topo *tp,
         }
     }
     free(deg);
-    free(nb);
+    if (!line) free(nb);
     return cls;
 }
 
 /* Would moving v to p keep every triangle around v valid? Triangles that also
- * contain `other` disappear with the collapse and are skipped. */
+ * contain `other` disappear with the collapse and are skipped. With a field,
+ * `at` describes p. */
 static int pm_move_ok(const geomlib_trimesh *m, const pm_topo *tp, uint32_t v,
-                      uint32_t other, geomlib_vec3 p, float max_len)
+                      uint32_t other, geomlib_vec3 p, float max_len,
+                      const geomlib_premesh_field *fd, const pm_site *at)
 {
     uint32_t j;
     for (j = tp->off[v]; j < tp->off[v + 1]; ++j) {
@@ -322,13 +511,18 @@ static int pm_move_ok(const geomlib_trimesh *m, const pm_topo *tp, uint32_t v,
         for (k = 0; k < 3; ++k) {
             q[k] = f[k] == v ? p : m->vertices[f[k]];
             if (f[k] != v &&
-                !(geomlib_vec3_length(geomlib_vec3_sub(p, q[k])) <= max_len))
+                !((fd ? pm_metric_len(at, &fd->site[f[k]], geomlib_vec3_sub(p, q[k]))
+                      : geomlib_vec3_length(geomlib_vec3_sub(p, q[k]))) <= max_len))
                 return 0;
         }
         n0 = pm_tri_normal(m, tp->ring[j]);
         n1 = pm_area_normal(q[0], q[1], q[2]);
         l0 = geomlib_vec3_length(n0);
         l1 = geomlib_vec3_length(n1);
+        if (fd) {
+            if (!pm_replace_ok(m, fd, f, v, p, at)) return 0;
+            continue;
+        }
         if (!(l1 > 1e-5f * max_len * max_len)) return 0;
         if (l0 > 0.0f && !(geomlib_vec3_dot(n0, n1) > 0.7f * l0 * l1)) return 0;
     }
@@ -385,13 +579,14 @@ static void pm_merge(geomlib_trimesh *m, const pm_topo *tp, uint32_t a, uint32_t
 }
 
 /* Collapsed faces repeat a vertex. */
-static void pm_drop_degenerate(geomlib_trimesh *m)
+static void pm_drop_degenerate(geomlib_trimesh *m, geomlib_premesh_field *fd)
 {
     size_t i, w = 0;
     for (i = 0; i < m->triangle_count; ++i) {
         const uint32_t *f = &m->indices[3 * i];
         if (f[0] == f[1] || f[1] == f[2] || f[2] == f[0]) continue;
         if (w != i) memcpy(&m->indices[3 * w], f, 3 * sizeof(uint32_t));
+        if (w != i && fd) memcpy(&fd->sharp[3 * w], &fd->sharp[3 * i], 3);
         ++w;
     }
     m->triangle_count = w;
@@ -400,17 +595,19 @@ static void pm_drop_degenerate(geomlib_trimesh *m)
 /* Collapse edges shorter than min_len, shortest first, where the link
  * condition holds, no face turns over and no edge grows past max_len. */
 static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
-                       float crease_cos, int preserve_boundary)
+                       float crease_cos, int preserve_boundary, geomlib_premesh_field *fd)
 {
     int sweep;
     for (sweep = 0; sweep < PM_MAX_SWEEPS; ++sweep) {
         pm_topo tp;
         uint8_t *cls = NULL, *touched = NULL;
-        uint32_t *stamp = NULL;
+        uint32_t *stamp = NULL, *line = NULL;
         size_t i, n = 0, done = 0;
-        int rc = pm_topo_build(&tp, m, crease_cos);
+        int rc = pm_topo_build(&tp, m, crease_cos, fd);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
-        cls = pm_vertex_class(m, &tp, preserve_boundary);
+        if (fd) line = (uint32_t *)malloc(2 * m->vertex_count * sizeof(uint32_t));
+        if (line || !fd) cls = pm_vertex_class(m, &tp, preserve_boundary, line);
+        free(line);
         touched = (uint8_t *)calloc(m->vertex_count, 1);
         stamp = (uint32_t *)calloc(m->vertex_count, sizeof(uint32_t));
         if (!cls || !touched || !stamp) {
@@ -429,6 +626,7 @@ static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
             const pm_edge *e = &tp.edges[i];
             uint32_t a = e->a, b = e->b;
             geomlib_vec3 p;
+            pm_site at;
             if (touched[a] || touched[b]) continue;
             /* a survives, so it must be the more constrained end. */
             if (cls[a] < cls[b]) {
@@ -443,11 +641,16 @@ static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
                     : m->vertices[a];
 
             if (!pm_link_ok(m, &tp, e, a, b, cls, touched, stamp, (uint32_t)i + 1)) continue;
-            if (!pm_move_ok(m, &tp, a, b, p, max_len) ||
-                !pm_move_ok(m, &tp, b, a, p, max_len))
+            if (fd) {
+                if (cls[a] == PM_FREE) fd->project(fd->ctx, &p, &at);
+                else at = fd->site[a];
+            }
+            if (!pm_move_ok(m, &tp, a, b, p, max_len, fd, &at) ||
+                !pm_move_ok(m, &tp, b, a, p, max_len, fd, &at))
                 continue;
 
             m->vertices[a] = p;
+            if (fd) fd->site[a] = at;
             pm_merge(m, &tp, a, b, touched);
             ++done;
         }
@@ -456,7 +659,7 @@ static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
         free(stamp);
         pm_topo_free(&tp);
         if (!done) break;
-        pm_drop_degenerate(m);
+        pm_drop_degenerate(m, fd);
     }
     return GEOMLIB_MESH_SUCCESS;
 }
@@ -478,7 +681,7 @@ int geomlib_premesh_contract(geomlib_trimesh *m, const uint32_t *label, uint32_t
     for (;;) {
         pm_topo tp;
         size_t n = 0, done = 0;
-        rc = pm_topo_build(&tp, m, -2.0f);
+        rc = pm_topo_build(&tp, m, -2.0f, NULL);
         if (rc != GEOMLIB_MESH_SUCCESS) break;
         memset(cls, PM_FREE, V);
         memset(touched, 0, V);
@@ -511,7 +714,7 @@ int geomlib_premesh_contract(geomlib_trimesh *m, const uint32_t *label, uint32_t
         }
         pm_topo_free(&tp);
         if (!done) break;
-        pm_drop_degenerate(m);
+        pm_drop_degenerate(m, NULL);
     }
     for (i = 0; i < V; ++i) {
         uint32_t r = (uint32_t)i;
@@ -522,6 +725,24 @@ int geomlib_premesh_contract(geomlib_trimesh *m, const uint32_t *label, uint32_t
     free(touched);
     free(stamp);
     return rc;
+}
+
+/* pm_worst_cos() with angles measured in the metric g. */
+static float pm_metric_worst_cos(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c,
+                                 const geomlib_metric3 *g)
+{
+    geomlib_vec3 p[3];
+    double worst = -1.0;
+    int k;
+    p[0] = a; p[1] = b; p[2] = c;
+    for (k = 0; k < 3; ++k) {
+        geomlib_vec3 u = geomlib_vec3_sub(p[(k + 1) % 3], p[k]);
+        geomlib_vec3 v = geomlib_vec3_sub(p[(k + 2) % 3], p[k]);
+        double l = sqrt(pm_dot_metric(g, u, u) * pm_dot_metric(g, v, v));
+        double d = l > 0.0 ? pm_dot_metric(g, u, v) / l : 1.0;
+        if (d > worst) worst = d;
+    }
+    return (float)worst;
 }
 
 /* Cosine of the smallest corner angle; larger is worse. */
@@ -541,15 +762,17 @@ static float pm_worst_cos(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
     return worst;
 }
 
-/* Flip smooth interior edges when that increases the smallest angle. */
-static int pm_flip(geomlib_trimesh *m, float crease_cos)
+/* Flip smooth interior edges when that increases the smallest angle. With a
+ * field, the new edge must not be longer than both max_len and the old one. */
+static int pm_flip(geomlib_trimesh *m, float crease_cos, float max_len,
+                   geomlib_premesh_field *fd)
 {
     int sweep;
     for (sweep = 0; sweep < PM_FLIP_SWEEPS; ++sweep) {
         pm_topo tp;
         uint8_t *touched;
         size_t i, done = 0;
-        int rc = pm_topo_build(&tp, m, crease_cos);
+        int rc = pm_topo_build(&tp, m, crease_cos, fd);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
         touched = (uint8_t *)calloc(m->vertex_count, 1);
         if (!touched) {
@@ -594,11 +817,28 @@ static int pm_flip(geomlib_trimesh *m, float crease_cos)
             pb = m->vertices[b];
             pc = m->vertices[c];
             pd = m->vertices[d];
-            before = pm_worst_cos(pa, pb, pc);
-            x = pm_worst_cos(pb, pa, pd);
-            if (x > before) before = x;
-            after = pm_worst_cos(pa, pd, pc);
-            x = pm_worst_cos(pd, pb, pc);
+            if (fd) {
+                const pm_site *sa = &fd->site[a], *sb = &fd->site[b];
+                const pm_site *sc = &fd->site[c], *sd = &fd->site[d];
+                geomlib_metric3 mean;
+                float len = pm_metric_len(sc, sd, geomlib_vec3_sub(pd, pc));
+                if (len > max_len && len > e->len) continue;
+                for (k = 0; k < 9; ++k)
+                    mean.m[k / 3][k % 3] =
+                        0.25 * (sa->metric.m[k / 3][k % 3] + sb->metric.m[k / 3][k % 3] +
+                                sc->metric.m[k / 3][k % 3] + sd->metric.m[k / 3][k % 3]);
+                before = pm_metric_worst_cos(pa, pb, pc, &mean);
+                x = pm_metric_worst_cos(pb, pa, pd, &mean);
+                if (x > before) before = x;
+                after = pm_metric_worst_cos(pa, pd, pc, &mean);
+                x = pm_metric_worst_cos(pd, pb, pc, &mean);
+            } else {
+                before = pm_worst_cos(pa, pb, pc);
+                x = pm_worst_cos(pb, pa, pd);
+                if (x > before) before = x;
+                after = pm_worst_cos(pa, pd, pc);
+                x = pm_worst_cos(pd, pb, pc);
+            }
             if (x > after) after = x;
             if (!(after < before - 1e-3f)) continue;
             n0 = pm_area_normal(pa, pb, pc);
@@ -610,6 +850,16 @@ static int pm_flip(geomlib_trimesh *m, float crease_cos)
             if (!(geomlib_vec3_dot(m0, avg) > 0.7f * la * geomlib_vec3_length(m0)) ||
                 !(geomlib_vec3_dot(m1, avg) > 0.7f * la * geomlib_vec3_length(m1)))
                 continue;
+            if (fd && (!pm_turn_ok(avg, m0, &fd->site[a], &fd->site[d], &fd->site[c]) ||
+                       !pm_turn_ok(avg, m1, &fd->site[d], &fd->site[b], &fd->site[c])))
+                continue;
+            if (fd) {
+                uint8_t *sf = &fd->sharp[f - m->indices], *sg = &fd->sharp[g - m->indices];
+                uint8_t bc = sf[pm_edge_corner(f, b, c)], ca = sf[pm_edge_corner(f, c, a)];
+                uint8_t ad = sg[pm_edge_corner(g, a, d)], db = sg[pm_edge_corner(g, d, b)];
+                sf[0] = ad; sf[1] = 0; sf[2] = ca;
+                sg[0] = db; sg[1] = bc; sg[2] = 0;
+            }
             f[0] = a; f[1] = d; f[2] = c;
             g[0] = d; g[1] = b; g[2] = c;
             touched[a] = touched[b] = touched[c] = touched[d] = 1;
@@ -622,6 +872,142 @@ static int pm_flip(geomlib_trimesh *m, float crease_cos)
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* ---- Smoothing in the metric ---- */
+
+/* Do the triangles around v stay valid when v moves to p, described by `at`? */
+static int pm_smooth_ok(const geomlib_trimesh *m, const pm_topo *tp, uint32_t v,
+                        geomlib_vec3 p, const pm_site *at, const geomlib_premesh_field *fd)
+{
+    uint32_t j;
+    for (j = tp->off[v]; j < tp->off[v + 1]; ++j)
+        if (!pm_replace_ok(m, fd, &m->indices[3 * (size_t)tp->ring[j]], v, p, at)) return 0;
+    return 1;
+}
+
+/* How far the edges at v are from length 1 when v is at p. */
+static double pm_smooth_cost(const geomlib_trimesh *m, const pm_topo *tp, uint32_t v,
+                             geomlib_vec3 p, const pm_site *at, const geomlib_premesh_field *fd)
+{
+    double sum = 0.0;
+    uint32_t j;
+    int k;
+    for (j = tp->off[v]; j < tp->off[v + 1]; ++j)
+        for (k = 0; k < 3; ++k) {
+            uint32_t w = m->indices[3 * (size_t)tp->ring[j] + (size_t)k];
+            double l;
+            if (w == v) continue;
+            l = pm_metric_len(at, &fd->site[w], geomlib_vec3_sub(p, m->vertices[w]));
+            l = l > 0.0 ? l - 1.0 / l : 1e30;
+            sum += l * l;
+        }
+    return sum;
+}
+
+/* Where v is pulled within the surface when its edges are springs of length 1. */
+static geomlib_vec3 pm_smooth_pull(const geomlib_trimesh *m, const pm_topo *tp, uint32_t v,
+                                   const geomlib_premesh_field *fd)
+{
+    geomlib_vec3 n = {0, 0, 0}, sum = {0, 0, 0};
+    uint32_t j, count = 0;
+    int k;
+    float l;
+    for (j = tp->off[v]; j < tp->off[v + 1]; ++j) {
+        const uint32_t *f = &m->indices[3 * (size_t)tp->ring[j]];
+        n = geomlib_vec3_add(n, pm_tri_normal(m, tp->ring[j]));
+        for (k = 0; k < 3; ++k) {
+            geomlib_vec3 d;
+            if (f[k] == v) continue;
+            d = geomlib_vec3_sub(m->vertices[v], m->vertices[f[k]]);
+            l = pm_metric_len(&fd->site[v], &fd->site[f[k]], d);
+            if (l > 0.0f) sum = geomlib_vec3_add(sum, geomlib_vec3_mul(d, 1.0f / l - 1.0f));
+            ++count;
+        }
+    }
+    l = geomlib_vec3_length(n);
+    if (!count || !(l > 0.0f)) return geomlib_vec3_create(0, 0, 0);
+    n = geomlib_vec3_mul(n, 1.0f / l);
+    sum = geomlib_vec3_mul(sum, 1.0f / (float)count);
+    return geomlib_vec3_sub(sum, geomlib_vec3_mul(n, geomlib_vec3_dot(sum, n)));
+}
+
+/* From v to the point between its neighbors a and b on a straight line where
+ * both edges have the same length, if the metric stays as it is at v. */
+static geomlib_vec3 pm_smooth_line(const geomlib_trimesh *m, uint32_t v, uint32_t a, uint32_t b,
+                                   const geomlib_premesh_field *fd)
+{
+    geomlib_vec3 p = m->vertices[v], pa = m->vertices[a], pb = m->vertices[b];
+    geomlib_vec3 u = geomlib_vec3_sub(p, pa), w = geomlib_vec3_sub(p, pb), to;
+    float da = geomlib_vec3_length(u), db = geomlib_vec3_length(w);
+    float ab = pm_metric_len(&fd->site[v], &fd->site[a], u) * db;
+    float ba = pm_metric_len(&fd->site[v], &fd->site[b], w) * da;
+    if (!(ab > 0.0f) || !(ba > 0.0f)) return geomlib_vec3_create(0, 0, 0);
+    to = geomlib_vec3_add(pa, geomlib_vec3_mul(geomlib_vec3_sub(pb, pa), ba / (ab + ba)));
+    return geomlib_vec3_sub(to, p);
+}
+
+/* Move each vertex within the surface to where its edges are closer to length
+ * 1, if no triangle turns over. Vertices on straight creases and boundaries stay
+ * on them, all others there do not move. */
+static int pm_smooth(geomlib_trimesh *m, geomlib_premesh_field *fd)
+{
+    pm_topo tp;
+    uint8_t *cls = NULL;
+    uint32_t *line, v;
+    int rc = pm_topo_build(&tp, m, -2.0f, fd);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    line = (uint32_t *)malloc(2 * m->vertex_count * sizeof(uint32_t));
+    if (line) cls = pm_vertex_class(m, &tp, 0, line);
+    if (!cls) {
+        free(line);
+        pm_topo_free(&tp);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (v = 0; v < m->vertex_count; ++v) {
+        geomlib_vec3 from = m->vertices[v], pull;
+        double cost;
+        float step;
+        if (cls[v] == PM_FIXED || tp.off[v] == tp.off[v + 1]) continue;
+        pull = cls[v] == PM_FREE ? pm_smooth_pull(m, &tp, v, fd)
+                                 : pm_smooth_line(m, v, line[2 * (size_t)v],
+                                                  line[2 * (size_t)v + 1], fd);
+        cost = pm_smooth_cost(m, &tp, v, from, &fd->site[v], fd);
+        for (step = 1.0f; step > 0.2f; step *= 0.5f) {
+            geomlib_vec3 p = geomlib_vec3_add(from, geomlib_vec3_mul(pull, step)), on = p;
+            pm_site at;
+            fd->project(fd->ctx, &on, &at);
+            if (cls[v] == PM_FREE) p = on;
+            else if (!(geomlib_vec3_length(fd->site[v].normal) > 0.0f)) at.normal = fd->site[v].normal;
+            if (pm_smooth_cost(m, &tp, v, p, &at, fd) < cost &&
+                pm_smooth_ok(m, &tp, v, p, &at, fd)) {
+                m->vertices[v] = p;
+                fd->site[v] = at;
+                break;
+            }
+        }
+    }
+    free(cls);
+    free(line);
+    pm_topo_free(&tp);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_premesh_metric(geomlib_trimesh *mesh, geomlib_premesh_field *field,
+                           int iterations, size_t max_triangles)
+{
+    const float lo = 0.8f, hi = 1.33f;
+    int it, k, rc = GEOMLIB_MESH_SUCCESS;
+    for (it = 0; it < iterations && rc == GEOMLIB_MESH_SUCCESS; ++it) {
+        /* Even spacing just below lo gets stuck when no collapse may exceed hi;
+         * later rounds mend what a looser limit leaves too long. */
+        float limit = it + 1 < iterations ? 1.5f : hi;
+        rc = pm_split(mesh, hi, max_triangles, field);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_collapse(mesh, lo, limit, -2.0f, 0, field);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(mesh, -2.0f, hi, field);
+        for (k = 0; k < 2 && rc == GEOMLIB_MESH_SUCCESS; ++k) rc = pm_smooth(mesh, field);
+    }
+    return rc;
+}
+
 static float pm_crease_cos(float feature_angle)
 {
     return feature_angle > 0.0f && feature_angle < 180.0f
@@ -630,7 +1016,7 @@ static float pm_crease_cos(float feature_angle)
 
 int geomlib_premesh_flip(geomlib_trimesh *mesh, float feature_angle)
 {
-    return pm_flip(mesh, pm_crease_cos(feature_angle));
+    return pm_flip(mesh, pm_crease_cos(feature_angle), 0.0f, NULL);
 }
 
 int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
@@ -681,8 +1067,8 @@ int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
     for (it = 0; it < (params->iterations > 0 ? params->iterations : 1); ++it) {
         rc = geomlib_premesh_split(mesh, hi, max_tris);
         if (rc == GEOMLIB_MESH_SUCCESS)
-            rc = pm_collapse(mesh, lo, hi, crease_cos, params->preserve_boundary);
-        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(mesh, crease_cos);
+            rc = pm_collapse(mesh, lo, hi, crease_cos, params->preserve_boundary, NULL);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(mesh, crease_cos, hi, NULL);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     }
     return GEOMLIB_MESH_SUCCESS;
