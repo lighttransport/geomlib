@@ -20,10 +20,10 @@ nothing is pushed without the AGENTS.md pre-push audit and explicit approval.
 | Mesh cleanup (dedup faces/flaps, drop crowding faces, orient, split bowties) | `geomlib_mesh`/`healing` helpers | not started |
 | Field I/O (`.npz` direction+confidence, `.rosy`, Directional `.rawfield`) | C API takes arrays; `.rosy` read/write landed in `geomlib_lcqremesh` (count, `4`, per-face direction; normalized on read, confidence 1/0); `.npz` stays in the Python converter | `.rosy` done |
 | Curvature blend, boundary alignment + collars, singularity dipole cancel/move | `geomlib_lcqremesh` face-field repair (shared power solve) | boundary alignment, curvature blend, collars, rim clearance and dipole cancellation landed (below); protrusion collars and generic singularity moves not started |
-| Seamless cut + continuous map, conformal grid density | `geomlib_parameterization`, `geomlib_atlas`, `fq_*` in `geomlib_quadremesh.c` | existing (gated hard-seam path P3) |
+| Seamless cut + continuous map, conformal grid density | `geomlib_parameterization`, `geomlib_atlas`, `fq_*` in `geomlib_quadfield*.c` | existing (gated hard-seam path P3) |
 | Loop tracing + families | `geomlib_lcqremesh` (new) | landed (below) |
 | Loop-constrained MIQ parameterization (`ring_parameterizer`) | extend hard-seam path with per-ring transverse-period = 0 constraints | not started |
-| Quad extraction (libQEx, GPL) | QEx-style tracing in `geomlib_quadremesh.c` (gated P5) | existing, gated/blocked |
+| Quad extraction (libQEx, GPL) | QEx-style tracing in `geomlib_quadfield_pullback.c` (gated P5) | existing, gated/blocked |
 | Coverage refinement, relax/untangle, mirror symmetry | `geomlib_quadremesh` relax/untangle + `geomlib_symmetry` | partial reuse |
 
 ## Landed C11 piece (`geomlib_lcqremesh`)

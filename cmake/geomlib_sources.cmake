@@ -48,6 +48,11 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_harmonics.c
     ${GEOMLIB_ROOT}/src/geomlib_shape_detection.c
     ${GEOMLIB_ROOT}/src/geomlib_premesh.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadfield.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadfield_cut.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadfield_pullback.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadfield_solve.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadmesh.c
     ${GEOMLIB_ROOT}/src/geomlib_quadremesh.c
     ${GEOMLIB_ROOT}/src/geomlib_anisotropic.c
     ${GEOMLIB_ROOT}/src/geomlib_marching_tets.c
