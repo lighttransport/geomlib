@@ -7,8 +7,8 @@
  *   - Build a 3x3 metric tensor per vertex: the higher the curvature along a
  *     principal direction, the shorter the edges wanted along it.
  *   - Measure an edge as the mean of its lengths in the metrics of its ends.
- *   - Iteratively split long metric edges in all their triangles at once, then
- *     pull the vertices onto the original surface (BVH).
+ *   - Split, collapse, flip and smooth in that metric (geomlib_premesh.c). Every
+ *     vertex stays on the input surface, where its metric is looked up.
  *
  * References (papers only): Botsch & Kobbelt, "A Remeshing Approach to
  * Multiresolution Modeling", SGP 2004; Peyre & Cohen, "Surface sampling and
@@ -21,12 +21,19 @@
 
 #include "geomlib/geomlib_anisotropic.h"
 #include "geomlib/geomlib_metric.h"
-#include "geomlib_curvature_internal.h"
 #include "geomlib/geomlib_bvh.h"
+#include "geomlib/geomlib_topology.h"
+#include "geomlib_curvature_internal.h"
+#include "geomlib_premesh.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Beyond this the working arrays no longer fit a 32-bit address space. */
+#define MAX_TRIANGLES ((size_t)1 << 25)
+/* How many times more triangles than needed may exist before collapses. */
+#define LIMIT_MARGIN 8.0
 
 geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_length)
 {
@@ -51,62 +58,12 @@ static void tangent_frame(geomlib_vec3 n, geomlib_vec3 *t1, geomlib_vec3 *t2)
     *t2 = geomlib_vec3_cross(n, *t1);
 }
 
-typedef struct { uint32_t a, b, triangle; } mesh_edge;
-
-static int compare_edges(const void *pa, const void *pb)
+static geomlib_vec3 face_normal(const geomlib_trimesh *mesh, size_t t)
 {
-    const mesh_edge *x = (const mesh_edge *)pa, *y = (const mesh_edge *)pb;
-    if (x->a != y->a) return x->a < y->a ? -1 : 1;
-    if (x->b != y->b) return x->b < y->b ? -1 : 1;
-    return 0;
-}
-
-static geomlib_vec3 face_normal(const geomlib_trimesh *mesh, uint32_t t)
-{
-    const uint32_t *v = &mesh->indices[(size_t)t*3];
+    const uint32_t *v = &mesh->indices[t*3];
     return geomlib_vec3_cross(
         geomlib_vec3_sub(mesh->vertices[v[1]], mesh->vertices[v[0]]),
         geomlib_vec3_sub(mesh->vertices[v[2]], mesh->vertices[v[0]]));
-}
-
-/* Sorted list of the edges whose two faces differ in normal by more than
- * angle_deg. Returns NULL if out of memory. */
-static mesh_edge *find_sharp_edges(const geomlib_trimesh *mesh, float angle_deg, size_t *count)
-{
-    size_t total = mesh->triangle_count*3, i, j, w = 0;
-    float cos_limit = cosf(angle_deg*(3.14159265f/180.0f));
-    mesh_edge *edges = (mesh_edge *)malloc(total*sizeof(mesh_edge));
-    if (!edges) return NULL;
-    for (i = 0; i < total; ++i) {
-        uint32_t a = mesh->indices[i], b = mesh->indices[i%3 == 2 ? i-2 : i+1];
-        edges[i].a = a < b ? a : b;
-        edges[i].b = a < b ? b : a;
-        edges[i].triangle = (uint32_t)(i/3);
-    }
-    qsort(edges, total, sizeof(mesh_edge), compare_edges);
-    for (i = 0; i < total; i = j) {
-        for (j = i+1; j < total && compare_edges(&edges[i], &edges[j]) == 0; ++j) {}
-        if (j-i == 2) {
-            geomlib_vec3 n0 = face_normal(mesh, edges[i].triangle);
-            geomlib_vec3 n1 = face_normal(mesh, edges[i+1].triangle);
-            if (geomlib_vec3_length(n0) > 0.0f && geomlib_vec3_length(n1) > 0.0f &&
-                geomlib_vec3_dot(geomlib_vec3_normalize(n0),
-                                 geomlib_vec3_normalize(n1)) < cos_limit)
-                edges[w++] = edges[i];
-        }
-    }
-    *count = w;
-    return edges;
-}
-
-static bool is_sharp_edge(const mesh_edge *edges, size_t count, uint32_t a, uint32_t b)
-{
-    mesh_edge key;
-    if (!count) return false;
-    key.a = a < b ? a : b;
-    key.b = a < b ? b : a;
-    key.triangle = 0;
-    return bsearch(&key, edges, count, sizeof(mesh_edge), compare_edges) != NULL;
 }
 
 /* Metric in which an edge of the wanted length has length 1. The wanted length
@@ -131,231 +88,369 @@ static geomlib_metric3 vertex_metric(const geomlib_metric3 *curvature, geomlib_v
     return out;
 }
 
-/* Metric length of the edge (a,b): the mean over the metrics of its ends. */
-static double edge_metric_length(const geomlib_trimesh *mesh, const geomlib_metric3 *metrics,
-                                 uint32_t a, uint32_t b)
-{
-    geomlib_vec3 d = geomlib_vec3_sub(mesh->vertices[b], mesh->vertices[a]);
-    return 0.5*(geomlib_metric_norm(metrics[a], d) + geomlib_metric_norm(metrics[b], d));
-}
-
-/* An edge to split, and the vertex that goes on it. */
+/* The surface to stay on, with a metric at each of its vertices and, as they
+ * differ across a sharp edge, a normal at each of its corners. */
 typedef struct {
-    double length;
-    uint32_t a, b, vertex;
-} split_edge;
+    geomlib_trimesh mesh;
+    geomlib_metric3 *metric;
+    geomlib_vec3 *normal;
+    geomlib_bvh bvh;
+} reference_surface;
 
-/* Longest first, then by vertices. */
-static int compare_split_length(const void *pa, const void *pb)
+/* Weights of the corners of triangle t at the point p on it. A triangle without
+ * area is its longest edge. */
+static void triangle_weights(const geomlib_trimesh *mesh, size_t t, geomlib_vec3 p, double w[3])
 {
-    const split_edge *x = (const split_edge *)pa, *y = (const split_edge *)pb;
-    if (x->length != y->length) return x->length > y->length ? -1 : 1;
-    if (x->a != y->a) return x->a < y->a ? -1 : 1;
-    return x->b < y->b ? -1 : x->b > y->b;
-}
-
-static int compare_split_vertices(const void *pa, const void *pb)
-{
-    const split_edge *x = (const split_edge *)pa, *y = (const split_edge *)pb;
-    if (x->a != y->a) return x->a < y->a ? -1 : 1;
-    return x->b < y->b ? -1 : x->b > y->b;
-}
-
-/* The vertex on edge (a,b), or UINT32_MAX if the edge is not split. */
-static uint32_t split_vertex(const split_edge *splits, size_t count, uint32_t a, uint32_t b)
-{
-    split_edge key, *found;
-    key.length = 0.0;
-    key.a = a < b ? a : b;
-    key.b = a < b ? b : a;
-    key.vertex = 0;
-    found = (split_edge *)bsearch(&key, splits, count, sizeof(split_edge), compare_split_vertices);
-    return found ? found->vertex : UINT32_MAX;
-}
-
-/* Divide triangle t by the vertices on its edges, keeping its orientation. */
-static int divide_triangle(geomlib_trimesh *mesh, size_t t, const split_edge *splits, size_t count)
-{
-    uint32_t v[3], m[3], out[4][3];
-    int marked = 0, first = 0, n, k;
-    for (k = 0; k < 3; ++k) v[k] = mesh->indices[t*3+(size_t)k];
+    const uint32_t *v = &mesh->indices[t*3];
+    double e[3][3], q[3], n[3], c[3], length[3], sum = 0.0;
+    int i, k, longest = 0;
+    q[0] = p.x; q[1] = p.y; q[2] = p.z;
     for (k = 0; k < 3; ++k) {
-        m[k] = split_vertex(splits, count, v[k], v[(k+1)%3]);
-        if (m[k] != UINT32_MAX) marked++;
+        geomlib_vec3 a = mesh->vertices[v[k]], b = mesh->vertices[v[(k+1)%3]];
+        e[k][0] = (double)b.x - a.x; e[k][1] = (double)b.y - a.y; e[k][2] = (double)b.z - a.z;
+        length[k] = e[k][0]*e[k][0] + e[k][1]*e[k][1] + e[k][2]*e[k][2];
+        if (length[k] > length[longest]) longest = k;
     }
-    if (!marked) return GEOMLIB_MESH_SUCCESS;
-    /* Rotate so that the split edges come first. */
-    if (marked < 3)
-        while (m[first] == UINT32_MAX || m[(first+2)%3] != UINT32_MAX) first++;
-    {
-        uint32_t a = v[first], b = v[(first+1)%3], c = v[(first+2)%3];
-        uint32_t ab = m[first], bc = m[(first+1)%3], ca = m[(first+2)%3];
-        if (marked == 1) {
-            const uint32_t pieces[2][3] = {{a, ab, c}, {ab, b, c}};
-            memcpy(out, pieces, sizeof(pieces));
-        } else if (marked == 2) {
-            /* Cut the remaining quad a, ab, bc, c along its shorter diagonal. */
-            float d0 = geomlib_vec3_length(geomlib_vec3_sub(mesh->vertices[a], mesh->vertices[bc]));
-            float d1 = geomlib_vec3_length(geomlib_vec3_sub(mesh->vertices[ab], mesh->vertices[c]));
-            const uint32_t by_a[3][3] = {{ab, b, bc}, {a, ab, bc}, {a, bc, c}};
-            const uint32_t by_c[3][3] = {{ab, b, bc}, {a, ab, c}, {ab, bc, c}};
-            memcpy(out, d0 < d1 ? by_a : by_c, sizeof(by_a));
+    for (i = 0; i < 3; ++i)
+        n[i] = e[0][(i+1)%3]*e[1][(i+2)%3] - e[0][(i+2)%3]*e[1][(i+1)%3];
+    if (n[0]*n[0] + n[1]*n[1] + n[2]*n[2] > 1e-10*length[longest]*length[longest]) {
+        for (k = 0; k < 3; ++k) {
+            /* The part opposite to corner k+2: between edge k and the point. */
+            geomlib_vec3 a = mesh->vertices[v[k]];
+            double d[3];
+            d[0] = q[0]-a.x; d[1] = q[1]-a.y; d[2] = q[2]-a.z;
+            for (i = 0; i < 3; ++i)
+                c[i] = e[k][(i+1)%3]*d[(i+2)%3] - e[k][(i+2)%3]*d[(i+1)%3];
+            w[(k+2)%3] = fmax(0.0, c[0]*n[0] + c[1]*n[1] + c[2]*n[2]);
+            sum += w[(k+2)%3];
+        }
+        for (k = 0; k < 3; ++k) w[k] /= sum;
+    } else {
+        geomlib_vec3 a = mesh->vertices[v[longest]];
+        double s = (q[0]-a.x)*e[longest][0] + (q[1]-a.y)*e[longest][1] + (q[2]-a.z)*e[longest][2];
+        s = length[longest] > 0.0 ? fmax(0.0, fmin(1.0, s/length[longest])) : 0.0;
+        w[longest] = 1.0 - s;
+        w[(longest+1)%3] = s;
+        w[(longest+2)%3] = 0.0;
+    }
+}
+
+/* Metric and normal vary linearly over each triangle of the reference surface. */
+static void project_to_reference(const void *ctx, geomlib_vec3 *p, geomlib_premesh_site *site)
+{
+    const reference_surface *ref = (const reference_surface *)ctx;
+    geomlib_vec3 closest = *p, n = {0, 0, 0};
+    uint32_t t = 0;
+    double w[3];
+    int i, k;
+    geomlib_bvh_closest_point(&ref->bvh, *p, &closest, NULL, &t);
+    triangle_weights(&ref->mesh, t, closest, w);
+    memset(&site->metric, 0, sizeof(site->metric));
+    for (k = 0; k < 3; ++k) {
+        size_t c = (size_t)t*3 + (size_t)k;
+        const geomlib_metric3 *g = &ref->metric[ref->mesh.indices[c]];
+        for (i = 0; i < 9; ++i) site->metric.m[i/3][i%3] += w[k]*g->m[i/3][i%3];
+        n = geomlib_vec3_add(n, geomlib_vec3_mul(ref->normal[c], (float)w[k]));
+    }
+    site->normal = geomlib_vec3_normalize(n);
+    *p = closest;
+}
+
+typedef struct { uint32_t a, b, corner; } corner_edge;
+
+static int compare_edges(const void *pa, const void *pb)
+{
+    const corner_edge *x = (const corner_edge *)pa, *y = (const corner_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return x->corner < y->corner ? -1 : x->corner > y->corner;
+}
+
+static uint32_t find_root(uint32_t *parent, uint32_t c)
+{
+    while (parent[c] != c) c = parent[c] = parent[parent[c]];
+    return c;
+}
+
+static void join(uint32_t *parent, uint32_t a, uint32_t b)
+{
+    a = find_root(parent, a);
+    b = find_root(parent, b);
+    if (a < b) parent[b] = a; else parent[a] = b;
+}
+
+static uint32_t next_corner(uint32_t c) { return c%3 == 2 ? c-2 : c+1; }
+
+/* Mark the corners before a sharp edge, whose face normals differ by more than
+ * angle_deg, and join the corners at a vertex that no such edge separates:
+ * parent[c] is the first of the group of c. */
+static int find_sharp_edges(const geomlib_trimesh *mesh, float angle_deg, uint8_t *sharp,
+                            uint32_t *parent)
+{
+    size_t total = mesh->triangle_count*3, i, j;
+    float cos_limit = angle_deg > 0.0f && angle_deg < 180.0f
+        ? cosf(angle_deg*(3.14159265f/180.0f)) : -2.0f;
+    corner_edge *edges = (corner_edge *)malloc(total*sizeof(corner_edge));
+    if (!edges) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < total; ++i) {
+        uint32_t a = mesh->indices[i], b = mesh->indices[next_corner((uint32_t)i)];
+        edges[i].a = a < b ? a : b;
+        edges[i].b = a < b ? b : a;
+        edges[i].corner = parent[i] = (uint32_t)i;
+        sharp[i] = 0;
+    }
+    qsort(edges, total, sizeof(corner_edge), compare_edges);
+    for (i = 0; i < total; i = j) {
+        uint32_t c = edges[i].corner, d, c1, d1;
+        geomlib_vec3 n0, n1;
+        for (j = i+1; j < total && edges[i].a == edges[j].a && edges[i].b == edges[j].b; ++j) {}
+        if (j-i != 2) continue;
+        d = edges[i+1].corner;
+        n0 = geomlib_vec3_normalize(face_normal(mesh, c/3));
+        n1 = geomlib_vec3_normalize(face_normal(mesh, d/3));
+        if (geomlib_vec3_length(n0) > 0.5f && geomlib_vec3_length(n1) > 0.5f &&
+            geomlib_vec3_dot(n0, n1) < cos_limit) {
+            sharp[c] = sharp[d] = 1;
+            continue;
+        }
+        c1 = next_corner(c);
+        d1 = next_corner(d);
+        if (mesh->indices[c] == mesh->indices[d]) {
+            join(parent, c, d);
+            join(parent, c1, d1);
         } else {
-            const uint32_t pieces[4][3] = {{a, ab, ca}, {ab, b, bc}, {ca, bc, c}, {ab, bc, ca}};
-            memcpy(out, pieces, sizeof(pieces));
+            join(parent, c, d1);
+            join(parent, c1, d);
         }
     }
-    n = marked+1;
-    memcpy(&mesh->indices[t*3], out[0], sizeof(out[0]));
-    for (k = 1; k < n; ++k) {
-        int rc = geomlib_trimesh_add_triangle(mesh, out[k][0], out[k][1], out[k][2]);
-        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    for (i = 0; i < total; ++i) parent[i] = find_root(parent, (uint32_t)i);
+    free(edges);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Fill in the metric and the normals of ref. Curvature is measured on each side
+ * of a sharp edge by itself, so that flat faces are flat up to their edges; a
+ * vertex on such an edge takes the side that wants the shortest edges. */
+static int measure_reference(reference_surface *ref, const uint32_t *group, double base,
+                             double scale)
+{
+    const geomlib_trimesh *mesh = &ref->mesh;
+    size_t total = mesh->triangle_count*3, i;
+    geomlib_metric3 *metric = NULL;
+    geomlib_trimesh cut;   /* one vertex per group of corners */
+    int rc = geomlib_trimesh_init(&cut, mesh->vertex_count, mesh->triangle_count);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    for (i = 0; i < total; ++i) {
+        /* The first corner of a group comes before the others. */
+        if (group[i] == i) {
+            cut.indices[i] = (uint32_t)cut.vertex_count;
+            rc = geomlib_trimesh_add_vertex(&cut, mesh->vertices[mesh->indices[i]], NULL, NULL);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+        } else {
+            cut.indices[i] = cut.indices[group[i]];
+        }
+    }
+    cut.triangle_count = mesh->triangle_count;
+    rc = geomlib_trimesh_compute_normals(&cut);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    metric = (geomlib_metric3 *)malloc(cut.vertex_count*sizeof(*metric));
+    rc = metric ? geomlib_curvature_tensors(&cut, metric) : GEOMLIB_MESH_ERROR_MEMORY;
+    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    for (i = 0; i < cut.vertex_count; ++i)
+        metric[i] = vertex_metric(&metric[i], cut.normals[i], base, scale);
+    memset(ref->metric, 0, mesh->vertex_count*sizeof(*ref->metric));
+    for (i = 0; i < total; ++i) {
+        const geomlib_metric3 *g = &metric[cut.indices[i]];
+        geomlib_metric3 *out = &ref->metric[mesh->indices[i]];
+        if (g->m[0][0]+g->m[1][1]+g->m[2][2] > out->m[0][0]+out->m[1][1]+out->m[2][2]) *out = *g;
+        ref->normal[i] = cut.normals[cut.indices[i]];
+    }
+cleanup:
+    free(metric);
+    geomlib_trimesh_free(&cut);
+    return rc;
+}
+
+/* How many triangles of metric edge length 1 the surface needs: its metric area
+ * over that of one, and as many along the edges, for needles without area. */
+static double wanted_triangles(const reference_surface *ref)
+{
+    const geomlib_trimesh *mesh = &ref->mesh;
+    const geomlib_metric3 *metric = ref->metric;
+    double sum = 0.0;
+    size_t t;
+    int k;
+    for (t = 0; t < mesh->triangle_count; ++t) {
+        const uint32_t *v = &mesh->indices[t*3];
+        for (k = 0; k < 3; ++k) {
+            /* The midpoints of the edges integrate a quadratic exactly. */
+            uint32_t a = v[k], b = v[(k+1)%3];
+            geomlib_metric3 g = geomlib_metric_interpolate(metric[a], metric[b], 0.5);
+            geomlib_vec3 e = geomlib_vec3_sub(mesh->vertices[b], mesh->vertices[a]);
+            geomlib_vec3 f = geomlib_vec3_sub(mesh->vertices[v[(k+2)%3]], mesh->vertices[a]);
+            double le = geomlib_metric_norm(g, e), lf = geomlib_metric_norm(g, f);
+            double lh = geomlib_metric_norm(g, geomlib_vec3_sub(f, e));
+            double dot = 0.5*(le*le + lf*lf - lh*lh);
+            sum += 0.5*sqrt(fmax(0.0, le*le*lf*lf - dot*dot))/0.4330127/3.0 + le;
+        }
+    }
+    return sum;
+}
+
+/* Copy positions and the triangles with three distinct corners. */
+static int copy_surface(const geomlib_trimesh *mesh, geomlib_trimesh *copy)
+{
+    size_t i, w = 0;
+    int rc = geomlib_trimesh_init(copy, mesh->vertex_count, mesh->triangle_count);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    memcpy(copy->vertices, mesh->vertices, mesh->vertex_count*sizeof(*copy->vertices));
+    copy->vertex_count = mesh->vertex_count;
+    for (i = 0; i < mesh->triangle_count; ++i) {
+        const uint32_t *f = &mesh->indices[i*3];
+        if (f[0] == f[1] || f[1] == f[2] || f[2] == f[0]) continue;
+        memcpy(&copy->indices[3*w++], f, 3*sizeof(uint32_t));
+    }
+    copy->triangle_count = w;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Is every index in range and every used position finite? */
+static bool usable_mesh(const geomlib_trimesh *mesh)
+{
+    size_t i;
+    if (!mesh || !mesh->vertices || !mesh->indices || !mesh->triangle_count) return false;
+    for (i = 0; i < mesh->triangle_count*3; ++i) {
+        geomlib_vec3 p;
+        if (mesh->indices[i] >= mesh->vertex_count) return false;
+        p = mesh->vertices[mesh->indices[i]];
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) return false;
+    }
+    return true;
+}
+
+/* Interpolate the texture coordinates of the input surface at each vertex. */
+static int transfer_texcoords(const reference_surface *ref, const geomlib_vec2 *texcoords,
+                              geomlib_trimesh *mesh)
+{
+    size_t i;
+    mesh->texcoords = (geomlib_vec2 *)malloc(mesh->vertex_capacity*sizeof(geomlib_vec2));
+    if (!mesh->texcoords) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < mesh->vertex_count; ++i) {
+        geomlib_vec3 closest = mesh->vertices[i];
+        const uint32_t *v;
+        uint32_t t = 0;
+        double w[3], x = 0.0, y = 0.0;
+        int k;
+        geomlib_bvh_closest_point(&ref->bvh, mesh->vertices[i], &closest, NULL, &t);
+        triangle_weights(&ref->mesh, t, closest, w);
+        v = &ref->mesh.indices[(size_t)t*3];
+        for (k = 0; k < 3; ++k) {
+            x += w[k]*texcoords[v[k]].x;
+            y += w[k]*texcoords[v[k]].y;
+        }
+        mesh->texcoords[i].x = (float)x;
+        mesh->texcoords[i].y = (float)y;
     }
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Split every metric-long edge once, in all triangles that use it, so that no
- * gaps open. Near vertex_cap only the longest edges are split. */
-static int split_long_edges(geomlib_trimesh *mesh, geomlib_metric3 **metrics, const geomlib_bvh *bvh,
-                            const mesh_edge *sharp, size_t sharp_count, size_t vertex_cap,
-                            size_t *split_count)
+/* Metric, normal and sharp edges at the vertices of the reference surface, to
+ * start from. */
+static int start_field(const reference_surface *ref, const uint32_t *group,
+                       geomlib_premesh_field *field)
 {
-    size_t total = mesh->triangle_count*3, count = 0, triangles = mesh->triangle_count, i, w;
-    split_edge *splits = (split_edge *)malloc(total*sizeof(split_edge));
-    geomlib_metric3 *grown;
-    int rc = GEOMLIB_MESH_SUCCESS;
-
-    *split_count = 0;
-    if (!splits) return GEOMLIB_MESH_ERROR_MEMORY;
+    size_t V = ref->mesh.vertex_count, total = ref->mesh.triangle_count*3, i;
+    uint32_t *seen = (uint32_t *)malloc(V*sizeof(uint32_t));
+    field->site = (geomlib_premesh_site *)malloc(V*sizeof(geomlib_premesh_site));
+    if (!seen || !field->site) {
+        free(seen);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (i = 0; i < V; ++i) {
+        field->site[i].metric = ref->metric[i];
+        field->site[i].normal = geomlib_vec3_create(0, 0, 0);
+        seen[i] = UINT32_MAX;
+    }
     for (i = 0; i < total; ++i) {
-        uint32_t u = mesh->indices[i], v = mesh->indices[i%3 == 2 ? i-2 : i+1];
-        split_edge e;
-        if (u == v) continue;
-        e.a = u < v ? u : v;
-        e.b = u < v ? v : u;
-        e.vertex = 0;
-        e.length = edge_metric_length(mesh, *metrics, e.a, e.b);
-        if (e.length > 1.33 && !is_sharp_edge(sharp, sharp_count, e.a, e.b)) splits[count++] = e;
+        uint32_t v = ref->mesh.indices[i];
+        /* A sharp edge ends or passes where the corners form several groups. */
+        if (seen[v] == UINT32_MAX) field->site[v].normal = ref->normal[i];
+        else if (seen[v] != group[i]) field->site[v].normal = geomlib_vec3_create(0, 0, 0);
+        if (seen[v] == UINT32_MAX) seen[v] = group[i];
     }
-    qsort(splits, count, sizeof(split_edge), compare_split_length);
-    for (i = 0, w = 0; i < count; ++i)
-        if (!w || splits[i].a != splits[w-1].a || splits[i].b != splits[w-1].b)
-            splits[w++] = splits[i];
-    count = w;
-    if (mesh->vertex_count >= vertex_cap) count = 0;
-    else if (count > vertex_cap - mesh->vertex_count) count = vertex_cap - mesh->vertex_count;
-    if (!count) goto done;
-
-    grown = (geomlib_metric3 *)realloc(*metrics, (mesh->vertex_count+count)*sizeof(*grown));
-    if (!grown) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
-    *metrics = grown;
-    for (i = 0; i < count; ++i) {
-        uint32_t a = splits[i].a, b = splits[i].b;
-        geomlib_vec3 closest, mid = geomlib_vec3_mul(
-            geomlib_vec3_add(mesh->vertices[a], mesh->vertices[b]), 0.5f);
-        geomlib_vec2 uv = {0.0f, 0.0f};
-        float dist;
-        if (geomlib_bvh_closest_point(bvh, mid, &closest, &dist, NULL)) mid = closest;
-        if (mesh->texcoords) {
-            uv.x = 0.5f*(mesh->texcoords[a].x + mesh->texcoords[b].x);
-            uv.y = 0.5f*(mesh->texcoords[a].y + mesh->texcoords[b].y);
-        }
-        splits[i].vertex = (uint32_t)mesh->vertex_count;
-        rc = geomlib_trimesh_add_vertex(mesh, mid, NULL, mesh->texcoords ? &uv : NULL);
-        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-        grown[splits[i].vertex] = geomlib_metric_interpolate(grown[a], grown[b], 0.5);
-    }
-    qsort(splits, count, sizeof(split_edge), compare_split_vertices);
-    for (i = 0; i < triangles; ++i) {
-        rc = divide_triangle(mesh, i, splits, count);
-        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    }
-    *split_count = count;
-done:
-    free(splits);
-    return rc;
+    free(seen);
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
                                const geomlib_anisotropic_params *params)
 {
-    size_t V, T;
-    geomlib_metric3 *metrics;
-    double base, scale;
-    geomlib_trimesh original;
-    geomlib_bvh bvh;
-    mesh_edge *sharp = NULL;
-    size_t sharp_count = 0;
-    bool keep_sharp;
-    float feature_angle;
-    int iters, iter;
-    int rc = GEOMLIB_MESH_ERROR_INVALID;
+    geomlib_anisotropic_params p = params ? *params : geomlib_anisotropic_params_default(0.1f);
+    reference_surface ref;
+    geomlib_trimesh work;
+    geomlib_premesh_field field;
+    uint32_t *group = NULL;
+    double limit;
+    size_t corners;
+    int rc;
 
-    if (!mesh || !mesh->vertices || !mesh->indices || mesh->triangle_count == 0)
+    if (!usable_mesh(mesh) || !(p.target_length > 0.0f) || !isfinite(p.target_length) ||
+        !(p.curvature_scale >= 0.0f) || !isfinite(p.curvature_scale))
         return GEOMLIB_MESH_ERROR_INVALID;
-    V = mesh->vertex_count;
-    T = mesh->triangle_count;
-    iters = params ? params->iterations : 5;
-    if (iters < 0) iters = 0;
-    if (iters > 20) iters = 20;
-    base = params ? params->target_length : 0.1f;
-    scale = params ? params->curvature_scale : 2.0f;
-    keep_sharp = params ? params->preserve_features : true;
-    feature_angle = params ? params->feature_angle : 45.0f;
-    memset(&original, 0, sizeof(original));
-    memset(&bvh, 0, sizeof(bvh));
+    if (p.iterations < 0) p.iterations = 0;
+    if (p.iterations > 20) p.iterations = 20;
+    memset(&ref, 0, sizeof(ref));
+    memset(&work, 0, sizeof(work));
+    memset(&field, 0, sizeof(field));
 
-    geomlib_trimesh_compute_normals(mesh);
-    metrics = (geomlib_metric3 *)malloc(V*sizeof(*metrics));
-    if (!mesh->normals || !metrics) {
+    rc = copy_surface(mesh, &ref.mesh);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = copy_surface(mesh, &work);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    if (!work.triangle_count) {
+        rc = GEOMLIB_MESH_ERROR_INVALID;
+        goto cleanup;
+    }
+    corners = work.triangle_count*3;
+    ref.metric = (geomlib_metric3 *)malloc(ref.mesh.vertex_count*sizeof(geomlib_metric3));
+    ref.normal = (geomlib_vec3 *)malloc(corners*sizeof(geomlib_vec3));
+    field.sharp = (uint8_t *)malloc(corners);
+    group = (uint32_t *)malloc(corners*sizeof(uint32_t));
+    rc = ref.metric && ref.normal && field.sharp && group
+        ? find_sharp_edges(&ref.mesh, p.preserve_features ? p.feature_angle : 0.0f,
+                           field.sharp, group)
+        : GEOMLIB_MESH_ERROR_MEMORY;
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = measure_reference(&ref, group, p.target_length, p.curvature_scale);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = start_field(&ref, group, &field);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
+
+    limit = LIMIT_MARGIN*(wanted_triangles(&ref) + (double)work.triangle_count);
+    if (!(limit < (double)MAX_TRIANGLES) ||
+        geomlib_bvh_build(&ref.bvh, &ref.mesh, GEOMLIB_BVH_QUALITY_MEDIUM) != GEOMLIB_MESH_SUCCESS) {
         rc = GEOMLIB_MESH_ERROR_MEMORY;
         goto cleanup;
     }
-    rc = geomlib_curvature_tensors(mesh, metrics);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-    for (size_t i = 0; i < V; ++i)
-        metrics[i] = vertex_metric(&metrics[i], mesh->normals[i], base, scale);
-
-    /* Keep a copy of the original surface for projection. */
-    rc = geomlib_trimesh_init(&original, V, T);
-    if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-    memcpy(original.vertices, mesh->vertices, V*sizeof(geomlib_vec3));
-    memcpy(original.indices, mesh->indices, T*3*sizeof(uint32_t));
-    original.vertex_count = V;
-    original.triangle_count = T;
-    geomlib_bvh_build(&bvh, &original, GEOMLIB_BVH_QUALITY_MEDIUM);
-
-    /* Sharp edges are never split, so this list stays valid. */
-    if (keep_sharp && feature_angle > 0.0f) {
-        sharp = find_sharp_edges(&original, feature_angle, &sharp_count);
-        if (!sharp) {
-            rc = GEOMLIB_MESH_ERROR_MEMORY;
-            goto cleanup;
-        }
+    field.project = project_to_reference;
+    field.ctx = &ref;
+    rc = geomlib_premesh_metric(&work, &field, p.iterations, (size_t)limit);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_remove_isolated_vertices(&work);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_trimesh_compute_normals(&work);
+    if (rc == GEOMLIB_MESH_SUCCESS && mesh->texcoords)
+        rc = transfer_texcoords(&ref, mesh->texcoords, &work);
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        geomlib_trimesh_free(mesh);
+        *mesh = work;
+        memset(&work, 0, sizeof(work));
     }
-
-    for (iter = 0; iter < iters; ++iter) {
-        size_t split_count;
-        /* 1. Split metric-long edges; a vertex cap prevents runaway growth. */
-        rc = split_long_edges(mesh, &metrics, &bvh, sharp, sharp_count, 8*V, &split_count);
-        if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
-        /* 2. Tangential relaxation toward the original surface. */
-        for (size_t i = 0; i < mesh->vertex_count; ++i) {
-            geomlib_vec3 closest;
-            float dist;
-            if (geomlib_bvh_closest_point(&bvh, mesh->vertices[i], &closest, &dist, NULL))
-                mesh->vertices[i] = geomlib_vec3_mul(
-                    geomlib_vec3_add(mesh->vertices[i], closest), 0.5f);
-        }
-        if (!split_count) break;
-    }
-
-    rc = geomlib_trimesh_compute_normals(mesh);
 
 cleanup:
-    geomlib_bvh_free(&bvh);
-    geomlib_trimesh_free(&original);
-    free(sharp);
-    free(metrics);
+    geomlib_bvh_free(&ref.bvh);
+    geomlib_trimesh_free(&ref.mesh);
+    geomlib_trimesh_free(&work);
+    free(ref.metric);
+    free(ref.normal);
+    free(field.site);
+    free(field.sharp);
+    free(group);
     return rc;
 }

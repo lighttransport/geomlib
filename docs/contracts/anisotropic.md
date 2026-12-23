@@ -12,28 +12,49 @@
 
 ## Approach
 
-Estimate a curvature tensor per face from the change of the vertex normals along
-its edges, average the tensors at the vertices, and build a per-vertex 3x3 metric
-from the principal curvatures and directions: high curvature shortens the wanted
-length along its own direction only. The result does not depend on the
-orientation of the mesh. Split metric-long edges in all their
-triangles at once, so no gaps open (BVH-projected new vertices), relax vertices toward the original surface, and repeat. Split
-work is bounded per pass and by a hard vertex cap (8x the input) to guarantee
-termination.
+- **Metric.** A curvature tensor per face, from the change of the vertex normals
+  along its edges, is averaged at the vertices. Curvature `k` along a principal
+  direction gives the wanted length `L / (1 + s*L*k)` along it, so high curvature
+  shortens edges in its own direction only. With `preserve_features` the two sides
+  of a sharp edge are measured apart: flat faces of a box count as flat.
+- **Length.** An edge has the mean of its lengths in the metrics of its two ends;
+  the wanted value is 1.
+- **Rounds.** Split above 1.33, collapse below 0.8 (no resulting edge above 1.5, or
+  1.33 in the last round), flip where the smallest angle in the metric grows and
+  the new edge is not too long, then two passes of smoothing with every edge as a
+  spring of length 1. Shared with the quad pre-remesh in `src/geomlib_premesh.c`.
+- **Surface.** New and moved vertices go to the closest point of the input surface
+  and take the metric there, interpolated over the input triangle. No step may
+  turn a face by 45 degrees or more, or away from the input normals. A split that
+  would do so is skipped.
+- **Sharp edges and boundaries** are tracked from the input. They are split at exact
+  midpoints; vertices slide or disappear only on straight parts.
 
 ## API / constraints
 
-`geomlib_remesh_anisotropic(mesh, params)`. C11, wasm32 safe. Parameters:
-target metric length, curvature scale, iterations, feature preservation.
-With `preserve_features`, edges sharper than `feature_angle` are never split.
+`geomlib_remesh_anisotropic(mesh, params)`. C11, wasm32 safe. On failure the mesh is
+unchanged. The triangle limit is 8 times (metric area / 0.433 + metric edge lengths +
+input triangles); passing it, or a limit above 2^25, returns the memory error.
+
+## Limits
+
+- Input vertices where a sharp edge or boundary bends are never removed, so finely
+  divided rims stay fine and edges there can be shorter than wanted.
+- Vertices are on the input surface, but faces are chords of it: a coarser result
+  deviates between the vertices.
+- With `preserve_features` off, sharp edges are cut, and some edges next to them can
+  stay longer than wanted.
+- Unwelded edges count as boundaries; both sides are remeshed independently.
+- A turned mesh gives nearly, not exactly, the same result.
 
 ## Acceptance
 
-`tests/test_anisotropic.cpp`: a 114-vertex sphere refines to 546 vertices and
-stays closed, with all vertices finite and within 0.1 of the unit sphere. A
-square and a tube give the same result in four orientations; the square reaches
-the wanted length and the tube gets shorter edges around it than along it. Box
-edges are split only when allowed. WASM smoke checks a smaller sphere remesh.
+`tests/test_anisotropic.cpp`: at least 90% of the edges of a sphere and a torus have
+an analytic metric length in 0.8-1.33, refining and coarsening; a fine target is
+reached; a box keeps area, corners and straight edges; random warped shapes keep
+their topology and stay on the surface; turned meshes agree within 5%; a tube has
+longer edges along than around it; bad and hopeless targets are refused. WASM smoke
+checks a smaller sphere remesh.
 
 ## Lean target
 
