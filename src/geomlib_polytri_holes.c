@@ -2,8 +2,8 @@
  * geomlib - Polygon triangulation with holes (see geomlib_polytri_holes.h)
  *
  * Clean-room implementation: build a constrained Delaunay triangulation of
- * all boundary vertices with every outer and hole edge constrained, then drop
- * triangles whose centroid lies inside a hole.
+ * all boundary vertices with every outer and hole edge constrained, then keep
+ * triangles whose centroid lies inside the outer polygon and outside all holes.
  *
  * C11, no external dependencies, wasm32 safe.
  */
@@ -95,11 +95,13 @@ int geomlib_triangulate_with_holes(const geomlib_vec2 *outer, size_t no,
     if (!result.triangles) { rc=GEOMLIB_MESH_ERROR_MEMORY; goto cleanup; }
     for (i = 0; i < cdt.triangle_count; ++i) {
         uint32_t a=cdt.triangles[i*3], b=cdt.triangles[i*3+1], c=cdt.triangles[i*3+2];
+        const geomlib_vec2 *p = cdt.vertices;
         geomlib_vec2 mid = geomlib_vec2_create(
-            (verts[a].x+verts[b].x+verts[c].x)/3.0f,
-            (verts[a].y+verts[b].y+verts[c].y)/3.0f);
+            (p[a].x+p[b].x+p[c].x)/3.0f,
+            (p[a].y+p[b].y+p[c].y)/3.0f);
         int in_hole = 0;
         size_t off = no, q;
+        if (!inside_polygon(mid, outer, no)) continue;
         for (q = 0; q < nh; ++q) {
             if (inside_polygon(mid, &verts[off], hole_sizes[q])) { in_hole=1; break; }
             off += hole_sizes[q];
@@ -110,9 +112,11 @@ int geomlib_triangulate_with_holes(const geomlib_vec2 *outer, size_t no,
         result.triangles[result.triangle_count*3+2]=c;
         result.triangle_count++;
     }
-    result.vertices = verts; verts=NULL;
-    result.vertex_count = nv;
+    /* The indices refer to the CDT's vertices, which can include crossings. */
+    result.vertices = cdt.vertices; cdt.vertices=NULL;
+    result.vertex_count = cdt.vertex_count;
     geomlib_cdt2d_free(&cdt);
+    free(verts);
     free(cons);
     *out = result;
     return GEOMLIB_MESH_SUCCESS;

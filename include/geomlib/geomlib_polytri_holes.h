@@ -1,8 +1,10 @@
 /*
  * geomlib - 2D polygon triangulation with holes
  *
- * Bridges holes into the outer boundary, then ear-clips the resulting simple
- * polygon. Triangle indices refer to concatenated [outer..., hole0..., ...].
+ * Builds a constrained Delaunay triangulation of all rings and keeps the
+ * triangles inside the outer ring and outside every hole. Triangle indices
+ * refer to `vertices` of the result, which holds [outer..., hole0..., ...]
+ * and then one vertex for each point where two rings cross.
  */
 
 #ifndef GEOMLIB_POLYTRI_HOLES_H
@@ -17,7 +19,7 @@ extern "C" {
 typedef struct {
     uint32_t *triangles;   /* 3 indices per triangle */
     size_t triangle_count;
-    geomlib_vec2 *vertices; /* owned concatenation of outer and hole points */
+    geomlib_vec2 *vertices; /* owned: outer and hole points, then crossings */
     size_t vertex_count;
 } geomlib_polytri_result;
 

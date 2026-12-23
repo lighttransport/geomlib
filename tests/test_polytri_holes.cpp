@@ -19,6 +19,26 @@ static bool inside_rect(geomlib_vec2 q, float lo, float hi)
     return q.x > lo && q.x < hi && q.y > lo && q.y < hi;
 }
 
+static double area_of(const geomlib_polytri_result &r)
+{
+    double area = 0.0;
+    for (size_t i = 0; i < r.triangle_count; ++i) {
+        geomlib_vec2 a=r.vertices[r.triangles[i*3]];
+        geomlib_vec2 b=r.vertices[r.triangles[i*3+1]];
+        geomlib_vec2 c=r.vertices[r.triangles[i*3+2]];
+        area += 0.5*std::fabs(((double)b.x-a.x)*((double)c.y-a.y)
+                             -((double)b.y-a.y)*((double)c.x-a.x));
+    }
+    return area;
+}
+
+static bool indices_in_range(const geomlib_polytri_result &r)
+{
+    for (size_t i = 0; i < r.triangle_count*3; ++i)
+        if (r.triangles[i] >= r.vertex_count) return false;
+    return true;
+}
+
 int main(void)
 {
     std::vector<geomlib_vec2> outer = {
@@ -87,6 +107,36 @@ int main(void)
                 rc, r.triangle_count, area);
     check(rc == GEOMLIB_MESH_SUCCESS && std::fabs(area-30.0) < 0.1,
           "two-hole area is 30");
+    geomlib_polytri_result_free(&r);
+
+    /* A hole that crosses the outline adds vertices at the crossings. */
+    std::vector<geomlib_vec2> cross = {
+        geomlib_vec2_create(2,3), geomlib_vec2_create(5,1.5f),
+        geomlib_vec2_create(3,3)
+    };
+    const geomlib_vec2 *holes3[1] = {cross.data()};
+    size_t sizes3[1] = {cross.size()};
+    r = geomlib_polytri_result_create();
+    rc = geomlib_triangulate_with_holes(outer.data(), outer.size(),
+                                        holes3, sizes3, 1, &r);
+    std::printf("polytri crossing hole rc=%d tris=%zu vertices=%zu\n",
+                rc, r.triangle_count, r.vertex_count);
+    check(rc == GEOMLIB_MESH_SUCCESS, "crossing hole triangulates");
+    check(indices_in_range(r), "crossing hole gives indices in range");
+    geomlib_polytri_result_free(&r);
+
+    /* The notch of a concave outline is not part of the polygon. */
+    std::vector<geomlib_vec2> ell = {
+        geomlib_vec2_create(0,0), geomlib_vec2_create(4,0),
+        geomlib_vec2_create(4,1), geomlib_vec2_create(1,1),
+        geomlib_vec2_create(1,4), geomlib_vec2_create(0,4)
+    };
+    r = geomlib_polytri_result_create();
+    rc = geomlib_triangulate_with_holes(ell.data(), ell.size(),
+                                        nullptr, nullptr, 0, &r);
+    std::printf("polytri L shape rc=%d area=%.4f expect=7\n", rc, area_of(r));
+    check(rc == GEOMLIB_MESH_SUCCESS && std::fabs(area_of(r)-7.0) < 1e-4,
+          "a concave outline is not filled to its hull");
     geomlib_polytri_result_free(&r);
 
     if (failures != 0) {
