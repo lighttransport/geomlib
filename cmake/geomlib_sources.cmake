@@ -50,7 +50,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_premesh.c
     ${GEOMLIB_ROOT}/src/geomlib_quadfield.c
     ${GEOMLIB_ROOT}/src/geomlib_quadfield_boundary.c
-    ${GEOMLIB_ROOT}/src/geomlib_quadfield_closed.c
+    ${GEOMLIB_ROOT}/src/geomlib_quadfield_part.c
     ${GEOMLIB_ROOT}/src/geomlib_quadfield_cones.c
     ${GEOMLIB_ROOT}/src/geomlib_quadfield_cut.c
     ${GEOMLIB_ROOT}/src/geomlib_quadfield_lattice.c

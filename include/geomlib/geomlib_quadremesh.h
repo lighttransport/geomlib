@@ -68,9 +68,9 @@ typedef struct {
     size_t max_memory_bytes;
 
     /* Field-aligned (geomlib_quadrangulate_field) options. */
-    int use_miq;   /* Use MIQ cross-field solver (default 0). */
-    int field_p5;  /* Open parts only: shape polish of the patch (default 0).
-                    * Closed parts always use the closed method. */
+    int use_miq;   /* Closed parts: try the MIQ cross-field first (default 0).
+                    * Parts with a boundary take their directions from it. */
+    int field_p5;  /* No effect. Kept so that callers still compile. */
 } geomlib_quadremesh_params;
 
 geomlib_quadremesh_params geomlib_quadremesh_params_default(void);
@@ -164,14 +164,15 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
                                      geomlib_quadmesh *out);
 
 /* Field-aligned quadrangulation: an all-quad mesh whose edges follow a smooth
- * direction field. The quad size is params->target_edge_length, or the mean
+ * direction field or the boundary. The quad size is params->target_edge_length, or the mean
  * input edge length when 0. params may be NULL for defaults.
  *
- * A closed connected part always gives a closed mesh of the same genus, whatever
- * field_p5 says. Where the field method finds no valid grid, the part gets the
- * all-quad result of geomlib_remesh_to_quads. Parts with a boundary give an open
- * patch that can miss some of the surface near its cuts. On failure the output is
- * empty. */
+ * Every connected part keeps its genus and its holes. Rows of quads run along each
+ * boundary. A vertex lies on every sharp corner (interior angle under 135 or over 225
+ * degrees), except where an outline is jagged at the size of the quads: there corners
+ * can be cut. Where the method finds no valid grid, and on one-sided or non-manifold
+ * parts, the part gets the all-quad result of geomlib_remesh_to_quads. The quads of a
+ * one-sided surface cannot be oriented consistently. On failure the output is empty. */
 int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output);

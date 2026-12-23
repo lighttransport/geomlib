@@ -1,10 +1,11 @@
 /*
- * geomlib - Field-aligned quadrangulation of closed surfaces, driver.
+ * geomlib - Field-aligned quadrangulation of one connected part.
  *
- * Every connected part is handled by itself: orientation field and cones, cut
- * graph through the cones, integer maps of the cut disk (see
- * geomlib_quadfield_lattice.c), unfolding where a map has folds, exact pullback
- * of the integer grid, and a polish that fits a square to every quad.
+ * The cones come from an orientation field on closed surfaces, and from the corners of
+ * the boundary on open ones. Then follow a cut graph through the cones, integer maps
+ * of the cut disk (see geomlib_quadfield_lattice.c), unfolding where a map has folds,
+ * exact pullback of the integer grid, and a polish that fits a square to every quad.
+ * Where no map works, the pairing method takes over.
  *
  * C11, no external dependencies, wasm32 safe.
  */
@@ -27,6 +28,8 @@
 #define FQ_PART_MIN_TRIANGLES 128
 /* Largest mesh that is refined for another try. */
 #define FQ_OPEN_MAX_REFINED 30000
+/* Open maps that are stretched more than this are not worth unfolding. */
+#define FQ_OPEN_MAX_EXCESS 0.3
 
 /* Move every vertex to the mean of the squares fitted to its quads. The best
  * square of a quad has its center and the mean of its half diagonals, each
@@ -231,6 +234,7 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
             if ((folds != 0) != (round == 1)) continue;
             if (folds) {
                 if (unfolded++ == FQ_PART_MAX_UNFOLD) break;
+                if (bd && m->excess > FQ_OPEN_MAX_EXCESS) break;
                 prc = geomlib_fq_unfold(cut, lat->nvar, lat->var, lat->rot, lat->dof, m->off, m->uv, &folds);
                 if (prc == GEOMLIB_MESH_ERROR_MEMORY) { rc = prc; return rc; }
             }
@@ -426,8 +430,8 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     /* Which corners count, how often the mesh is refined first, and whether maps with
      * folds are unfolded, which is slow. Small holes need room for the cones around them,
      * and outlines like a saw make no good grid lines. */
-    static const struct { int strict, level, rounds; } plan[7] = {
-        {0, 0, 1}, {0, 1, 1}, {0, 0, 2}, {1, 0, 1}, {2, 0, 1}, {1, 0, 2}, {2, 0, 2}};
+    static const struct { int strict, level, rounds; } plan[6] = {
+        {0, 0, 1}, {0, 1, 1}, {0, 0, 2}, {1, 0, 1}, {2, 0, 1}, {2, 0, 2}};
     geomlib_accel *acc;
     geomlib_trimesh fine = {0};
     const geomlib_trimesh *w;
@@ -441,7 +445,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
     if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
     rc = part_refine(part, &fine, &w);
-    for (k = 0; k < 7 && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
+    for (k = 0; k < 6 && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
         geomlib_trimesh work = {0}, next = {0};
         fq_boundary bd = {0}, all = {0};
         geomlib_quadmesh q = {0};

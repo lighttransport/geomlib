@@ -19,7 +19,7 @@ int geomlib_fq_half_edges(const geomlib_trimesh *m, uint32_t *opp)
     fq_map he;
     int created, rc = GEOMLIB_MESH_ERROR_MEMORY;
     memset(&he, 0, sizeof(he));
-    if (geomlib_fq_map_init(&he, n + 1, 1) != GEOMLIB_MESH_SUCCESS) return rc;
+    if (geomlib_fq_map_init(&he, n + 1) != GEOMLIB_MESH_SUCCESS) return rc;
     for (i = 0; i < n; ++i) {
         uint32_t a = m->indices[i], b = m->indices[i % 3 == 2 ? i - 2 : i + 1];
         created = 0;

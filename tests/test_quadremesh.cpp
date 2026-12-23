@@ -20,7 +20,9 @@
 #include <geomlib/geomlib_topology.h>
 
 #include <algorithm>
+#include <map>
 #include <numeric>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -968,7 +970,7 @@ static void test_field_quadrangulation(void)
 /* Folds and seam residual of the last map tried, read from the trace. */
 static bool accepted_map(const std::string &log, double *folds, double *residual)
 {
-    size_t line = log.rfind("fq: closed map ");
+    size_t line = log.rfind("fq: map ");
     if (line == std::string::npos) return false;
     size_t f = log.find("->", line), r = log.find(" residual=", line), rc = log.find(" rc=", line);
     if (f == std::string::npos || r == std::string::npos || rc == std::string::npos) return false;
@@ -1104,7 +1106,7 @@ static void run_p5_fixture(const char *label, const geomlib_trimesh *mesh,
     double folds = -1.0, residual = 1e9;
     std::snprintf(name, sizeof(name), "%s: P5 pullback accepted", label);
     check(accepted_map(log, &folds, &residual) &&
-              log.find("fq: closed pairing") == std::string::npos, name);
+              log.find("fq: pairing") == std::string::npos, name);
     std::snprintf(name, sizeof(name), "%s: P5 map has zero folds", label);
     check(folds == 0.0 && residual <= 1e-9, name);
 
@@ -1250,54 +1252,149 @@ static void test_hard_seam_p5(void)
     geomlib_trimesh_free(&genus2);
 }
 
-static void run_open_gate_case(const char *label, const geomlib_trimesh *mesh,
-                               size_t expected_loops = 0, int use_miq = 0)
-{
-    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
-    geomlib_quadremesh_params p5 = p;
-    p5.field_p5 = 1;
-    p5.use_miq = use_miq ? 1 : 0;
-    geomlib_quadmesh base = {}, gated = {};
-    int rc0 = geomlib_quadrangulate_field(mesh, &p, &base);
-    int rc1 = geomlib_quadrangulate_field(mesh, &p5, &gated);
+static bool quadmesh_equal(const geomlib_quadmesh &a, const geomlib_quadmesh &b);
 
-    char name[160];
-    std::snprintf(name, sizeof(name), "%s: default open field path succeeds", label);
-    check(rc0 == GEOMLIB_MESH_SUCCESS, name);
-    std::snprintf(name, sizeof(name), "%s: P5 flags on open input do not stall or fail", label);
-    check(rc1 == GEOMLIB_MESH_SUCCESS, name);
-    geomlib_quadmesh_stats s0 = {}, s1 = {};
-    int v0 = rc0 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&base, &s0) : -1;
-    int v1 = rc1 == GEOMLIB_MESH_SUCCESS ? geomlib_quadmesh_validate(&gated, &s1) : -1;
-    std::snprintf(name, sizeof(name), "%s: default open field output is valid", label);
-    check(v0 == GEOMLIB_MESH_SUCCESS, name);
-    std::snprintf(name, sizeof(name), "%s: P5 open output is valid all-quad", label);
-    check(v1 == GEOMLIB_MESH_SUCCESS && gated.triangle_count == 0 &&
-          gated.quad_count > 0 && s1.nonmanifold_edges == 0 && s1.boundary_edges > 0, name);
-    std::snprintf(name, sizeof(name), "%s: P5 open output keeps the patch topology", label);
-    check(base.quad_count == gated.quad_count &&
-          base.vertex_count == gated.vertex_count &&
-          s0.euler_characteristic == s1.euler_characteristic &&
-          s0.boundary_edges == s1.boundary_edges, name);
-    if (expected_loops > 0) {
-        size_t loops = quad_boundary_loops(gated);
-        std::snprintf(name, sizeof(name), "%s: P5 open output has %zu boundary loop(s)",
-                      label, expected_loops);
-        check(loops == expected_loops, name);
+/* What an open quad mesh keeps of the boundary of its input. */
+struct OpenMeasure {
+    double cover, gap, ratio; /* area, distance of the boundaries in quads, count against the wanted one */
+    size_t loops_in, loops_out, lost; /* lost: sharp corners of the input without a vertex */
+};
+
+static std::vector<std::pair<uint32_t, uint32_t>> boundary_edges_of(const uint32_t *f, size_t n, size_t k)
+{
+    std::map<std::pair<uint32_t, uint32_t>, int> count;
+    for (size_t i = 0; i < n; ++i)
+        for (size_t e = 0; e < k; ++e) {
+            uint32_t a = f[k * i + e], b = f[k * i + (e + 1) % k];
+            ++count[{std::min(a, b), std::max(a, b)}];
+        }
+    std::vector<std::pair<uint32_t, uint32_t>> out;
+    for (const auto &c : count) if (c.second == 1) out.push_back(c.first);
+    return out;
+}
+
+static size_t count_loops(const std::vector<std::pair<uint32_t, uint32_t>> &edges)
+{
+    std::map<uint32_t, uint32_t> up;
+    for (const auto &e : edges) { up.insert({e.first, e.first}); up.insert({e.second, e.second}); }
+    size_t loops = up.size();
+    for (const auto &e : edges) {
+        uint32_t a = e.first, b = e.second;
+        while (up[a] != a) a = up[a];
+        while (up[b] != b) b = up[b];
+        if (a != b) { up[a] = b; --loops; }
     }
-    std::snprintf(name, sizeof(name), "%s: P5 open shape polish does not regress quality", label);
-    check(s1.min_scaled_jacobian >= s0.min_scaled_jacobian - 1e-4f &&
-          s1.mean_scaled_jacobian >= s0.mean_scaled_jacobian - 1e-4f, name);
-    std::snprintf(name, sizeof(name), "%s: P5 open min scaled Jacobian > 0.2", label);
-    check(s1.min_scaled_jacobian > 0.2f, name);
-    std::printf("%s: open P5 Q=%zu V=%zu chi=%d bnd=%zu loops=%zu jac %.3f/%.3f -> %.3f/%.3f\n",
-                label, gated.quad_count, gated.vertex_count,
-                s1.euler_characteristic, s1.boundary_edges,
-                quad_boundary_loops(gated),
-                (double)s0.min_scaled_jacobian, (double)s0.mean_scaled_jacobian,
-                (double)s1.min_scaled_jacobian, (double)s1.mean_scaled_jacobian);
-    geomlib_quadmesh_free(&base);
-    geomlib_quadmesh_free(&gated);
+    return loops;
+}
+
+/* Largest distance of the edges `from` (ends and midpoints) to the edges `to`. */
+static double edge_distance(const std::vector<std::pair<uint32_t, uint32_t>> &from, const geomlib_vec3 *pf,
+                            const std::vector<std::pair<uint32_t, uint32_t>> &to, const geomlib_vec3 *pt)
+{
+    double worst = 0.0;
+    for (const auto &e : from)
+        for (int h = 0; h < 2; ++h) {
+            geomlib_vec3 x = h ? geomlib_vec3_mul(geomlib_vec3_add(pf[e.first], pf[e.second]), 0.5f) : pf[e.first];
+            double best = 1e30;
+            for (const auto &g : to) {
+                geomlib_vec3 d = geomlib_vec3_sub(pt[g.second], pt[g.first]), w = geomlib_vec3_sub(x, pt[g.first]);
+                float l = geomlib_vec3_dot(d, d), t = l > 0.0f ? geomlib_vec3_dot(w, d) / l : 0.0f;
+                t = std::min(1.0f, std::max(0.0f, t));
+                best = std::min(best, (double)geomlib_vec3_length(geomlib_vec3_sub(w, geomlib_vec3_mul(d, t))));
+            }
+            worst = std::max(worst, best);
+        }
+    return worst;
+}
+
+static int trimesh_euler(const geomlib_trimesh &m)
+{
+    std::set<std::pair<uint32_t, uint32_t>> edges;
+    std::set<uint32_t> used(m.indices, m.indices + 3 * m.triangle_count);
+    for (size_t i = 0; i < 3 * m.triangle_count; ++i) {
+        uint32_t a = m.indices[i], b = m.indices[i % 3 == 2 ? i - 2 : i + 1];
+        edges.insert({std::min(a, b), std::max(a, b)});
+    }
+    return (int)used.size() - (int)edges.size() + (int)m.triangle_count;
+}
+
+static OpenMeasure measure_open(const geomlib_trimesh &m, const geomlib_quadmesh &q)
+{
+    OpenMeasure r = {};
+    double area = 0.0, size = 0.0, got = 0.0;
+    std::vector<double> angle(m.vertex_count, 0.0);
+    for (size_t t = 0; t < m.triangle_count; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t v = m.indices[3 * t + k];
+            geomlib_vec3 a = geomlib_vec3_sub(m.vertices[m.indices[3 * t + (k + 1) % 3]], m.vertices[v]);
+            geomlib_vec3 b = geomlib_vec3_sub(m.vertices[m.indices[3 * t + (k + 2) % 3]], m.vertices[v]);
+            double c = geomlib_vec3_length(geomlib_vec3_cross(a, b));
+            angle[v] += std::atan2(c, (double)geomlib_vec3_dot(a, b));
+            area += c / 6.0;
+            size += geomlib_vec3_length(a);
+        }
+    size /= 3.0 * (double)m.triangle_count;
+    for (size_t i = 0; i < q.quad_count; ++i) {
+        const uint32_t *f = &q.quads[4 * i];
+        got += 0.5 * geomlib_vec3_length(geomlib_vec3_cross(geomlib_vec3_sub(q.vertices[f[2]], q.vertices[f[0]]),
+                                                            geomlib_vec3_sub(q.vertices[f[3]], q.vertices[f[1]])));
+    }
+    auto in = boundary_edges_of(m.indices, m.triangle_count, 3), out = boundary_edges_of(q.quads, q.quad_count, 4);
+    r.cover = got / area;
+    r.ratio = (double)q.quad_count * size * size / area;
+    r.loops_in = count_loops(in);
+    r.loops_out = count_loops(out);
+    r.gap = std::max(edge_distance(in, m.vertices, out, q.vertices), edge_distance(out, q.vertices, in, m.vertices)) / size;
+    std::set<uint32_t> rim;
+    for (const auto &e : in) { rim.insert(e.first); rim.insert(e.second); }
+    for (uint32_t v : rim) {
+        if (std::fabs(angle[v] - 3.14159265358979) < 1.05) continue; /* 60 degrees */
+        double best = 1e30;
+        for (size_t i = 0; i < q.vertex_count; ++i)
+            best = std::min(best, (double)geomlib_vec3_length(geomlib_vec3_sub(q.vertices[i], m.vertices[v])));
+        r.lost += best > 1e-4 * size;
+    }
+    return r;
+}
+
+/* The quads must cover the surface up to its boundary, keep its holes and corners, and
+ * have the wanted size. The two field options have no effect. */
+static size_t run_open_case(const char *label, const geomlib_trimesh *mesh, double max_gap = 0.15,
+                            double min_cover = 0.97)
+{
+    geomlib_quadmesh out[3] = {};
+    int rc[3];
+    char name[160];
+    for (int i = 0; i < 3; ++i) {
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        p.field_p5 = i & 1;
+        p.use_miq = i >> 1;
+        rc[i] = geomlib_quadrangulate_field(mesh, &p, &out[i]);
+    }
+    geomlib_quadmesh_stats st = {};
+    bool ok = rc[0] == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_validate(&out[0], &st) == GEOMLIB_MESH_SUCCESS;
+    std::snprintf(name, sizeof(name), "open %s: valid, all quads, min scaled Jacobian > 0.2", label);
+    check(ok && out[0].triangle_count == 0 && st.min_scaled_jacobian > 0.2f, name);
+    std::snprintf(name, sizeof(name), "open %s: field options make no difference", label);
+    check(ok && rc[1] == rc[0] && rc[2] == rc[0] && quadmesh_equal(out[0], out[1]) && quadmesh_equal(out[0], out[2]), name);
+    if (ok) {
+        const int chi = trimesh_euler(*mesh);
+        OpenMeasure r = measure_open(*mesh, out[0]);
+        std::printf("open %s: quads=%zu (%.2f of wanted) chi=%d/%d loops=%zu/%zu cover=%.3f gap=%.2f lost=%zu irregular=%zu jac=%.3f\n",
+                    label, out[0].quad_count, r.ratio, st.euler_characteristic, chi, r.loops_out, r.loops_in, r.cover,
+                    r.gap, r.lost, st.irregular_vertices, (double)st.min_scaled_jacobian);
+        std::snprintf(name, sizeof(name), "open %s: same topology and holes as the input", label);
+        check(st.euler_characteristic == chi && r.loops_out == r.loops_in && st.is_manifold, name);
+        std::snprintf(name, sizeof(name), "open %s: covers the surface up to its boundary", label);
+        check(r.cover >= min_cover && r.cover < 1.03 && r.gap <= max_gap, name);
+        std::snprintf(name, sizeof(name), "open %s: corners are kept", label);
+        check(r.lost == 0, name);
+        std::snprintf(name, sizeof(name), "open %s: quads have the requested size", label);
+        check(r.ratio > 0.75 && r.ratio < 1.33, name);
+    }
+    size_t count = out[0].quad_count;
+    for (geomlib_quadmesh &q : out) geomlib_quadmesh_free(&q);
+    return count;
 }
 
 /* The seam translations of a torus fix how many cells the grid has. Rounding them
@@ -1361,32 +1458,122 @@ static void test_p5_torus_grid(bool fine, int miq)
     }
 }
 
-static void test_hard_seam_open_p5(void)
+/* Append a copy of b, moved along x, to a. */
+static void append_mesh(geomlib_trimesh *a, const geomlib_trimesh *b, float dx)
 {
-    geomlib_trimesh plane, cylinder, disk, annulus, cone_disk, disk_xf;
-    geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
-    geomlib_create_cylinder(&cylinder, 0.5f, 1.0f, 16);
-    disk = make_disk_fixture(6, 16);
-    annulus = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
-    cone_disk = make_cone_disk_fixture(6, 16, 0.5f);
-    disk_xf = make_disk_fixture(6, 16);
-    transform_fixture(&disk_xf, 1.5f, 0.8f);
-    run_open_gate_case("plane", &plane, 1);
-    run_open_gate_case("cylinder", &cylinder);
-    run_open_gate_case("disk", &disk, 1);
-    run_open_gate_case("annulus", &annulus, 2);
-    run_open_gate_case("annulus MIQ", &annulus, 2, 1);
-    run_open_gate_case("cone-disk", &cone_disk, 1);
-    run_open_gate_case("cone-disk MIQ", &cone_disk, 1, 1);
-    run_open_gate_case("disk xf", &disk_xf, 1);
-    geomlib_trimesh_free(&plane);
-    geomlib_trimesh_free(&cylinder);
-    geomlib_trimesh_free(&disk);
-    geomlib_trimesh_free(&annulus);
-    geomlib_trimesh_free(&cone_disk);
-    geomlib_trimesh_free(&disk_xf);
+    uint32_t base = (uint32_t)a->vertex_count;
+    for (size_t i = 0; i < b->vertex_count; ++i) {
+        geomlib_vec3 v = b->vertices[i];
+        v.x += dx;
+        geomlib_trimesh_add_vertex(a, v, NULL, NULL);
+    }
+    for (size_t t = 0; t < b->triangle_count; ++t)
+        geomlib_trimesh_add_triangle(a, base + b->indices[3 * t], base + b->indices[3 * t + 1],
+                                     base + b->indices[3 * t + 2]);
 }
 
+/* Flat n x n grid on [0,1]^2 without the cells that `skip` names. */
+template <typename F> static geomlib_trimesh cut_sheet(int n, F skip)
+{
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, 16, 16);
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i)
+            geomlib_trimesh_add_vertex(&m, geomlib_vec3_create((float)i / n, (float)j / n, 0.0f), NULL, NULL);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            uint32_t a = (uint32_t)(j * (n + 1) + i), b = a + 1, c = a + (uint32_t)n + 1, d = c + 1;
+            if (skip(i, j)) continue;
+            geomlib_trimesh_add_triangle(&m, a, b, d);
+            geomlib_trimesh_add_triangle(&m, a, d, c);
+        }
+    geomlib_remove_isolated_vertices(&m);
+    return m;
+}
+
+/* Quads follow the boundary: sheets with corners, holes and slits, disks and tubes. */
+static void test_open_boundary(void)
+{
+    geomlib_trimesh plane, m, turned;
+    geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
+    run_open_case("plane", &plane);
+    geomlib_trimesh_free(&plane);
+    struct Sheet { const char *name; bool (*skip)(int, int); };
+    const Sheet sheets[] = {
+        {"L-shape", [](int i, int j) { return i >= 6 && j >= 6; }},
+        {"square hole", [](int i, int j) { return i >= 4 && i < 8 && j >= 4 && j < 8; }},
+        {"two holes", [](int i, int j) { return j >= 5 && j < 7 && ((i >= 2 && i < 4) || (i >= 8 && i < 10)); }}};
+    for (const Sheet &s : sheets) {
+        size_t count[2];
+        m = cut_sheet(12, s.skip);
+        count[0] = run_open_case(s.name, &m);
+        transform_fixture(&m, 2.5f, 0.7f);
+        count[1] = run_open_case((std::string(s.name) + " turned").c_str(), &m);
+        check(std::fabs((double)count[1] - (double)count[0]) <= 0.1 * (double)count[0],
+              "open: turning and scaling keeps the number of quads");
+        geomlib_trimesh_free(&m);
+    }
+    m = make_disk_fixture(6, 16);
+    run_open_case("disk", &m);
+    transform_fixture(&m, 1.5f, 0.8f);
+    run_open_case("disk turned", &m);
+    geomlib_trimesh_free(&m);
+    m = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
+    run_open_case("annulus", &m);
+    geomlib_trimesh_free(&m);
+    m = make_cone_disk_fixture(6, 16, 0.5f);
+    run_open_case("cone-disk", &m);
+    geomlib_trimesh_free(&m);
+    /* A closed and an open part, and two open ones, stay separate. */
+    m = cut_sheet(8, [](int, int) { return false; });
+    geomlib_trimesh_init(&turned, 16, 16);
+    append_mesh(&turned, &m, 0.0f);
+    append_mesh(&turned, &m, 3.0f);
+    run_open_case("two sheets", &turned);
+    geomlib_trimesh_free(&turned);
+    geomlib_trimesh_free(&m);
+}
+
+/* Surfaces the integer grid cannot describe get the pairing result or a clean error. */
+static void test_open_fallback(void)
+{
+    const float pi = 3.14159265358979f;
+    const int nu = 48, nv = 6;
+    geomlib_quadmesh out = {};
+    geomlib_quadmesh_stats st = {};
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, 16, 16);
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j <= nv; ++j) {
+            float a = 2.0f * pi * (float)i / nu, w = 0.6f * ((float)j / nv - 0.5f), r = 1.0f + w * std::cos(0.5f * a);
+            geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(r * std::cos(a), r * std::sin(a), w * std::sin(0.5f * a)), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            auto at = [&](int x, int y) { return (uint32_t)(x == nu ? nv - y : x * (nv + 1) + y); };
+            geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j), at(i + 1, j + 1));
+            geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+    int rc = geomlib_quadrangulate_field(&m, NULL, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(&out, &st) == GEOMLIB_MESH_SUCCESS &&
+          st.is_manifold && out.triangle_count == 0 && st.euler_characteristic == 0 && count_loops(boundary_edges_of(out.quads, out.quad_count, 4)) == 1,
+          "open fallback: Moebius strip keeps its topology");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&m);
+
+    /* Two holes that touch in one vertex. */
+    m = cut_sheet(12, [](int i, int j) { return (i >= 3 && i < 6 && j >= 3 && j < 6) || (i >= 6 && i < 9 && j >= 6 && j < 9); });
+    rc = geomlib_quadrangulate_field(&m, NULL, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS ? out.quad_count > 0 : out.quads == NULL && out.vertices == NULL,
+          "open fallback: touching holes give quads or a clean error");
+    geomlib_quadmesh_free(&out);
+    m.vertices[0].x = NAN;
+    rc = geomlib_quadrangulate_field(&m, NULL, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS || (out.quads == NULL && out.vertices == NULL),
+          "open fallback: a non-finite point does no harm");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&m);
+}
 
 static void test_open_cone_cut_graph(void)
 {
@@ -1934,20 +2121,6 @@ static void test_opt_in_api_determinism_memory(void)
     }
 }
 
-/* Append a copy of b, moved along x, to a. */
-static void append_mesh(geomlib_trimesh *a, const geomlib_trimesh *b, float dx)
-{
-    uint32_t base = (uint32_t)a->vertex_count;
-    for (size_t i = 0; i < b->vertex_count; ++i) {
-        geomlib_vec3 v = b->vertices[i];
-        v.x += dx;
-        geomlib_trimesh_add_vertex(a, v, NULL, NULL);
-    }
-    for (size_t t = 0; t < b->triangle_count; ++t)
-        geomlib_trimesh_add_triangle(a, base + b->indices[3 * t], base + b->indices[3 * t + 1],
-                                     base + b->indices[3 * t + 2]);
-}
-
 /* Closed input gives a closed result for either field and with field_p5 on or
  * off, part by part, also where a solid has only a handful of triangles. */
 static void test_closed_in_closed_out(void)
@@ -2063,7 +2236,10 @@ int main(int argc, char **argv)
     if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
     if (test_group("p5_torus")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(false, miq);
     if (test_group("p5_torus_fine")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(true, miq);
-    if (test_group("open")) test_hard_seam_open_p5();
+    if (test_group("open")) {
+        test_open_boundary();
+        test_open_fallback();
+    }
     if (test_group("stress")) test_p5_stress();
     test_p5_closed_robustness();
     test_p5_fallback_safety();

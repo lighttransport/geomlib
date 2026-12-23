@@ -189,22 +189,25 @@ for large inputs.
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
-- Field-aligned output of surfaces with a boundary is a single patch. Quads near
-  the cuts are dropped, so tubes keep only 52-68% of the wanted quads, and a tube
-  or dome can get extra holes. The minimum scaled Jacobian can be 0 there unless
-  `field_p5` is set. This older method needs its own redesign.
+- An outline that is jagged at the size of the quads, such as a hole left by removed
+  triangles, makes no good grid lines. If the exact outline gives no good mesh, its
+  steps are smoothed: the gap was 0.5-1.1 quads on three sweep shapes, and corners
+  were lost.
+- On coarse round boundaries the quads cut the bends (gap 0.3-0.5 quads with 7 quads
+  around a tube or 6 around a disk).
+- The mean input edge length counts for the quad size of all parts together.
 - A tube with room for only two quads around it cannot get right angles.
 
 ## Field-aligned quadrangulation
 
 `geomlib_quadrangulate_field()` splits the input into connected parts. Options:
 `target_edge_length` (quad size, default the mean input edge), `use_miq` (which
-orientation field is tried first) and `field_p5` (shape polish, open parts only).
+orientation field is tried first on closed parts). `field_p5` has no effect any more.
 
 ### Closed parts (since 2026-12-23)
 
 Every closed part gives a closed all-quad mesh of the same genus. Files:
-`geomlib_quadfield_closed.c`, `_cones.c`, `_lattice.c`, `_solve.c`, `_pullback.c`.
+`geomlib_quadfield_part.c`, `_cones.c`, `_lattice.c`, `_solve.c`, `_pullback.c`.
 
 1. **Cones.** The orientation field gives `|4 chi|` cones of one sign, none on a
    torus. Each then moves to the vertex with the lowest energy of the flat metric
@@ -227,13 +230,43 @@ Every closed part gives a closed all-quad mesh of the same genus. Files:
 Inputs under 128 triangles are first split at edge midpoints. Coordinates are never
 compared with an axis, so turned and scaled copies give nearly the same count.
 
-### Open parts
+### Parts with a boundary (since 2026-12-24)
 
-The rest of this section, and the benchmark and phase sections after it, are the
-development log. Where they describe closed surfaces (hard seams, seam translations,
-retries on smoothed copies, fold repair, the P4 continuation, `fq_p4_*`), the code is
-gone and the method above replaces it. The numbers are kept for comparison.
+The same lattice of integer maps, with the boundary as part of the grid
+(`geomlib_quadfield_boundary.c`):
 
+1. **Corners.** A boundary vertex with an interior angle under 135 or over 225 degrees
+   takes one quarter turn out or in (two at the tip of a slit). An outer and an inner
+   corner less than half a quad apart cancel. The rest of a loop is smooth.
+2. **Cones.** `4 chi - sum of corners` cones lie inside: none for a rectangle, L-shape
+   or tube, 4 for a disk, -4 more per round hole. They minimise the same energy, with
+   the corners as fixed charges and the mirror force of the boundary, and stay 0.9
+   quads away from it and from each other. Closer, the grid would put them on the
+   boundary line and the map would fold. One turning condition per further loop keeps
+   the loops aligned.
+3. **Maps.** The stretch between two corners, or a smooth loop, is one side without a
+   partner: its length is an integer of at least 1 (3 for a loop) and its points slide
+   along one grid line. That fixes the rotation, so there is one best direction, and
+   only 41 scales are scanned. Free points are nudged by 1e-4 quads, because flat
+   symmetric input puts many mesh edges exactly on grid lines.
+4. **Polish.** Boundary vertices move along their own arc only. Corners are fixed, and
+   the nearest vertex moves onto each milder bend unless that costs too much quality.
+5. **Attempts,** until the minimum scaled Jacobian is above 0.2: all corners; the mesh
+   refined once; with unfolding; only corners sharper than 60 degrees; also without
+   steps of up to two quads. Else the best result, else pairing. One-sided and
+   non-manifold parts go to pairing directly.
+
+Directions come from the boundary, so `use_miq` has no effect here. On the 46 open
+sweep shapes (`tools/quad_compare`), 38 pass every measure (area within 3%, boundary gap
+up to 0.15 quads, corners kept, count within 0.75-1.33, minimum Jacobian above 0.2).
+Only the Moebius strip needs pairing. The old method passed none of them.
+
+### Development log
+
+The rest of this section, and the benchmark and phase sections after it, are history.
+Where they describe hard seams, seam translations, retries on smoothed copies, fold
+repair, the P4 continuation, `fq_p4_*`, or the open patch, the code is gone and the
+methods above replace it. The numbers are kept for comparison.
 
 `geomlib_quadrangulate_field()` is the first R3 slice. Options are passed via
 `geomlib_quadremesh_params` (no environment variables):

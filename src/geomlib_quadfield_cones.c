@@ -132,7 +132,7 @@ static int cones_loops(const geomlib_trimesh *m, const double *w, const double *
     double *f = (double *)malloc(V * sizeof(double));
     memset(&he, 0, sizeof(he));
     if (!mark || !seen || !queue || !up || !opp || !depth || !start || !fan || !f ||
-        geomlib_fq_map_init(&he, 3 * T + 1, 1) != GEOMLIB_MESH_SUCCESS) goto done;
+        geomlib_fq_map_init(&he, 3 * T + 1) != GEOMLIB_MESH_SUCCESS) goto done;
     for (i = 0; i < 3 * T; ++i) {
         uint32_t a = m->indices[i], b = m->indices[i % 3 == 2 ? i - 2 : i + 1];
         size_t k = geomlib_fq_map_slot(&he, ((uint64_t)a << 32) | b, NULL);

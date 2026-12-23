@@ -46,12 +46,11 @@ typedef struct qm_edgeset {
  * candidates + cost map + matching graph + BVH + output). */
 #define QM_BYTES_PER_TRIANGLE 512
 
+/* Hash map from 64-bit keys to 32-bit values. */
 typedef struct fq_map {
     uint64_t *keys;
     uint8_t *used;
-    uint32_t *val;  /* optional payloads (wide maps only) */
-    uint32_t *tri;
-    float *score;
+    uint32_t *val;  /* payload */
     size_t cap, count;
 } fq_map;
 
@@ -158,7 +157,7 @@ void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
 
 void geomlib_fq_map_free(fq_map *m);
 
-int geomlib_fq_map_init(fq_map *m, size_t want, int wide);
+int geomlib_fq_map_init(fq_map *m, size_t want);
 
 /* Slot holding key, inserting it if absent; *created reports an insert.
  * Returns SIZE_MAX on allocation failure. */
@@ -166,34 +165,11 @@ size_t geomlib_fq_map_slot(fq_map *m, uint64_t key, int *created);
 
 size_t geomlib_fq_map_find(const fq_map *m, uint64_t key);
 
-/* Combed absolute field angle per triangle: propagate a consistent 90-degree
- * rotation across the mesh by breadth-first search, transporting the field
- * direction across each shared edge. beta[f] is the field angle in face f's
- * frame plus the chosen multiple of 90 degrees. */
-int geomlib_fq_comb_field(const geomlib_trimesh *m, const qm_edgeset *es,
-                         const float *alpha, float *beta);
-
-/* Extend the seam set with branch cuts from singular vertices to the existing
- * seam, so the field is trivialized on the cut mesh. The quarter index sums to
- * 4 * chi over the mesh (Poincare-Hopf). */
-int geomlib_fq_branch_cuts(const geomlib_trimesh *m,
-                          const geomlib_orientation_field *field,
-                          uint32_t **seams_io, size_t *ns_io);
-
 /* Solve the mean-zero cotangent system L x = b directly by pinning the last
  * vertex. Fails when L is not positive definite on the reduced space. */
 int geomlib_fq_vs_solve_direct(const geomlib_trimesh *m, const double *wi,
                               const double *wj, const double *wk,
                               const double *b, double *x);
-
-/* Split seam-tip vertices so the cut boundary is a simple walk. A tip (seam
- * degree 1) pinches the disk: its corner fan is one sector but the boundary
- * visits it twice. Each tip fan is cut in half, assigning the second half to a
- * duplicate vertex at the same position; the seam edge then has distinct
- * endpoints on its two sides. orig (cut vertex -> input vertex) is extended
- * accordingly. */
-int geomlib_fq_unpinch(geomlib_trimesh *m, const uint32_t *seams, size_t ns,
-                      uint32_t **orig_io);
 
 int geomlib_fq_build_seam_pairs(const geomlib_trimesh *cut,
                                const uint32_t *orig_v,

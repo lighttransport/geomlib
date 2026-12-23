@@ -258,7 +258,7 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
     delta = (double *)calloc(nv, sizeof(double));
     hop = (int *)calloc(nv, sizeof(int));
     if (!w || !b || !th || !turn || !queue || !count || !seen || !tree || !delta || !hop ||
-        geomlib_fq_map_init(&he, 3 * T + 1, 1) != GEOMLIB_MESH_SUCCESS) goto done;
+        geomlib_fq_map_init(&he, 3 * T + 1) != GEOMLIB_MESH_SUCCESS) goto done;
 
     geomlib_fq_connection_weights(work, w, b);
     for (i = 0; i < nv; ++i) {

@@ -612,7 +612,7 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
         }
     }
     qsort(hes, 3 * T, sizeof(fq_pb_he), fq_pb_he_cmp);
-    if (geomlib_fq_map_init(&dmap, 3 * T * 2 + 16, 1) != GEOMLIB_MESH_SUCCESS) goto cleanup;
+    if (geomlib_fq_map_init(&dmap, 3 * T * 2 + 16) != GEOMLIB_MESH_SUCCESS) goto cleanup;
     for (size_t h = 0; h < 3 * T; ++h) {
         uint64_t dk = ((uint64_t)hes[h].a << 32) | (uint64_t)hes[h].b;
         int created = 0;

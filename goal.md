@@ -371,8 +371,6 @@ Negatives:
 
 Open:
 
-- Parts with a boundary still use the older single-patch method: tubes keep 52-68%
-  of the wanted quads, and tubes and domes can get extra holes.
 - Input with fewer than 6 quads wanted gets more than asked for. A tetrahedron falls
   back to pairing after 3 s.
 - Decimation with kept borders and a target below what they allow now runs down to
@@ -381,3 +379,33 @@ Open:
   triangulation (34 s for 100,000 points). `geomlib_refine2d` also refines outside
   a concave outline.
 - `DISTORTION` atlas charts ignore connectivity and can fail to unfold.
+
+## Quads that follow the boundary (2026-12-24)
+
+Closes the first open item above. Parts with a boundary use the integer maps of the
+closed method, with the boundary on grid lines. Details are in the contract.
+
+| | Before | Now |
+|---|---|---|
+| Open sweep shapes that pass every measure, of 46 | 0 | 38 |
+| Surface covered: tube / torus with a hole | 4-35% / 1-72% | 99.6% / 97.8% |
+| Open sweep shapes with wrong topology | 11 | none |
+| Code for open parts | 1,600 lines | replaced |
+
+What mattered:
+
+- Cones have to keep about a quad away from the boundary. Nearer ones get distance 0
+  in the grid, and no unfolding can repair that.
+- A cone needs its own energy near the boundary (diagonal of the inverse Laplacian),
+  or it runs into it.
+- Symmetric flat input needs a nudge of 1e-4 quads before the pullback.
+
+Negatives:
+
+- Refining the mesh does not remove folds from badly placed cones.
+- Pairs of lattice steps never found a better map than single steps, at 7 times the cost.
+
+Open:
+
+- Outlines jagged at the size of the quads lose corners (gap 0.5-1.1 quads), and a
+  failed unfolding takes about a second. A genus-2 shape with such a hole takes 10 s.
