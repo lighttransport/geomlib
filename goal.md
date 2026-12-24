@@ -440,3 +440,24 @@ Open:
 - The genus-2 shape: the quads cut two bends, and one corner of 235 degrees is taken as
   a bend.
 - About 7% of the random valid inputs still have a dented quad.
+
+## Time on hopeless inputs (2026-12-24)
+
+Output is identical on 184 open and 772 closed sweep rows and 4,380 random inputs. The
+work is counted in instructions, on 720 random inputs with a boundary.
+
+| | Before | Now |
+|---|---|---|
+| All inputs | 806 G | 350 G |
+| Valid inputs that end without good quads (67) | 353 G | 145 G (41%) |
+| Slowest input | 22.7 G | 9.8 G |
+| Fuzz seed 1046 | 4.6 s | 0.25 s |
+
+What mattered:
+
+- When to stop unfolding. In maps that open, the worst triangle grows in even steps
+  through zero. In the others it only comes closer to flat. Stopping after 2 rounds
+  without fewer folds lost 14 of 676 maps that open, after 3 rounds 7; the rule on the
+  worst triangle lost none of 316 checked and leaves a quarter of the wasted rounds.
+- A map search step that updates its sums, for outlines with many corners.
+- A sample of 142 maps was too small to choose the rule: it showed no loss at 2 rounds.

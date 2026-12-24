@@ -265,6 +265,10 @@ The same lattice of integer maps, with the boundary as part of the grid
    unfolding; the same with every corner rounded alone; only corners sharper than 60
    degrees; also without steps of up to two quads. Else the best result, else pairing.
    One-sided and non-manifold parts go to pairing directly.
+   Attempts with unfolding start from the maps already found. Unfolding skips maps with a
+   triangle whose corners all lie on one straight side. It ends after two rounds without
+   fewer folds in which the worst triangle is flat (under 1% of the median one), or would
+   need more than 12 further rounds. Closed parts use the same limits.
 
 Directions come from the boundary, so `use_miq` has no effect here. On the 46 open
 sweep shapes (`tools/quad_compare`), 42 pass every measure (area within 3%, boundary gap

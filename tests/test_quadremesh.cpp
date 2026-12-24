@@ -1883,6 +1883,37 @@ static int run_field_captured(const geomlib_trimesh *mesh,
     return rc;
 }
 
+/* Maps that cannot be unfolded used up to 40 rounds each. */
+static void test_open_unfold_limit(void)
+{
+    geomlib_trimesh m = make_torus(1.0f, 0.4f, 40, 20);
+    punch(&m, geomlib_vec3_create(1.4f, 0.13f, 0.0f), 0.6f);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.target_edge_length = 0.3f;
+    geomlib_quadmesh q = {};
+    std::string log;
+    setenv("FQ_DEBUG", "1", 1);
+    int rc = run_field_captured(&m, &p, &q, &log);
+    unsetenv("FQ_DEBUG");
+    geomlib_quadmesh_stats st = {};
+    check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
+              st.euler_characteristic == trimesh_euler(m) && st.min_scaled_jacobian > 0.2f,
+          "open unfold limit: good quads after a map that does not open");
+    int rounds = 0, most = 0, failed = 0;
+    for (size_t at = 0, end; at < log.size(); at = end + 1) {
+        end = std::min(log.find('\n', at), log.size());
+        std::string line = log.substr(at, end - at);
+        if (line.find("fq: unfold done") == 0) most = std::max(most, ++rounds);
+        if (line.find("fq: map") != 0) continue;
+        failed += rounds > 0 && line.find("->0 ") == std::string::npos;
+        rounds = 0;
+    }
+    std::printf("open unfold limit: %d maps did not open, at most %d rounds\n", failed, most);
+    check(failed > 0 && most < 15, "open unfold limit: maps that cannot open end early");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
+}
+
 static void run_field_safety_case(const char *label, const geomlib_trimesh *mesh,
                                   int p5, int miq)
 {
@@ -2292,6 +2323,7 @@ int main(int argc, char **argv)
     if (test_group("open")) {
         test_open_boundary();
         test_open_jagged();
+    test_open_unfold_limit();
         test_open_fallback();
     }
     if (test_group("stress")) test_p5_stress();
