@@ -13,7 +13,9 @@ cyclic Jacobi eigensolver. No external library source consulted.
   preconditioner skips diagonal entries below `DBL_EPSILON`). Negative definite
   systems work as well, as all signs cancel. When it returns
   `GEOMLIB_SPARSE_NO_CONVERGE`, `x` holds the last iterate.
-- CGLS for min ||Ax−b||; convergence measured on ||Aᵀr||, not ||b−Ax||.
+- CGLS for min ||Ax−b||; convergence measured on ||Aᵀr|| relative to ||Aᵀb||,
+  not ||b−Ax||. Only a zero or non-finite `q'q` or `s's` stops the iteration
+  early, so convergence does not depend on the scale of `A` or `b`.
 - Dense Householder QR least squares and symmetric Jacobi eigensolver.
 - `geomlib_cotmatrix` / `geomlib_massmatrix`: double-precision discrete
   Laplace–Beltrami stiffness and lumped area mass matrices.
@@ -31,9 +33,9 @@ WASM: yes (32-bit `size_t` is sufficient for interactive meshes).
 ## Acceptance
 
 `tests/test_sparse.cpp`: duplicate coalescing, matvec, CG solve, CG on one system
-at 24 scales of matrix and right-hand side, CGLS normal
-equations, QR/CGLS agreement, symmetric eigensystem, Laplacian row-sum zero,
-mass matrix total area.
+at 24 scales of matrix and right-hand side, CGLS normal equations, CGLS and QR
+agreement over 16 scales of matrix and right-hand side, CGLS on a rank-deficient
+step, symmetric eigensystem, Laplacian row-sum zero, mass matrix total area.
 
 ## Lean target
 

@@ -166,6 +166,69 @@ int main(void)
         geomlib_spmat_free(&a);
     }
 
+    /* CGLS at every scale of A and b: convergence is on ||A^T r|| relative to
+     * ||A^T b||, so the same solution must emerge after scaling back. */
+    {
+        const double dense[6] = {1,0, 0,1, 1,1};
+        const double b0[3] = {1, 2, 3.5};
+        geomlib_sparse_solve_params params;
+        params.tolerance = 1e-10;
+        params.max_iterations = 100;
+        params.use_jacobi = true;
+        double xqr[2] = {0, 0};
+        check(geomlib_solve_qr_dense(dense, 3, 2, b0, xqr) == GEOMLIB_SPARSE_SUCCESS,
+              "CGLS scale sweep QR");
+        for (double ascale : {1.0, 1e-9, 1e-14, 1e9})
+            for (double bscale : {1.0, 1e-9, 1e-14, 1e9}) {
+                const uint32_t rows[] = {0, 1, 2, 2};
+                const uint32_t cols[] = {0, 1, 0, 1};
+                const double vals[] = {ascale, ascale, ascale, ascale};
+                double b[3] = {bscale * b0[0], bscale * b0[1], bscale * b0[2]};
+                double x[2] = {0, 0}, atb[2], atr[2];
+                geomlib_spmat a, at;
+                check(geomlib_spmat_from_triplets(rows, cols, vals, 4, 3, 2, &a) ==
+                      GEOMLIB_SPARSE_SUCCESS, "CGLS scaled matrix");
+                check(geomlib_solve_cgls(&a, b, x, &params) == GEOMLIB_SPARSE_SUCCESS,
+                      "CGLS converges at any scale");
+                check(geomlib_spmat_transpose(&a, &at) == GEOMLIB_SPARSE_SUCCESS, "CGLS transpose");
+                double ax[3];
+                geomlib_spmat_mult_vec(&a, x, ax);
+                double r[3];
+                for (int i = 0; i < 3; ++i) r[i] = b[i] - ax[i];
+                geomlib_spmat_mult_vec(&at, b, atb);
+                geomlib_spmat_mult_vec(&at, r, atr);
+                double atb2 = 0, atr2 = 0;
+                for (int i = 0; i < 2; ++i) {
+                    atb2 += atb[i] * atb[i];
+                    atr2 += atr[i] * atr[i];
+                }
+                check(std::sqrt(atr2) <= params.tolerance * std::sqrt(atb2),
+                      "CGLS relative normal residual at any scale");
+                check_near(x[0], bscale / ascale * xqr[0],
+                           1e-6 * fabs(bscale / ascale * xqr[0]), "CGLS scaled x 0");
+                check_near(x[1], bscale / ascale * xqr[1],
+                           1e-6 * fabs(bscale / ascale * xqr[1]), "CGLS scaled x 1");
+                geomlib_spmat_free(&at);
+                geomlib_spmat_free(&a);
+            }
+    }
+
+    /* Rank-deficient A p = 0: stays finite and terminates. */
+    {
+        const uint32_t rows[] = {0, 0}, cols[] = {0, 1};
+        const double vals[] = {1.0, 1.0};
+        const double b[] = {1.0};
+        double x[2] = {0.0, 0.0};
+        geomlib_spmat a;
+        check(geomlib_spmat_from_triplets(rows, cols, vals, 2, 1, 2, &a) ==
+              GEOMLIB_SPARSE_SUCCESS, "CGLS rank-deficient matrix");
+        int rc = geomlib_solve_cgls(&a, b, x, NULL);
+        check(rc == GEOMLIB_SPARSE_SUCCESS || rc == GEOMLIB_SPARSE_NO_CONVERGE,
+              "CGLS rank-deficient rc");
+        check(std::isfinite(x[0]) && std::isfinite(x[1]), "CGLS rank-deficient finite");
+        geomlib_spmat_free(&a);
+    }
+
     /* Symmetric eigensolver. */
     {
         const double a[9] = {2, 1, 0, 1, 2, 0, 0, 0, 3};

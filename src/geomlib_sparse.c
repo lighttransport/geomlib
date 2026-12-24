@@ -439,21 +439,23 @@ int geomlib_solve_cgls(const geomlib_spmat *a, const double *b, double *x,
         if (sqrt(snorm) <= tol * snorm0) break;
         geomlib_spmat_mult_vec(a, p, q);
         qnorm = vec_dot(q, q, m);
-        if (qnorm < DBL_EPSILON) break;
+        /* Absolute limits would stop at any uniform scale below 1; only a
+         * vanished or non-finite value indicates a rank-deficient step. */
+        if (!(qnorm > 0.0) || !isfinite(qnorm)) break;
         alpha = snorm / qnorm;
         for (i = 0; i < n; ++i) x[i] += alpha * p[i];
         for (i = 0; i < m; ++i) r[i] -= alpha * q[i];
         geomlib_spmat_mult_vec(&at, r, s);
         snorm_old = snorm;
         snorm = vec_dot(s, s, n);
-        if (fabs(snorm_old) < DBL_EPSILON) break;
+        if (snorm_old == 0.0 || !isfinite(snorm_old)) break;
         beta = snorm / snorm_old;
         for (i = 0; i < n; ++i) p[i] = s[i] + beta * p[i];
     }
     free(r); free(s); free(p); free(q);
     geomlib_spmat_free(&at);
-    return sqrt(snorm) <= tol * snorm0 ? GEOMLIB_SPARSE_SUCCESS
-                                       : GEOMLIB_SPARSE_NO_CONVERGE;
+    return isfinite(snorm) && sqrt(snorm) <= tol * snorm0 ? GEOMLIB_SPARSE_SUCCESS
+                                                           : GEOMLIB_SPARSE_NO_CONVERGE;
 }
 
 /* ------------------------------------------------------------------------- */

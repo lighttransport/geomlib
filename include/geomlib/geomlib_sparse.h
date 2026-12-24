@@ -85,7 +85,9 @@ int geomlib_solve_cg_sparse_ws(const geomlib_spmat *a, const double *b, double *
                                const geomlib_sparse_solve_params *params,
                                geomlib_cg_workspace *ws);
 
-/* Solve min ||A x - b||_2 for a possibly rectangular matrix (CGLS). */
+/* Solve min ||A x - b||_2 for a possibly rectangular matrix (CGLS).
+ * Convergence is relative to ||A^T b|| and does not depend on the scale of A
+ * or b. */
 int geomlib_solve_cgls(const geomlib_spmat *a, const double *b, double *x,
                        const geomlib_sparse_solve_params *params);
 
