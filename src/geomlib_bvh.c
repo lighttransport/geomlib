@@ -694,26 +694,28 @@ bool geomlib_bvh_test_occlusion(
  * BVH Point Queries
  * ============================================================================ */
 
-static float point_box_dist2(const geomlib_aabb *b, geomlib_vec3 q) {
-    float dx = BVH_MAX(BVH_MAX(b->min.x - q.x, 0.0f), q.x - b->max.x);
-    float dy = BVH_MAX(BVH_MAX(b->min.y - q.y, 0.0f), q.y - b->max.y);
-    float dz = BVH_MAX(BVH_MAX(b->min.z - q.z, 0.0f), q.z - b->max.z);
+/* Double-precision box distance with conservative `<=` pruning, so a leaf
+ * containing the true closest point is never dropped by rounding. */
+static double point_box_dist2(const geomlib_aabb *b, geomlib_vec3 q) {
+    double dx = BVH_MAX(BVH_MAX((double)b->min.x - q.x, 0.0), (double)q.x - b->max.x);
+    double dy = BVH_MAX(BVH_MAX((double)b->min.y - q.y, 0.0), (double)q.y - b->max.y);
+    double dz = BVH_MAX(BVH_MAX((double)b->min.z - q.z, 0.0), (double)q.z - b->max.z);
     return dx * dx + dy * dy + dz * dz;
 }
 
 /* Nearest-first closest-point search from `root`; on stack overflow the
  * subtree is searched recursively instead of being dropped. */
-static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, float *best2,
+static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, double *best2,
                          geomlib_vec3 *best_pt, uint32_t *best_prim) {
     uint32_t stack[BVH_STACK];
-    float stack_d[BVH_STACK];
+    double stack_d[BVH_STACK];
     int sp = 0;
     stack[sp] = root;
     stack_d[sp++] = point_box_dist2(&bvh->nodes[root].bounds, q);
     while (sp > 0) {
         const geomlib_bvh_node *node;
         --sp;
-        if (stack_d[sp] >= *best2) continue;
+        if (stack_d[sp] > *best2) continue;
         node = &bvh->nodes[stack[sp]];
         if (node->is_leaf) {
             uint32_t i;
@@ -723,8 +725,8 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
                 geomlib_vec3 pt = cp_triangle(q, bvh->mesh->vertices[tri[0]],
                                             bvh->mesh->vertices[tri[1]],
                                             bvh->mesh->vertices[tri[2]]);
-                geomlib_vec3 d = cp_sub(pt, q);
-                float d2 = cp_dot(d, d);
+                double dx = (double)pt.x - q.x, dy = (double)pt.y - q.y, dz = (double)pt.z - q.z;
+                double d2 = dx * dx + dy * dy + dz * dz;
                 if (d2 < *best2) {
                     *best2 = d2;
                     *best_pt = pt;
@@ -733,16 +735,16 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
             }
         } else {
             uint32_t l = node->data.interior.left_child, r = node->data.interior.right_child;
-            float dl = point_box_dist2(&bvh->nodes[l].bounds, q);
-            float dr = point_box_dist2(&bvh->nodes[r].bounds, q);
+            double dl = point_box_dist2(&bvh->nodes[l].bounds, q);
+            double dr = point_box_dist2(&bvh->nodes[r].bounds, q);
             uint32_t near_n = l, far_n = r;
-            float near_d = dl, far_d = dr;
+            double near_d = dl, far_d = dr;
             if (dr < dl) { near_n = r; far_n = l; near_d = dr; far_d = dl; }
-            if (far_d < *best2) {
+            if (far_d <= *best2) {
                 if (sp < BVH_STACK) { stack[sp] = far_n; stack_d[sp++] = far_d; }
                 else closest_from(bvh, q, far_n, best2, best_pt, best_prim);
             }
-            if (near_d < *best2) {
+            if (near_d <= *best2) {
                 if (sp < BVH_STACK) { stack[sp] = near_n; stack_d[sp++] = near_d; }
                 else closest_from(bvh, q, near_n, best2, best_pt, best_prim);
             }
@@ -757,7 +759,7 @@ bool geomlib_bvh_closest_point(
     float *distance_out,
     uint32_t *primitive_id_out
 ) {
-    float best2 = FLT_MAX;
+    double best2 = DBL_MAX;
     geomlib_vec3 pt = {0, 0, 0};
     uint32_t prim = 0;
     if (!bvh || bvh->node_count == 0 || !closest_out) {
@@ -765,7 +767,10 @@ bool geomlib_bvh_closest_point(
     }
     closest_from(bvh, query, 0, &best2, &pt, &prim);
     *closest_out = pt;
-    if (distance_out) *distance_out = sqrtf(best2);
+    if (distance_out) {
+        double dx = (double)pt.x - query.x, dy = (double)pt.y - query.y, dz = (double)pt.z - query.z;
+        *distance_out = (float)sqrt(dx * dx + dy * dy + dz * dz);
+    }
     if (primitive_id_out) *primitive_id_out = prim;
     return true;
 }

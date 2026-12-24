@@ -2,6 +2,7 @@
 #ifndef GEOMLIB_CLOSEST_TRIANGLE_H
 #define GEOMLIB_CLOSEST_TRIANGLE_H
 #include "geomlib/geomlib_linalg.h"
+#include <float.h>
 
 static inline geomlib_vec3 cp_add(geomlib_vec3 va, geomlib_vec3 vb) {
     geomlib_vec3 v;
@@ -37,41 +38,64 @@ static inline geomlib_vec3 cp_triangle(
     geomlib_vec3 b,
     geomlib_vec3 c
 ) {
-    /* Voronoi-region classification of p against vertices, edges and face. */
-    geomlib_vec3 ab = cp_sub(b, a), ac = cp_sub(c, a);
-    geomlib_vec3 ap = cp_sub(p, a);
-    float d1 = cp_dot(ab, ap), d2 = cp_dot(ac, ap);
-    geomlib_vec3 bp, cp;
-    float d3, d4, d5, d6, va, vb, vc, v, w, denom;
-    if (d1 <= 0.0f && d2 <= 0.0f) return a;
-    bp = cp_sub(p, b);
-    d3 = cp_dot(ab, bp);
-    d4 = cp_dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return b;
-    vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        v = d1 / (d1 - d3);
-        return cp_add(a, cp_mul(ab, v));
+    /* Explicit closest projection onto the three edges and the triangle plane,
+     * in extended precision. The Voronoi-region d*d determinants cancel to zero
+     * in float on long thin (needle) triangles, collapsing the answer to a
+     * vertex; evaluating the same candidates directly has no such cancellation. */
+    long double ax = a.x, ay = a.y, az = a.z;
+    long double abx = (long double)b.x - ax, aby = (long double)b.y - ay, abz = (long double)b.z - az;
+    long double acx = (long double)c.x - ax, acy = (long double)c.y - ay, acz = (long double)c.z - az;
+    long double apx = (long double)p.x - ax, apy = (long double)p.y - ay, apz = (long double)p.z - az;
+    double best2 = DBL_MAX;
+    geomlib_vec3 best = a;
+    long double bp = (long double)p.x, bq = (long double)p.y, br = (long double)p.z;
+#define CP_CONSIDER(cx, cy, cz) do { \
+        long double _x = (cx), _y = (cy), _z = (cz); \
+        long double _dx = bp - _x, _dy = bq - _y, _dz = br - _z; \
+        double _dd = (double)(_dx * _dx + _dy * _dy + _dz * _dz); \
+        if (_dd < best2) { \
+            best2 = _dd; \
+            best.x = (float)_x; best.y = (float)_y; best.z = (float)_z; \
+        } \
+    } while (0)
+    CP_CONSIDER(ax, ay, az);
+    CP_CONSIDER((double)b.x, (double)b.y, (double)b.z);
+    CP_CONSIDER((double)c.x, (double)c.y, (double)c.z);
+    long double lP = abx * abx + aby * aby + abz * abz;
+    long double lR = acx * acx + acy * acy + acz * acz;
+    long double ld1 = abx * apx + aby * apy + abz * apz;
+    long double ld2 = acx * apx + acy * apy + acz * apz;
+    if (lP > 0.0L) {
+        long double v = ld1 / lP;
+        if (v < 0.0L) v = 0.0L; else if (v > 1.0L) v = 1.0L;
+        CP_CONSIDER(ax + abx * v, ay + aby * v, az + abz * v);
     }
-    cp = cp_sub(p, c);
-    d5 = cp_dot(ab, cp);
-    d6 = cp_dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return c;
-    vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        w = d2 / (d2 - d6);
-        return cp_add(a, cp_mul(ac, w));
+    if (lR > 0.0L) {
+        long double w = ld2 / lR;
+        if (w < 0.0L) w = 0.0L; else if (w > 1.0L) w = 1.0L;
+        CP_CONSIDER(ax + acx * w, ay + acy * w, az + acz * w);
     }
-    va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return cp_add(b, cp_mul(cp_sub(c, b), w));
+    long double bcx = (long double)c.x - b.x, bcy = (long double)c.y - b.y, bcz = (long double)c.z - b.z;
+    long double u0 = bp - b.x, u1 = bq - b.y, u2 = br - b.z;
+    long double bc2 = bcx * bcx + bcy * bcy + bcz * bcz;
+    if (bc2 > 0.0L) {
+        long double t = (u0 * bcx + u1 * bcy + u2 * bcz) / bc2;
+        if (t < 0.0L) t = 0.0L; else if (t > 1.0L) t = 1.0L;
+        CP_CONSIDER((long double)b.x + bcx * t, (long double)b.y + bcy * t, (long double)b.z + bcz * t);
     }
-    denom = va + vb + vc;
-    if (!(denom > 0.0f)) return a; /* degenerate triangle */
-    v = vb / denom;
-    w = vc / denom;
-    return cp_add(a, cp_add(cp_mul(ab, v), cp_mul(ac, w)));
+    long double lQ = abx * acx + aby * acy + abz * acz;
+    long double lden = lP * lR - lQ * lQ;
+    if (lden > 0.0L) {
+        long double v = (lR * ld1 - lQ * ld2) / lden;
+        long double w = (lP * ld2 - lQ * ld1) / lden;
+        if (v >= 0.0L && w >= 0.0L && v + w <= 1.0L) {
+            CP_CONSIDER(ax + abx * v + acx * w,
+                        ay + aby * v + acy * w,
+                        az + abz * v + acz * w);
+        }
+    }
+#undef CP_CONSIDER
+    return best;
 }
 
 #endif
