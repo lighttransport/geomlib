@@ -206,6 +206,7 @@ typedef struct fq_lattice_map {
     double cost, excess; /* rank, and energy above that of a conformal map */
     double area;         /* number of quads */
     size_t folds;
+    int tried;           /* an attempt has unfolded it */
 } fq_lattice_map;
 
 typedef struct fq_lattice {
