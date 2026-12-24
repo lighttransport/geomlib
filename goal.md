@@ -407,5 +407,36 @@ Negatives:
 
 Open:
 
-- Outlines jagged at the size of the quads lose corners (gap 0.5-1.1 quads), and a
-  failed unfolding takes about a second. A genus-2 shape with such a hole takes 10 s.
+- See the next section for jagged outlines.
+
+## Jagged outlines (2026-12-24)
+
+| | Before | Now |
+|---|---|---|
+| Open sweep shapes that pass every measure, of 46 | 38 | 42 |
+| Torus with a jagged hole: gap / lost corners / irregular vertices | 0.78 / 2 / 4 | 0.12 / 0 / 0 |
+| Its time | 2-10 s | 0.1 s |
+| 12 such holes: gap up to 0.15 and Jacobian above 0.2 | 2 | 9 |
+| Genus-2 shape with a hole: gap / lost corners / time | 1.07 / 16 / 5 s | 0.37 / 1 / 0.7 s |
+| 408 random valid inputs with a Jacobian of 0.2 or less | 140 | 67 |
+
+What mattered:
+
+- Corners rounded one by one add false quarter turns, and with them irregular vertices
+  next to the hole. Rounding them together was the main step.
+- The scaled Jacobian depends on which vertex of a quad comes first, and does not see
+  dents. The same quad got 0.04 and 0.40. `quad_sweep` now prints the corner measure.
+- A cone with five quads on a vertex with four triangles makes folds.
+- Unfolding can wrap a point twice without any fold.
+
+Negatives:
+
+- A higher weight on the side lengths (from 0.1) pulls the number of quads away from the
+  target; in every attempt it made 15 of 575 random cases worse and 8 better.
+- More distance between cones and the boundary (1.5 or 2 quads) did not help.
+
+Open:
+
+- The genus-2 shape: the quads cut two bends, and one corner of 235 degrees is taken as
+  a bend.
+- About 7% of the random valid inputs still have a dented quad.
