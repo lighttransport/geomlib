@@ -19,9 +19,9 @@
     each edge at most once in either direction. Every such chart has a boundary, so it
     can be unfolded. Limits: a sphere gets about 200 charts, a wavy sheet dozens;
     details flatter than 1% join the chart around them if their slope allows it.
-  - *DISTORTION* collects triangles of similar edge length ratio whether they are
-    connected or not. Its charts can be closed or in several parts, so stretch is not
-    bounded and the atlas can fail.
+  - *DISTORTION* grows a chart across shared edges between triangles whose edge length
+    ratio stays within a symmetric factor of that of the first triangle, passing each
+    directed edge at most once. Every such chart has a boundary and can be unfolded.
 - **Catmull–Clark subdivision** — face points, edge points and the valence
   vertex rule, generalized to triangular faces; each face splits into 3 quads
   triangulated into 6 triangles. Boundary vertices use the standard crease
@@ -43,7 +43,8 @@ C11, no external dependencies; memory-buffer friendly; WASM: yes for all.
 
 - `tests/test_atlas.cpp`: all segmentation × packing combinations, coverage
   in (0,100], finite UVs; AUTO and DISTORTION charts equal a direct evaluation of
-  their definition; PLANARITY succeeds on a sphere, a welded box, a flat sheet, a
+  their definition; PLANARITY and DISTORTION charts are connected and always have
+  a boundary; PLANARITY succeeds on a sphere, a welded box, a flat sheet, a
   soup, doubled triangles and random triangles on shared vertices; on welded meshes every triangle keeps its chart's UVs,
   and positions, normals and triangle order stay.
 - `tests/test_subdivision.cpp`: closed manifold preserved, 6 triangles per

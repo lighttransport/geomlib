@@ -198,8 +198,11 @@ static int compare_uint32(const void *pa, const void *pb)
  * the seed; in a flat chart its corners also lie close to the plane of the seed. */
 typedef struct {
     const geomlib_vec3 *normals;
+    const float *ratios;        /* DISTORTION: anisotropy of each triangle */
     float cos_threshold;
+    float ratio_limit;          /* DISTORTION: allowed factor from the seed */
     bool flat;
+    bool anisotropy;            /* DISTORTION: grow across similar anisotropy */
     float plane_distance;
 } chart_rule;
 
@@ -258,7 +261,7 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
         if (assigned[seed]) continue;
         stack[stacked++] = (uint32_t)seed;
         assigned[seed] = true;
-        if (rule->flat) use_edges(mesh, &table, seed, chart);
+        if (rule->flat || rule->anisotropy) use_edges(mesh, &table, seed, chart);
         while (stacked > 0) {
             uint32_t current = stack[--stacked];
             const uint32_t *v = &mesh->indices[(size_t)current * 3];
@@ -274,8 +277,16 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
                 edge->chart = chart;
                 for (c = edge->corner; c != GEOMLIB_NO_CORNER; c = table.next_corner[c]) {
                     uint32_t t = c / 3;
-                    if (assigned[t] ||
-                        !(geomlib_vec3_dot(normals[seed], normals[t]) >= rule->cos_threshold)) continue;
+                    if (assigned[t]) continue;
+                    if (rule->anisotropy) {
+                        /* NaN anisotropy, degenerate triangles and ratios outside
+                         * the symmetric interval around the seed stay singletons. */
+                        float rt = rule->ratios[t], rs = rule->ratios[seed];
+                        if (!(rt >= rs / rule->ratio_limit && rt <= rs * rule->ratio_limit)) continue;
+                        if (!use_edges(mesh, &table, t, chart)) continue;
+                    } else if (!(geomlib_vec3_dot(normals[seed], normals[t]) >= rule->cos_threshold)) {
+                        continue;
+                    }
                     if (rule->flat && !(near_plane(mesh, rule, seed, t) &&
                                         use_edges(mesh, &table, t, chart))) continue;
                     assigned[t] = true;
@@ -511,89 +522,24 @@ static float triangle_anisotropy(const geomlib_trimesh *mesh, size_t t)
     return (lo > 1e-8f) ? hi / lo : 1.0f;
 }
 
-typedef struct { float ratio; uint32_t triangle; } shape;
-
-static int compare_shapes(const void *pa, const void *pb)
-{
-    const shape *a = (const shape *)pa, *b = (const shape *)pb;
-    if (a->ratio != b->ratio) return a->ratio < b->ratio ? -1 : 1;
-    return a->triangle < b->triangle ? -1 : a->triangle > b->triangle;
-}
-
-/* First position from `i` on whose triangle has no chart yet. Entries point ahead. */
-static uint32_t next_free(uint32_t *ahead, uint32_t i)
-{
-    while (ahead[i] != i) {
-        ahead[i] = ahead[ahead[i]];
-        i = ahead[i];
-    }
-    return i;
-}
-
-/* A chart takes every free triangle, connected or not, whose anisotropy is within a
- * factor of that of a member. Sorted by anisotropy, these are one interval. */
+/* DISTORTION charts grow across shared edges between triangles of comparable
+ * anisotropy. Passing each directed edge at most once gives every chart a
+ * boundary, so it can be unfolded. */
 static int segment_by_distortion(const geomlib_trimesh *mesh,
                                  const geomlib_atlas_params *params,
                                  geomlib_atlas *atlas)
 {
-    const float limit = 1.0f + 0.5f * (params->distortion_threshold - 1.0f);
-    size_t count = mesh->triangle_count, sorted = 0;
-    float *ratios;
-    shape *shapes;
-    uint32_t *ahead, *stack, *members;
-    bool *assigned;
-    int rc = GEOMLIB_MESH_SUCCESS;
-
-    if (count >= UINT32_MAX || count > SIZE_MAX / sizeof(shape) - 1)
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    ratios = (float *)malloc(count * sizeof(float));
-    shapes = (shape *)malloc(count * sizeof(shape));
-    ahead = (uint32_t *)malloc((count + 1) * sizeof(uint32_t));
-    stack = (uint32_t *)malloc(count * sizeof(uint32_t));
-    members = (uint32_t *)malloc(count * sizeof(uint32_t));
-    assigned = (bool *)calloc(count, sizeof(bool));
-    if (!ratios || !shapes || !ahead || !stack || !members || !assigned)
-        rc = GEOMLIB_MESH_ERROR_MEMORY;
-
-    if (rc == GEOMLIB_MESH_SUCCESS) {
-        for (size_t t = 0; t < count; ++t) {
-            ratios[t] = triangle_anisotropy(mesh, t);
-            if (!isnan(ratios[t])) shapes[sorted++] = (shape){ratios[t], (uint32_t)t};
-        }
-        qsort(shapes, sorted, sizeof(*shapes), compare_shapes);
-        for (size_t i = 0; i <= sorted; ++i) ahead[i] = (uint32_t)i;
-    }
-    for (size_t seed = 0; seed < count && rc == GEOMLIB_MESH_SUCCESS; ++seed) {
-        size_t stacked = 0, member_count = 0;
-        if (assigned[seed]) continue;
-        stack[stacked++] = (uint32_t)seed;
-        assigned[seed] = true;
-        while (stacked > 0) {
-            uint32_t current = stack[--stacked], i;
-            size_t lo = 0, hi = sorted, first = stacked;
-            float ratio = ratios[current];
-            members[member_count++] = current;
-            if (!(limit > 0.0f) || isnan(ratio)) break;
-            while (lo < hi) {
-                size_t mid = lo + (hi - lo) / 2;
-                if (ratio <= shapes[mid].ratio * limit) hi = mid; else lo = mid + 1;
-            }
-            for (i = next_free(ahead, (uint32_t)lo);
-                 i < sorted && shapes[i].ratio <= ratio * limit; i = next_free(ahead, i)) {
-                uint32_t t = shapes[i].triangle;
-                ahead[i] = i + 1;
-                if (assigned[t]) continue;      /* a seed */
-                assigned[t] = true;
-                stack[stacked++] = t;
-            }
-            if (stacked - first > 1)
-                qsort(stack + first, stacked - first, sizeof(*stack), compare_uint32);
-        }
-        rc = add_chart(atlas, members, member_count);
-    }
-
-    free(ratios); free(shapes); free(ahead); free(stack); free(members); free(assigned);
-    if (rc != GEOMLIB_MESH_SUCCESS) clear_charts(atlas);
+    chart_rule rule = {0};
+    float *ratios = (float *)malloc(mesh->triangle_count * sizeof(float));
+    int rc;
+    if (!ratios) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t t = 0; t < mesh->triangle_count; ++t)
+        ratios[t] = triangle_anisotropy(mesh, t);
+    rule.ratios = ratios;
+    rule.ratio_limit = 1.0f + 0.5f * (params->distortion_threshold - 1.0f);
+    rule.anisotropy = true;
+    rc = grow_charts(mesh, atlas, &rule);
+    free(ratios);
     return rc;
 }
 

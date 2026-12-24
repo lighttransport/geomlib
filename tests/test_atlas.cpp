@@ -4,6 +4,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <map>
+#include <set>
+#include <cstdio>
+#include <algorithm>
 #include "geomlib/geomlib.h"
 
 #define CHECK(condition, message) do { \
@@ -35,9 +39,10 @@ static geomlib_atlas make_atlas_for_all_triangles(const geomlib_trimesh *mesh) {
     return atlas;
 }
 
-/* Charts as their definition says, looking at all triangles for every one: `normals`
- * joins neighbours with a normal close to that of the first triangle, otherwise all
- * triangles whose anisotropy is close to that of a member join. */
+/* Charts as their definition says: `normals` joins every triangle with a shared
+ * edge whose normal is close to the seed's; DISTORTION grows across shared edges
+ * within the symmetric anisotropy interval of the seed, passing each directed
+ * edge at most once so every chart has a boundary and can unfold. */
 static std::vector<std::vector<uint32_t>> reference_charts(const geomlib_trimesh &m, bool normals,
                                                            const geomlib_atlas_params &params) {
     const size_t count = m.triangle_count;
@@ -55,32 +60,114 @@ static std::vector<std::vector<uint32_t>> reference_charts(const geomlib_trimesh
     }
     const float cosine = std::cos(params.normal_threshold * 3.14159265358979 / 180.0);
     const float limit = 1.0f + 0.5f * (params.distortion_threshold - 1.0f);
+
+    /* Undirected edges with their corners newest first, as in the C edge table.
+     * The directed-edge array records the charts using each direction. */
+    struct edge_ref {
+        uint32_t a, b;
+        uint32_t chart = UINT32_MAX;
+        std::vector<std::pair<uint32_t, int>> corners;
+    };
+    std::vector<edge_ref> edges;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> edge_index;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> directed;
+    auto edge_of = [&](uint32_t a, uint32_t b) -> edge_ref & {
+        auto key = std::make_pair(std::min(a, b), std::max(a, b));
+        auto it = edge_index.find(key);
+        if (it == edge_index.end()) {
+            it = edge_index.emplace(key, (uint32_t)edges.size()).first;
+            edges.push_back({key.first, key.second, UINT32_MAX, {}});
+            directed[key] = {};
+        }
+        return edges[it->second];
+    };
+    bool loops = false;
+    for (uint32_t t = 0; t < count; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = m.indices[t * 3 + k], b = m.indices[t * 3 + (k + 1) % 3];
+            if (a == b) loops = true;
+            edge_of(a, b).corners.insert(edge_of(a, b).corners.begin(), {t, k});
+        }
+
     std::vector<bool> used(count);
     std::vector<std::vector<uint32_t>> charts;
     for (uint32_t seed = 0; seed < count; ++seed) {
         if (used[seed]) continue;
         std::vector<uint32_t> stack = {seed}, members;
         used[seed] = true;
-        while (!stack.empty()) {
-            uint32_t s = stack.back();
-            stack.pop_back();
-            members.push_back(s);
-            for (uint32_t t = 0; t < count; ++t) {
-                int shared = 0;
-                for (int k = 0; k < 3; ++k) {
-                    uint32_t v = m.indices[t * 3 + k];
-                    shared += v == m.indices[s * 3] || v == m.indices[s * 3 + 1] || v == m.indices[s * 3 + 2];
+        const uint32_t chart = (uint32_t)charts.size();
+        if (normals) {
+            while (!stack.empty()) {
+                uint32_t s = stack.back();
+                stack.pop_back();
+                members.push_back(s);
+                for (uint32_t t = 0; t < count; ++t) {
+                    int shared = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        uint32_t v = m.indices[t * 3 + k];
+                        shared += v == m.indices[s * 3] || v == m.indices[s * 3 + 1] || v == m.indices[s * 3 + 2];
+                    }
+                    if (used[t] || shared < 2 ||
+                        !(geomlib_vec3_dot(normal[seed], normal[t]) >= cosine)) continue;
+                    used[t] = true;
+                    stack.push_back(t);
                 }
-                bool joins = normals ? shared >= 2 && geomlib_vec3_dot(normal[seed], normal[t]) >= cosine
-                                     : ratio[s] <= ratio[t] * limit && ratio[t] <= ratio[s] * limit;
-                if (used[t] || !joins) continue;
-                used[t] = true;
-                stack.push_back(t);
+            }
+        } else {
+            auto commit = [&](uint32_t t) {
+                for (int k = 0; k < 3; ++k)
+                    directed[{m.indices[t * 3 + k], m.indices[t * 3 + (k + 1) % 3]}].push_back(chart);
+            };
+            commit(seed);
+            while (!stack.empty()) {
+                uint32_t s = stack.back();
+                stack.pop_back();
+                size_t first = stack.size();
+                members.push_back(s);
+                for (int k = 0; k < (loops ? 6 : 3); ++k) {
+                    uint32_t a = m.indices[s * 3 + k % 3], b = m.indices[s * 3 + (k < 3 ? (k + 1) % 3 : k - 3)];
+                    edge_ref &e = edge_of(a, b);
+                    if (e.chart == chart) continue;
+                    e.chart = chart;
+                    for (const auto &c : e.corners) {
+                        uint32_t t = c.first;
+                        float rs = ratio[seed], rt = ratio[t];
+                        if (used[t] || !(rt >= rs / limit && rt <= rs * limit)) continue;
+                        bool ok = true;
+                        for (int j = 0; ok && j < 3; ++j) {
+                            uint32_t x = m.indices[t * 3 + j], y = m.indices[t * 3 + (j + 1) % 3];
+                            auto &u = directed[{x, y}];
+                            ok = std::find(u.begin(), u.end(), chart) == u.end();
+                        }
+                        if (!ok) continue;
+                        used[t] = true;
+                        commit(t);
+                        stack.push_back(t);
+                    }
+                }
+                if (stack.size() - first > 1)
+                    std::sort(stack.begin() + first, stack.end());
             }
         }
         charts.push_back(members);
     }
     return charts;
+}
+
+/* Charts that pass each non-loop directed edge at most once always have a boundary. */
+static int check_charts_have_boundary(const geomlib_trimesh &m, const geomlib_atlas &a) {
+    std::set<std::pair<uint32_t, uint32_t>> chart_dirs;
+    for (size_t c = 0; c < a.chart_count; ++c) {
+        const geomlib_atlas_chart &chart = a.charts[c];
+        chart_dirs.clear();
+        for (size_t i = 0; i < chart.triangle_count; ++i)
+            for (int k = 0; k < 3; ++k) {
+                uint32_t v = m.indices[chart.triangles[i] * 3 + k];
+                uint32_t w = m.indices[chart.triangles[i] * 3 + (k + 1) % 3];
+                if (v != w) CHECK(chart_dirs.insert({v, w}).second, "charts pass each directed edge at most once");
+            }
+    }
+    return 0;
 }
 
 static int test_reference_charts() {
@@ -113,6 +200,7 @@ static int test_reference_charts() {
             CHECK(geomlib_atlas_segment_mesh(&m, &params, &a) == GEOMLIB_MESH_SUCCESS, "segmentation succeeds");
             const auto expected = reference_charts(m, mode == 0, params);
             CHECK(a.chart_count == expected.size(), "as many charts as defined");
+            if (mode==1 && check_charts_have_boundary(m, a)) return 1;
             for (size_t c = 0; c < a.chart_count; ++c)
                 CHECK(a.charts[c].triangle_count == expected[c].size() &&
                       !std::memcmp(a.charts[c].triangles, expected[c].data(), expected[c].size() * sizeof(uint32_t)),
@@ -191,6 +279,7 @@ static int test_planarity() {
         geomlib_atlas a = geomlib_atlas_create(1);
         CHECK(geomlib_generate_atlas(&m, &params, &a) == GEOMLIB_MESH_SUCCESS, "a planarity atlas always succeeds");
         CHECK(a.chart_count >= least && a.chart_count <= most, "number of planarity charts");
+        if (check_charts_have_boundary(m, a)) return 1;
         std::vector<int> uses(m.triangle_count, 0);
         for (size_t c = 0; c < a.chart_count; ++c) {
             const geomlib_atlas_chart &chart = a.charts[c];

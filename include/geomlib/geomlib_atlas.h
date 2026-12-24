@@ -111,7 +111,9 @@ int geomlib_generate_atlas(
  * - PLANARITY: in addition, less than 90 degrees from it, and with all corners within 1%
  *   of the bounding box diagonal of its plane. Such charts always have a boundary and
  *   are hardly stretched, but curved surfaces get many: about 200 for a sphere.
- * - DISTORTION: triangles of similar anisotropy, connected or not.
+ * - DISTORTION: triangles connected by shared edges whose edge length ratio
+ *   is within a factor of that of the first triangle of the chart. Every chart
+ *   passes each directed edge at most once, so it has a boundary and can unfold.
  * Returns GEOMLIB_MESH_ERROR_INVALID if an index is out of range. */
 int geomlib_atlas_segment_mesh(
     const geomlib_trimesh *mesh,
