@@ -289,7 +289,7 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
             }
         }
     }
-    if (verbose) fprintf(stderr, "fq: unfold done it=%d E=%.6g flips=%zu mindet=%.5g\n", it, E, flips, mind);
+    if (verbose) fprintf(stderr, "fq: unfold done it=%d E=%.6g flips=%zu mindet=%.5g scale=%.3g\n", it, E, flips, mind, scale);
     if (E_out) *E_out = E;
     if (mindet_out) *mindet_out = mind;
     if (flips_out) *flips_out = flips;
@@ -328,17 +328,49 @@ done:
     return rc;
 }
 
+/* Whether some triangle has all corners on one straight side and stays flat, wherever
+ * they slide along it. */
+static int fq_unfold_pinned(const geomlib_trimesh *cut, const int *var, const int *rot, const int *dof,
+                            const double *uv)
+{
+    size_t t;
+    int k, e;
+    for (t = 0; t < cut->triangle_count; ++t) {
+        const uint32_t *f = &cut->indices[3 * t];
+        int fixed[2] = {1, 1};
+        for (k = 0; k < 3; ++k)
+            for (e = 0; e < 2 && var[f[k]] >= 0; ++e)
+                /* Unknown e moves the vertex along x or y, turned by its quarter turns. */
+                if (dof[2 * (size_t)var[f[k]] + (size_t)e] >= 0) fixed[(e + rot[f[k]]) & 1] = 0;
+        for (e = 0; e < 2; ++e)
+            if (fixed[e] && fabs(uv[2 * f[1] + e] - uv[2 * f[0] + e]) < 1e-9 &&
+                fabs(uv[2 * f[2] + e] - uv[2 * f[0] + e]) < 1e-9)
+                return 1;
+    }
+    return 0;
+}
+
+/* Unfolding gives up after two rounds without fewer folds in which the worst triangle is
+ * flat, or would need more than so many rounds to open. */
+#define FQ_UNFOLD_FLAT 0.01 /* area against that of the median triangle */
+#define FQ_UNFOLD_ROUNDS 12
+
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
                       const int *dof, const double *off, double *uv, size_t *folds)
 {
-    size_t V = cut->vertex_count, T = cut->triangle_count, v, t, npos = 0, flips = 0;
+    size_t V = cut->vertex_count, T = cut->triangle_count, v, t, npos = 0, flips = 0, fewest;
     double *buf = (double *)calloc(6 * V + 6 * T, sizeof(double));
     double *z = (double *)calloc(nvar ? 2 * nvar : 1, sizeof(double)), *pos;
     int8_t *vm = (int8_t *)malloc(V ? V : 1);
     int *vvar = (int *)malloc((V ? V : 1) * sizeof(int));
     double E, mind = 0.0, scale = 1.0, margin = 0.05, last = -1.0;
-    int st, stuck = 0, verbose = getenv("FQ_DEBUG") != NULL;
+    int st, flat = 0, slow = 0, verbose = getenv("FQ_DEBUG") != NULL;
     fq_unfold_ctx c;
+    if (fq_unfold_pinned(cut, var, rot, dof, uv)) {
+        free(buf); free(z); free(vm); free(vvar);
+        *folds = geomlib_fq_count_folds(cut, uv);
+        return GEOMLIB_MESH_SUCCESS;
+    }
     if (!buf || !z || !vm || !vvar) {
         free(buf); free(z); free(vm); free(vvar);
         return GEOMLIB_MESH_ERROR_MEMORY;
@@ -377,15 +409,18 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
         if (pos[npos / 2] > 1e-12) scale = pos[npos / 2];
     }
     E = fq_unfold_eval(&c, z, NULL, 0.0, 0.0, scale, &mind, &flips);
+    fewest = flips;
     for (st = 0; st < 40 && flips > 0 && nvar > 0; ++st) {
         double dn = mind / scale, C = fmax(-dn + margin * fmax(0.01, fabs(dn)), 1e-4);
         double e0 = E, m0 = mind;
-        size_t f0 = flips;
         fq_unfold_lbfgs(&c, z, 1.0, C, scale, 600, 1e-9, verbose, &E, &mind, &flips);
         if (margin == 1e-4 && C == last && E == e0 && mind == m0) break;
-        /* A triangle that stays flat over several rounds has no room to open. */
-        stuck = flips == f0 && fabs(mind - m0) <= 1e-6 * scale ? stuck + 1 : 0;
-        if (stuck == 2) break;
+        /* In maps that open, the worst triangle grows in even steps. In the others it
+         * comes ever closer to flat, or stalls, and would use up all rounds. */
+        flat = flips >= fewest && fabs(mind) < FQ_UNFOLD_FLAT * scale ? flat + 1 : 0;
+        slow = flips >= fewest && !(mind > m0 && -mind <= FQ_UNFOLD_ROUNDS * (mind - m0)) ? slow + 1 : 0;
+        if (flips < fewest) fewest = flips;
+        if (flat == 2 || slow == 2) break;
         last = C;
         margin = fmax(0.5 * margin, 1e-4);
     }
