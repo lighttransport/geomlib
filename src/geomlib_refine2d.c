@@ -61,6 +61,22 @@ float geomlib_cdt2d_min_angle(const geomlib_cdt2d *c)
     return (float)(mn*180.0/M_PI);
 }
 
+/* Is q on a polygon edge (within the same tolerance as in_polygon)? */
+static int on_boundary(geomlib_vec2 q, const geomlib_vec2 *p, size_t n, double eps)
+{
+    size_t i;
+    for (i=0;i<n;++i) {
+        size_t j=(i+1)%n;
+        geomlib_vec2 a=p[i], b=p[j];
+        double dx=(double)b.x-a.x, dy=(double)b.y-a.y;
+        double len2=dx*dx+dy*dy;
+        double t=len2>0.0 ? (((double)q.x-a.x)*dx+((double)q.y-a.y)*dy)/len2 : 0.0;
+        if (t<0.0 || t>1.0) continue;
+        if (hypot((double)q.x-(a.x+t*dx),(double)q.y-(a.y+t*dy))<eps) return 1;
+    }
+    return 0;
+}
+
 static int in_polygon(geomlib_vec2 q, const geomlib_vec2 *p, size_t n, double eps)
 {
     size_t i;
@@ -154,9 +170,26 @@ int geomlib_refine_polygon2d(const geomlib_vec2 *polygon, size_t n,
         for (t=0;t<cdt.triangle_count;++t) {
             geomlib_vec2 a=pts[cdt.triangles[t*3]],b=pts[cdt.triangles[t*3+1]],
                          c=pts[cdt.triangles[t*3+2]];
-            double x=corner_angle(a,b,c),y=corner_angle(b,c,a),z=corner_angle(c,a,b);
-            double mn=x<y?(x<z?x:z):(y<z?y:z);
+            geomlib_vec2 mid=geomlib_vec2_create((a.x+b.x+c.x)/3.0f,
+                                                 (a.y+b.y+c.y)/3.0f);
+            double x,y,z,mn;
+            /* Keep the hull-wide CDT for its boundary constraints, but only
+             * refine triangles strictly inside the simple polygon. */
+            if (!in_polygon(mid,polygon,n,rad)) continue;
+            x=corner_angle(a,b,c);y=corner_angle(b,c,a);z=corner_angle(c,a,b);
+            mn=x<y?(x<z?x:z):(y<z?y:z);
             if (mn<wa) { wa=mn; worst=t; }
+        }
+        /* When the outline crosses itself the input polygon is not simple;
+         * fall back to the hull-wide worst triangle to settle the crossings. */
+        if (worst==(size_t)-1 && cdt.vertex_count>np) {
+            for (t=0;t<cdt.triangle_count;++t) {
+                geomlib_vec2 a=pts[cdt.triangles[t*3]],b=pts[cdt.triangles[t*3+1]],
+                             c=pts[cdt.triangles[t*3+2]];
+                double x=corner_angle(a,b,c),y=corner_angle(b,c,a),z=corner_angle(c,a,b);
+                double mn=x<y?(x<z?x:z):(y<z?y:z);
+                if (mn<wa) { wa=mn; worst=t; }
+            }
         }
         if (worst==(size_t)-1) { *out=cdt; goto done; }
         {
@@ -188,8 +221,16 @@ int geomlib_refine_polygon2d(const geomlib_vec2 *polygon, size_t n,
                 }
                 if (np<(size_t)p.max_points && nc+2<=2*n+4*p.max_points) {
                     uint32_t m=(uint32_t)np;
-                    pts[np++]=geomlib_vec2_create((pts[u].x+pts[v].x)*0.5f,
-                                                  (pts[u].y+pts[v].y)*0.5f);
+                    geomlib_vec2 mid=geomlib_vec2_create((pts[u].x+pts[v].x)*0.5f,
+                                                         (pts[u].y+pts[v].y)*0.5f);
+                    /* Never place a Steiner point outside a simple polygon;
+                     * splitting a boundary edge at its midpoint keeps the
+                     * boundary constraints intact. */
+                    if (!in_polygon(mid,polygon,n,rad) && !on_boundary(mid,polygon,n,rad)) {
+                        *out=cdt;
+                        goto done;
+                    }
+                    pts[np++]=mid;
                     split_constraint(cons,&nc,u,v,m);
                     geomlib_cdt2d_free(&cdt);
                     continue;
