@@ -258,6 +258,34 @@ int main(void)
         }
     }
 
+    /* Lined-up rows with a constraint between them: the quadratic apex scan
+     * took 34 s at 100,000 points; 2,000 points per row finishes quickly and
+     * keeps the full constrained chain plus Delaunay interior edges. */
+    {
+        const uint32_t N = 2000;
+        std::vector<geomlib_vec2> p;
+        p.reserve(2 * N);
+        for (uint32_t i = 0; i < N; ++i) p.push_back(geomlib_vec2_create((float)i, 0.0f));
+        for (uint32_t i = 0; i < N; ++i) p.push_back(geomlib_vec2_create((float)i + 0.5f, 1.0f));
+        const uint32_t seg[2] = {0, 2 * N - 1};
+        c = geomlib_cdt2d_create();
+        rc = geomlib_cdt2d_build(p.data(), p.size(), seg, 1, &c);
+        check(rc == GEOMLIB_MESH_SUCCESS, "lined-up rows CDT builds");
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            /* The constraint between the two rows is present, and every other
+             * interior edge is Delaunay. */
+            bool present = false;
+            for (size_t k = 0; k < c.constraint_count; ++k)
+                if ((c.constraints[2*k] == 0 && c.constraints[2*k+1] == seg[1]) ||
+                    (c.constraints[2*k] == seg[1] && c.constraints[2*k+1] == 0))
+                    present = true;
+            check(present, "lined-up rows constraint present");
+            check(constrained_delaunay(c), "lined-up rows interior Delaunay");
+            check(std::fabs(total_area(c) - (double)(N - 1)) < 1e-2, "lined-up rows area");
+            geomlib_cdt2d_free(&c);
+        }
+    }
+
     test_crossings();
     if (failures != 0) {
         std::printf("%d CDT test(s) failed\n", failures);

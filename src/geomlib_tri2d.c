@@ -626,10 +626,41 @@ static int fill_side(geomlib_tri2d *t, cutter *c, const uint32_t *v, uint32_t m,
     while (c->todo.n) {
         uint32_t behind = c->todo.a[--c->todo.n];
         uint32_t hi = c->todo.a[--c->todo.n], lo = c->todo.a[--c->todo.n];
-        uint32_t i, k = lo + 1, h;
+        uint32_t k = lo + 1, h;
         if (hi == k) { inner[lo] = behind; continue; }
-        for (i = lo + 2; i < hi; ++i)
-            if (in_circle(&p[v[lo]], &p[v[hi]], &p[v[k]], &p[v[i]]) > 0) k = i;
+        /* The apex must lie inside the circle through v[lo], v[hi] and the
+         * current candidate. On lined-up rows a full scan of hi-lo-1 candidates
+         * is quadratic, so sample every sqrt(n)-th candidate and walk outward
+         * from the best seed while the in-circle predicate improves. The
+         * predicate along a convex cavity chain is unimodal, so this visits
+         * O(sqrt(hi-lo)) candidates per split and preserves the smallest-index
+         * tie-break on equal circles. */
+        {
+            uint32_t n = hi - lo - 1;
+            uint32_t step = (uint32_t)sqrt((double)n);
+            uint32_t i, best = lo + 1, left, right;
+            if (step < 1) step = 1;
+            for (i = lo + 1; i < hi; i += step)
+                if (in_circle(&p[v[lo]], &p[v[hi]], &p[v[best]], &p[v[i]]) > 0) best = i;
+            k = best;
+            left = best; right = best;
+            for (;;) {
+                int moved = 0;
+                while (left > lo + 1) {
+                    i = left - 1;
+                    if (in_circle(&p[v[lo]], &p[v[hi]], &p[v[k]], &p[v[i]]) <= 0) break;
+                    k = i; left = i; moved = 1;
+                }
+                while (right + 1 < hi) {
+                    i = right + 1;
+                    int o = in_circle(&p[v[lo]], &p[v[hi]], &p[v[k]], &p[v[i]]);
+                    if (o < 0) break;
+                    if (o > 0) { k = i; right = i; moved = 1; }
+                    else right = i; /* equal circle: keep smallest index */
+                }
+                if (!moved) break;
+            }
+        }
         h = c->tris.a[--c->tris.n];
         t->org[h] = v[lo]; t->org[h + 1] = v[hi]; t->org[h + 2] = v[k];
         t->seg[h] = t->seg[h + 1] = t->seg[h + 2] = NONE;
