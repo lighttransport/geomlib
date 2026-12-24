@@ -1491,6 +1491,22 @@ template <typename F> static geomlib_trimesh cut_sheet(int n, F skip)
     return m;
 }
 
+/* Remove the triangles with their center within r of c, which leaves a jagged hole. */
+static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
+{
+    size_t kept = 0;
+    for (size_t t = 0; t < m->triangle_count; ++t) {
+        uint32_t f[3] = {m->indices[3 * t], m->indices[3 * t + 1], m->indices[3 * t + 2]};
+        geomlib_vec3 x = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(
+            m->vertices[f[0]], m->vertices[f[1]]), m->vertices[f[2]]), 1.0f / 3.0f);
+        if (geomlib_vec3_length(geomlib_vec3_sub(x, c)) < r) continue;
+        for (size_t k = 0; k < 3; ++k) m->indices[3 * kept + k] = f[k];
+        ++kept;
+    }
+    m->triangle_count = kept;
+    geomlib_remove_isolated_vertices(m);
+}
+
 /* Quads follow the boundary: sheets with corners, holes and slits, disks and tubes. */
 static void test_open_boundary(void)
 {
@@ -1521,6 +1537,55 @@ static void test_open_boundary(void)
     m = make_annulus_fixture(5, 16, 0.35f, 1.0f, 0.05f);
     run_open_case("annulus", &m);
     geomlib_trimesh_free(&m);
+    /* Coarse polar disk and tube: geometric side lengths keep a grid line per
+     * unit of boundary length so cuts follow the bends. */
+    {
+        const int n = 8, rings = 2;
+        geomlib_trimesh coarse;
+        geomlib_trimesh_init(&coarse, 1 + n * rings, 3 * n * (2 * rings - 1));
+        geomlib_trimesh_add_vertex(&coarse, geomlib_vec3_create(0, 0, 0), NULL, NULL);
+        for (int r = 1; r <= rings; ++r)
+            for (int i = 0; i < n; ++i) {
+                double a = 2.0 * 3.14159265358979323846 * i / n;
+                geomlib_trimesh_add_vertex(&coarse,
+                    geomlib_vec3_create((float)((double)r / rings * std::cos(a)),
+                                        (float)((double)r / rings * std::sin(a)), 0.0f), NULL, NULL);
+            }
+        auto id = [n](int r, int i) { return (uint32_t)(1 + (r - 1) * n + i % n); };
+        for (int i = 0; i < n; ++i) {
+            geomlib_trimesh_add_triangle(&coarse, 0, id(1, i), id(1, i + 1));
+            geomlib_trimesh_add_triangle(&coarse, id(1, i), id(2, i), id(2, i + 1));
+            geomlib_trimesh_add_triangle(&coarse, id(1, i), id(2, i + 1), id(1, i + 1));
+        }
+        run_open_case("disk-coarse", &coarse, 0.15f);
+        geomlib_trimesh_free(&coarse);
+
+        const int nu = 8, nv = 3;
+        geomlib_trimesh_init(&coarse, (nu + 1) * (nv + 1), 2 * nu * nv);
+        for (int j = 0; j <= nv; ++j)
+            for (int i = 0; i <= nu; ++i) {
+                double a = 2.0 * 3.14159265358979323846 * i / nu;
+                geomlib_trimesh_add_vertex(&coarse,
+                    geomlib_vec3_create((float)(0.4 * std::cos(a)), (float)(0.4 * std::sin(a)),
+                                        (float)((double)j / nv)), NULL, NULL);
+            }
+        auto gid = [nu](int j, int i) { return (uint32_t)(j * (nu + 1) + i); };
+        for (int j = 0; j < nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                geomlib_trimesh_add_triangle(&coarse, gid(j, i), gid(j, i + 1), gid(j + 1, i + 1));
+                geomlib_trimesh_add_triangle(&coarse, gid(j, i), gid(j + 1, i + 1), gid(j + 1, i));
+            }
+        run_open_case("tube-coarse", &coarse, 0.4f, 0.96);
+        geomlib_trimesh_free(&coarse);
+    }
+    /* Two rings joined by a bridge, punched near a bend: the corner survives
+     * and the boundary gap stays small. */
+    {
+        geomlib_trimesh g2 = make_genus2_fixture(30, 4.1f / 30.0f);
+        punch(&g2, geomlib_vec3_create(1.8f, 0.0f, 0.0f), 0.4f);
+        run_open_case("genus2-hole", &g2, 0.4f);
+        geomlib_trimesh_free(&g2);
+    }
     m = make_cone_disk_fixture(6, 16, 0.5f);
     run_open_case("cone-disk", &m);
     geomlib_trimesh_free(&m);
@@ -1532,22 +1597,6 @@ static void test_open_boundary(void)
     run_open_case("two sheets", &turned);
     geomlib_trimesh_free(&turned);
     geomlib_trimesh_free(&m);
-}
-
-/* Remove the triangles with their center within r of c, which leaves a jagged hole. */
-static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
-{
-    size_t kept = 0;
-    for (size_t t = 0; t < m->triangle_count; ++t) {
-        uint32_t f[3] = {m->indices[3 * t], m->indices[3 * t + 1], m->indices[3 * t + 2]};
-        geomlib_vec3 x = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(
-            m->vertices[f[0]], m->vertices[f[1]]), m->vertices[f[2]]), 1.0f / 3.0f);
-        if (geomlib_vec3_length(geomlib_vec3_sub(x, c)) < r) continue;
-        for (size_t k = 0; k < 3; ++k) m->indices[3 * kept + k] = f[k];
-        ++kept;
-    }
-    m->triangle_count = kept;
-    geomlib_remove_isolated_vertices(m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a

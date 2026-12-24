@@ -190,11 +190,13 @@ for large inputs.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
 - Outlines that are jagged at the size of the quads keep their corners, but the quads
-  can cut milder bends between them (gap 0.17-0.37 quads on 3 of 12 holes in a torus
-  and on one genus-2 shape). Of random jagged holes, one in six still gets a quad with
-  a scaled Jacobian of 0.2 or less.
-- On coarse round boundaries the quads cut the bends (gap 0.3-0.5 quads with 7 quads
-  around a tube or 6 around a disk).
+  can cut milder bends between them. Of the 46 open sweep shapes, 44 now pass all
+  measures (`genus2-hole` lost 0 corners, gap 0.34; `disk-coarse` gap 0.00,
+  `tube-coarse` gap 0.32; `moebius` still fails size/skewed/Jacobian).
+  Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
+  0.2 or less.
+- On coarse round boundaries the quads can still cut the bends when the loop has
+  no cones and too few grid lines (gap 0.32 quads on `tube-coarse`).
 - The mean input edge length counts for the quad size of all parts together.
 - A tube with room for only two quads around it cannot get right angles.
 

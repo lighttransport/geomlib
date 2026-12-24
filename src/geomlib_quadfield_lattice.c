@@ -1146,6 +1146,10 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
             if (used[i] || c->bd->loop[FIRST(i)] != (int32_t)l) continue;
             for (j = 0; j < c->n; ++j)
                 if (c->arcvar[i] >= 0) c->len[loop * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[i]];
+            c->lengeo[loop] += lattice_arc_length(c, i);
+            /* Mark full loops and cone-to-cone sides with their geometric
+             * length, so the side-cost term keeps a grid line per unit of
+             * boundary length and aligns cuts across bends. */
             if (cones[FIRST(i)] == 0) continue;
             c->lenmin[c->nlen] = 1.0;
             for (at = i;; at = next[at]) {
@@ -1153,7 +1157,7 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
                     if (c->arcvar[at] >= 0)
                         c->len[c->nlen * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[at]];
                 c->lengeo[c->nlen] += lattice_arc_length(c, at);
-                if (cones[LAST(at)] != 0) break;
+                if (cones[LAST(at)] != 0 || at == i) break;
             }
             ++c->nlen;
         }

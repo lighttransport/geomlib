@@ -294,7 +294,16 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_open_corners(q, acc, &rim, bd->quad);
         geomlib_fq_rim_free(&rim);
         if (rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
-            st.min_scaled_jacobian > 0.2f) break;
+            st.min_scaled_jacobian > 0.2f) {
+            if (!p->project_to_surface) break;
+            {
+                double min_corner = 1.0;
+                size_t f;
+                for (f = 0; f < q->quad_count; ++f)
+                    min_corner = fmin(min_corner, part_corner(q, f));
+                if (min_corner > 0.2) break;
+            }
+        }
     }
     free(raw);
     return rc;
@@ -367,8 +376,13 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
             else if (prc == GEOMLIB_MESH_SUCCESS) prc = part_polish(&q, p, acc, NULL);
             if (prc == GEOMLIB_MESH_SUCCESS) prc = geomlib_quadmesh_validate(&q, &st);
             if (prc == GEOMLIB_MESH_SUCCESS) {
+                double min_corner = 1.0;
+                size_t f;
                 score = part_score(&q, &st);
-                good = st.min_scaled_jacobian > 0.2f;
+                for (f = 0; f < q.quad_count; ++f)
+                    min_corner = fmin(min_corner, part_corner(&q, f));
+                good = st.min_scaled_jacobian > 0.2f &&
+                       (!p->project_to_surface || min_corner > 0.2);
             }
             if (debug)
                 fprintf(stderr, "fq: map %zu/%zu cost=%.4f excess=%.4f area=%.1f/%.1f folds=%zu->%zu wrapped=%zu residual=%.3g quads=%zu rc=%d\n",
