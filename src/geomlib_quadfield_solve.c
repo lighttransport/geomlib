@@ -328,16 +328,26 @@ done:
     return rc;
 }
 
-/* Whether some triangle has all corners on one straight side and stays flat, wherever
- * they slide along it. */
+/* Whether two cut vertices share one point, whatever the unknowns are: two fixed ones, such
+ * as neighbouring cones on the same grid point, or two with the same unknown. */
+static int fq_unfold_same(const int *var, const int *rot, const double *off, size_t a, size_t b)
+{
+    return var[a] == var[b] && (var[a] < 0 || ((rot[a] ^ rot[b]) & 3) == 0) &&
+           fabs(off[2 * a] - off[2 * b]) < 1e-9 && fabs(off[2 * a + 1] - off[2 * b + 1]) < 1e-9;
+}
+
+/* Whether some triangle stays flat, wherever its corners move: two of them share one
+ * point, or all three are on one straight side. */
 static int fq_unfold_pinned(const geomlib_trimesh *cut, const int *var, const int *rot, const int *dof,
-                            const double *uv)
+                            const double *off, const double *uv)
 {
     size_t t;
     int k, e;
     for (t = 0; t < cut->triangle_count; ++t) {
         const uint32_t *f = &cut->indices[3 * t];
         int fixed[2] = {1, 1};
+        for (k = 0; k < 3; ++k)
+            if (fq_unfold_same(var, rot, off, f[k], f[(k + 1) % 3])) return 1;
         for (k = 0; k < 3; ++k)
             for (e = 0; e < 2 && var[f[k]] >= 0; ++e)
                 /* Unknown e moves the vertex along x or y, turned by its quarter turns. */
@@ -366,7 +376,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     double E, mind = 0.0, scale = 1.0, margin = 0.05, last = -1.0;
     int st, flat = 0, slow = 0, verbose = getenv("FQ_DEBUG") != NULL;
     fq_unfold_ctx c;
-    if (fq_unfold_pinned(cut, var, rot, dof, uv)) {
+    if (fq_unfold_pinned(cut, var, rot, dof, off, uv)) {
         free(buf); free(z); free(vm); free(vvar);
         *folds = geomlib_fq_count_folds(cut, uv);
         return GEOMLIB_MESH_SUCCESS;

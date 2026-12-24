@@ -2252,6 +2252,27 @@ static void test_closed_in_closed_out(void)
     for (geomlib_trimesh *m : {&tetra, &octa, &sphere, &torus, &grid, &pair, &mixed}) geomlib_trimesh_free(m);
 }
 
+/* A corner of a tetrahedron needs two cones, which end up on one grid point. No map with
+ * such an edge can open, and trying it took nearly all of the time. */
+static void test_closed_pinned_map(void)
+{
+    geomlib_trimesh tetra = make_tetrahedron_fixture(0.0f);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    geomlib_quadmesh_stats st = {};
+    std::string log;
+    setenv("FQ_DEBUG", "1", 1);
+    int rc = run_field_captured(&tetra, &p, &out, &log);
+    unsetenv("FQ_DEBUG");
+    check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_validate(&out, &st) == GEOMLIB_MESH_SUCCESS &&
+              out.triangle_count == 0 && st.boundary_edges == 0 && st.euler_characteristic == 2,
+          "tetrahedron: closed, valid, all quads");
+    check(log.find("fq: map") != std::string::npos && log.find("fq: unfold done") == std::string::npos,
+          "tetrahedron: maps that can never open are not unfolded");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&tetra);
+}
+
 /* Turning, scaling and moving a surface must not change the size of the quads. */
 static void test_turned_quad_count(void)
 {
@@ -2332,6 +2353,7 @@ int main(int argc, char **argv)
     if (test_group("degenerate")) test_p5_degenerate_safety();
     if (test_group("closed")) {
         test_closed_in_closed_out();
+        test_closed_pinned_map();
         test_turned_quad_count();
         test_corner_jacobian();
     }

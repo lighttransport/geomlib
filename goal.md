@@ -372,7 +372,7 @@ Negatives:
 Open:
 
 - Input with fewer than 6 quads wanted gets more than asked for. A tetrahedron falls
-  back to pairing after 3 s.
+  back to pairing.
 - Decimation with kept borders and a target below what they allow now runs down to
   that limit, so such results are coarser; `max_error` stops it earlier.
 - A constraint between two lined-up rows of points takes quadratic time in the 2D
@@ -461,3 +461,15 @@ What mattered:
   worst triangle lost none of 316 checked and leaves a quarter of the wasted rounds.
 - A map search step that updates its sums, for outlines with many corners.
 - A sample of 142 maps was too small to choose the rule: it showed no loss at 2 rounds.
+
+## Tetrahedron (2026-12-24)
+
+It takes 0.04 s instead of 1 s (3-5 s before the limits on unfolding), 0.15 G instead of
+3.7 G instructions, with the same 12 quads from pairing. The same holds for target sizes
+down to a quarter of its edge; finer ones were fast already.
+
+- Each corner turns by 180 degrees and needs two cones. They sit on neighbouring vertices,
+  and at so few quads every map puts both on one grid point. The two triangles on the
+  edge between them can never open, so the map is no longer unfolded.
+- Open: with more quads per edge both cones would have room, and the quads could be better
+  than those from pairing.

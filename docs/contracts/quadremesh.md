@@ -266,7 +266,8 @@ The same lattice of integer maps, with the boundary as part of the grid
    degrees; also without steps of up to two quads. Else the best result, else pairing.
    One-sided and non-manifold parts go to pairing directly.
    Attempts with unfolding start from the maps already found. Unfolding skips maps with a
-   triangle whose corners all lie on one straight side. It ends after two rounds without
+   triangle that stays flat wherever its corners move: all three lie on one straight side,
+   or two share one point, such as neighbouring cones on the same grid point. It ends after two rounds without
    fewer folds in which the worst triangle is flat (under 1% of the median one), or would
    need more than 12 further rounds. Closed parts use the same limits.
 
