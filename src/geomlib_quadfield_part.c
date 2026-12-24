@@ -430,8 +430,11 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     /* Which corners count, how often the mesh is refined first, and whether maps with
      * folds are unfolded, which is slow. Small holes need room for the cones around them,
      * and outlines like a saw make no good grid lines. */
-    static const struct { int strict, level, rounds; } plan[6] = {
-        {0, 0, 1}, {0, 1, 1}, {0, 0, 2}, {1, 0, 1}, {2, 0, 1}, {2, 0, 2}};
+    static const struct { fq_corners corners; int level, rounds; } plan[] = {
+        {FQ_CORNERS_JOINT, 0, 1}, {FQ_CORNERS_JOINT, 1, 1}, {FQ_CORNERS_JOINT, 0, 2},
+        {FQ_CORNERS_EACH, 0, 1}, {FQ_CORNERS_EACH, 1, 1}, {FQ_CORNERS_EACH, 0, 2},
+        {FQ_CORNERS_SHARP, 0, 1}, {FQ_CORNERS_SHARPER, 0, 1}, {FQ_CORNERS_SHARPER, 0, 2}};
+    const int plans = (int)(sizeof(plan) / sizeof(plan[0]));
     geomlib_accel *acc;
     geomlib_trimesh fine = {0};
     const geomlib_trimesh *w;
@@ -445,13 +448,13 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
     if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
     rc = part_refine(part, &fine, &w);
-    for (k = 0; k < 6 && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
+    for (k = 0; k < plans && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
         geomlib_trimesh work = {0}, next = {0};
         fq_boundary bd = {0}, all = {0};
         geomlib_quadmesh q = {0};
         geomlib_quadmesh_stats st;
         double score = -1e300;
-        int level, same = 0;
+        int level, mode, same = 0;
         if (plan[k].level && (w->triangle_count << (2 * plan[k].level)) > FQ_OPEN_MAX_REFINED) continue;
         rc = geomlib_qm_copy_trimesh(w, &work);
         for (level = 0; level < plan[k].level && rc == GEOMLIB_MESH_SUCCESS; ++level) {
@@ -461,11 +464,13 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
             memset(&next, 0, sizeof(next));
         }
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_split_bridges(&work, &next);
-        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&next, quad, plan[k].strict, &bd);
-        if (rc == GEOMLIB_MESH_SUCCESS && plan[k].strict) {
-            rc = geomlib_fq_boundary_build(&next, quad, plan[k].strict - 1, &all);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&next, quad, plan[k].corners, &bd);
+        /* Skip the ways that find the corners of an earlier one. */
+        for (mode = 0; mode < (int)plan[k].corners && rc == GEOMLIB_MESH_SUCCESS && !same; ++mode) {
+            rc = geomlib_fq_boundary_build(&next, quad, (fq_corners)mode, &all);
             same = rc == GEOMLIB_MESH_SUCCESS &&
                    memcmp(bd.corner, all.corner, next.vertex_count * sizeof(int32_t)) == 0;
+            geomlib_fq_boundary_free(&all);
         }
         if (rc == GEOMLIB_MESH_SUCCESS && !same) rc = open_attempt(&next, &bd, want, plan[k].rounds, p, acc, &q, &score);
         if (rc == GEOMLIB_MESH_SUCCESS && !same && score > best) {
@@ -476,7 +481,6 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
         }
         geomlib_quadmesh_free(&q);
         geomlib_fq_boundary_free(&bd);
-        geomlib_fq_boundary_free(&all);
         geomlib_trimesh_free(&work);
         geomlib_trimesh_free(&next);
         if (out->quad_count && geomlib_quadmesh_compute_stats(out, &st) == GEOMLIB_MESH_SUCCESS &&

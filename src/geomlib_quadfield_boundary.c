@@ -78,8 +78,66 @@ static void boundary_merge(const geomlib_trimesh *m, fq_boundary *b, double near
     }
 }
 
-int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, int strict, fq_boundary *b)
+#define FQ_JOINT_BINS 121
+
+/* Quarter turns for the corners of one loop that also keep the directions of the edges
+ * between them. A tooth of a saw turns by almost nothing in total, but its two corners
+ * rounded alone can add up to a quarter turn. The state is the sum of the rounding
+ * errors so far. It fades over two quads, so that round outlines stay smooth. */
+static int boundary_joint(const geomlib_trimesh *m, fq_boundary *b, const double *sum, size_t l)
 {
+    enum { MID = FQ_JOINT_BINS / 2 };
+    const double pi = 3.14159265358979323846, bin = pi / MID;
+    const uint32_t *v = b->vert + b->start[l];
+    size_t n = b->start[l + 1] - b->start[l], i;
+    /* Three times around: the start has no effect on the second round, nor the end. */
+    size_t steps = 3 * n;
+    double cost[FQ_JOINT_BINS], next[FQ_JOINT_BINS];
+    uint8_t *from;
+    int8_t *turn;
+    int s, k, best = 0;
+    for (i = 0; i < n && b->corner[v[i]] == 0; ++i) {}
+    if (i == n) return GEOMLIB_MESH_SUCCESS;
+    from = (uint8_t *)malloc(steps * FQ_JOINT_BINS);
+    turn = (int8_t *)malloc(steps * FQ_JOINT_BINS);
+    if (!from || !turn) { free(from); free(turn); return GEOMLIB_MESH_ERROR_MEMORY; }
+    for (s = 0; s < FQ_JOINT_BINS; ++s) cost[s] = s == MID ? 0.0 : 1e300;
+    for (i = 0; i < steps; ++i) {
+        uint32_t a = v[i % n], c = v[(i + 1) % n];
+        double len = (double)geomlib_vec3_length(geomlib_vec3_sub(m->vertices[c], m->vertices[a])) / b->quad;
+        double fade = exp(-0.5 * len);
+        for (s = 0; s < FQ_JOINT_BINS; ++s) next[s] = 1e300;
+        for (s = 0; s < FQ_JOINT_BINS; ++s) {
+            if (!(cost[s] < 1e299)) continue;
+            for (k = -2; k <= 1; ++k) {
+                double own = pi - sum[a] - k * 0.5 * pi, all = (s - MID) * bin + own, total;
+                int to = (int)floor(all * fade / bin + 0.5) + MID;
+                if (k != 0 && b->corner[a] == 0) continue;
+                if (to < 0) to = 0;
+                if (to >= FQ_JOINT_BINS) to = FQ_JOINT_BINS - 1;
+                total = cost[s] + own * own + len * all * all;
+                if (!(total < next[to])) continue;
+                next[to] = total;
+                from[i * FQ_JOINT_BINS + (size_t)to] = (uint8_t)s;
+                turn[i * FQ_JOINT_BINS + (size_t)to] = (int8_t)k;
+            }
+        }
+        memcpy(cost, next, sizeof(cost));
+    }
+    for (s = 1; s < FQ_JOINT_BINS; ++s) if (cost[s] < cost[best]) best = s;
+    if (cost[best] < 1e299)
+        for (i = steps; i-- > 0;) {
+            size_t at = i * FQ_JOINT_BINS + (size_t)best;
+            if (i / n == 1) b->corner[v[i % n]] = turn[at];
+            best = from[at];
+        }
+    free(from); free(turn);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, fq_corners mode, fq_boundary *b)
+{
+    const int strict = mode >= FQ_CORNERS_SHARP;
     const double pi = 3.14159265358979323846;
     size_t n = 3 * m->triangle_count, V = m->vertex_count, i, at = 0;
     uint32_t *opp = (uint32_t *)malloc((n + 1) * sizeof(uint32_t));
@@ -132,6 +190,10 @@ int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, int strict,
             b->corner[v] = c > 0.5 ? 1 : c < -1.5 ? -2 : -1;
         }
     }
+    for (i = 0; i < b->nloop && mode == FQ_CORNERS_JOINT; ++i) {
+        rc = boundary_joint(m, b, sum, i);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    }
     for (i = 0; i < b->nb; ++i) {
         size_t j = geomlib_fq_rim_next(b, i), k = geomlib_fq_rim_next(b, j);
         geomlib_vec3 p = geomlib_vec3_sub(m->vertices[b->vert[j]], m->vertices[b->vert[i]]);
@@ -139,7 +201,7 @@ int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, int strict,
         double turn = atan2((double)geomlib_vec3_length(geomlib_vec3_cross(p, q)), (double)geomlib_vec3_dot(p, q));
         b->bend[b->vert[j]] = b->corner[b->vert[j]] == 0 && turn > 20.0 * pi / 180.0;
     }
-    boundary_merge(m, b, (strict ? (double)strict : 0.5) * quad, strict != 0);
+    boundary_merge(m, b, (mode == FQ_CORNERS_SHARPER ? 2.0 : strict ? 1.0 : 0.5) * quad, (uint8_t)strict);
     for (i = 0; i < b->nb; ++i) b->turns += b->corner[b->vert[i]];
     rc = GEOMLIB_MESH_SUCCESS;
 done:

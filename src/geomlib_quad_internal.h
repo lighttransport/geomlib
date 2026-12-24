@@ -109,9 +109,16 @@ typedef struct fq_boundary {
     int64_t turns;   /* sum of the corners */
 } fq_boundary;
 
-/* Fails where the boundary touches itself. With `strict` 1 only sharp corners count, and
- * with 2 no steps of up to two quads either. */
-int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, int strict, fq_boundary *b);
+/* How the corners of the boundary are chosen. */
+typedef enum fq_corners {
+    FQ_CORNERS_JOINT,   /* quarter turns that fit the turns along the whole loop */
+    FQ_CORNERS_EACH,    /* every angle rounded alone */
+    FQ_CORNERS_SHARP,   /* only sharp ones, without steps of up to one quad */
+    FQ_CORNERS_SHARPER  /* the same, without steps of up to two quads */
+} fq_corners;
+
+/* Fails where the boundary touches itself. */
+int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, fq_corners mode, fq_boundary *b);
 void geomlib_fq_boundary_free(fq_boundary *b);
 
 /* Copy of m where no interior edge joins two boundary vertices. */
