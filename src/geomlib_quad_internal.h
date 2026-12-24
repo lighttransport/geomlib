@@ -146,6 +146,9 @@ void geomlib_fq_rim_project(fq_rim *r, size_t v, geomlib_vec3 *x);
 
 int geomlib_qm_copy_trimesh(const geomlib_trimesh *in, geomlib_trimesh *out);
 
+/* Shape of a triangle, 0 when it is flat. */
+float geomlib_qm_tri_shape(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c);
+
 /* Sort by (a, b, face). */
 void geomlib_qm_sort_corners(qm_corner *c, size_t n);
 
@@ -237,12 +240,16 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv);
 /* Best integer maps with about `want` quads. `alpha` holds the field angle of
  * every triangle. Sets the turn k of all pairs. Fails when the cut has no nodes
  * or misses a cone. For an open surface `cones` holds the corners too, and `alpha`
- * is not used. */
+ * is not used; `even` then prefers sides with as many quads as they are long. */
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const fq_boundary *bd, const float *alpha, double want, size_t max_maps,
+                            const fq_boundary *bd, const float *alpha, double want, int even, size_t max_maps,
                             fq_lattice *out);
 void geomlib_fq_lattice_free(fq_lattice *lat);
+
+/* Points inside the cut mesh that the map wraps more than once. All triangles around
+ * them can be positive, but the grid has no quads there. */
+int geomlib_fq_wrapped(const geomlib_trimesh *cut, const double *uv, size_t *count);
 
 /* Remove the folds of an integer map without changing its transitions. */
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,

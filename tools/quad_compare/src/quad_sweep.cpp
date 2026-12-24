@@ -12,7 +12,8 @@
  * `want` is area / size^2, the number of quads that the requested size asks for. `dev` is
  * the mean deviation of the corners from 90 degrees. `hash` covers all output bytes.
  *
- * Input with a boundary also gets: `cover`, the area of the output against the input;
+ * Input with a boundary also gets: `corner`, the smallest sine of a corner angle, which is
+ * negative for a dented quad; `cover`, the area of the output against the input;
  * `gap`, the largest distance between the two boundaries in quad sizes; `loops`, the
  * boundary loops of the output and of the input; `lost`, the input corners (under 135 or
  * over 225 degrees) without an output vertex. PAIRED marks the result of the pairing method.
@@ -543,7 +544,7 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
                 st.min_angle, st.max_angle, st.mean_angle_deviation, st.min_scaled_jacobian,
                 st.mean_scaled_jacobian, (unsigned long long)h);
     if (c.around > 0.0) std::printf(" fit=%.1f", fit);
-    if (!closed) std::printf(" cover=%.3f gap=%.2f loops=%d/%d lost=%d", cover, gap, loops_out, loops_in, lost);
+    if (!closed) std::printf(" corner=%.2f cover=%.3f gap=%.2f loops=%d/%d lost=%d", st.min_corner_jacobian, cover, gap, loops_out, loops_in, lost);
     if (timing) std::printf(" time=%.3f", sec);
     std::printf("%s\n", notes.c_str());
     std::fflush(stdout);

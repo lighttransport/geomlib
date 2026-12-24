@@ -1534,6 +1534,59 @@ static void test_open_boundary(void)
     geomlib_trimesh_free(&m);
 }
 
+/* Remove the triangles with their center within r of c, which leaves a jagged hole. */
+static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
+{
+    size_t kept = 0;
+    for (size_t t = 0; t < m->triangle_count; ++t) {
+        uint32_t f[3] = {m->indices[3 * t], m->indices[3 * t + 1], m->indices[3 * t + 2]};
+        geomlib_vec3 x = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(
+            m->vertices[f[0]], m->vertices[f[1]]), m->vertices[f[2]]), 1.0f / 3.0f);
+        if (geomlib_vec3_length(geomlib_vec3_sub(x, c)) < r) continue;
+        for (size_t k = 0; k < 3; ++k) m->indices[3 * kept + k] = f[k];
+        ++kept;
+    }
+    m->triangle_count = kept;
+    geomlib_remove_isolated_vertices(m);
+}
+
+/* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
+ * quarter turn, and the quads cut across the teeth. */
+static void test_open_jagged(void)
+{
+    geomlib_trimesh m = make_torus(1.0f, 0.4f, 40, 20);
+    punch(&m, geomlib_vec3_create(1.4f, 0.0f, 0.0f), 0.35f);
+    run_open_case("torus with a jagged hole", &m);
+    transform_fixture(&m, 2.5f, 0.7f);
+    run_open_case("torus with a jagged hole, turned", &m);
+    geomlib_trimesh_free(&m);
+
+    geomlib_create_sphere(&m, 1.0f, 40, 20);
+    punch(&m, geomlib_vec3_create(1.0f, 0.0f, 0.0f), 0.4f);
+    punch(&m, geomlib_vec3_create(-1.0f, 0.0f, 0.0f), 0.4f);
+    run_open_case("sphere with two jagged holes", &m);
+    geomlib_trimesh_free(&m);
+
+    /* The upper edge of a sheet as a saw with points of 37 degrees. Its two ends, at 146
+     * degrees, are no corners, and the quads cut them a little. */
+    m = cut_sheet(12, [](int, int) { return false; });
+    for (size_t i = 0; i < m.vertex_count; ++i)
+        if (m.vertices[i].y > 0.99f && (int)std::lround(12.0f * m.vertices[i].x) % 2) m.vertices[i].y += 1.5f / 12.0f;
+    run_open_case("saw", &m, 0.3);
+    geomlib_trimesh_free(&m);
+
+    /* A round outline has no corners: no boundary vertex with a single quad. */
+    m = make_disk_fixture(6, 24);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh q = {};
+    check(geomlib_quadrangulate_field(&m, &p, &q) == GEOMLIB_MESH_SUCCESS, "open: round disk");
+    std::vector<int> quads(q.vertex_count, 0);
+    for (size_t i = 0; i < 4 * q.quad_count; ++i) ++quads[q.quads[i]];
+    check(q.quad_count > 0 && std::count(quads.begin(), quads.end(), 1) == 0, "open: a round disk gets no corners");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
+}
+
 /* Surfaces the integer grid cannot describe get the pairing result or a clean error. */
 static void test_open_fallback(void)
 {
@@ -2238,6 +2291,7 @@ int main(int argc, char **argv)
     if (test_group("p5_torus_fine")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(true, miq);
     if (test_group("open")) {
         test_open_boundary();
+        test_open_jagged();
         test_open_fallback();
     }
     if (test_group("stress")) test_p5_stress();

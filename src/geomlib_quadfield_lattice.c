@@ -38,6 +38,9 @@
 /* Larger lattices only come from very noisy fields. */
 #define FQ_LATTICE_MAX_DIM 400
 
+/* Weight of the side lengths. From 0.1 on, some shapes get far from the wanted count. */
+#define FQ_LATTICE_UNEVEN 0.05
+
 typedef struct fq_lattice_run {
     size_t first, count; /* boundary half-edges, first is an index into loop[] */
     size_t chain;        /* SIZE_MAX for an arc of the boundary */
@@ -65,9 +68,11 @@ typedef struct fq_lattice_ctx {
     int *arcvar;          /* variable of the length of each arc, or -1 */
     int *dof;             /* unknown number of both parts of each vertex unknown, or -1 */
     size_t ndof;
+    double even;          /* weight of the side lengths, or 0 */
     int slide;            /* a tube slides along x (0) or y (1); -1 otherwise */
     double *len;          /* nlen x n: lengths of arcs between corners and of loops */
     double *lenmin;
+    double *lengeo;       /* the same lengths on the surface, in quads */
     size_t nlen;
     int *var;             /* unknown of each cut vertex, or -1 if it is fixed */
     int *rot;             /* quarter turns of each cut vertex against its unknown */
@@ -1103,6 +1108,19 @@ static double lattice_narrow(const fq_lattice_ctx *c, const double *z)
     return worst > 1e-6 ? worst : 0.0;
 }
 
+/* Length of an arc on the surface, in quads. */
+static double lattice_arc_length(const fq_lattice_ctx *c, size_t arc)
+{
+    const fq_lattice_run *r = &c->runs[c->arcrun[arc]];
+    double sum = 0.0;
+    size_t i;
+    for (i = 0; i < r->count; ++i)
+        sum += (double)geomlib_vec3_length(geomlib_vec3_sub(
+            c->cut->vertices[c->loop[(r->first + i + 1) % c->nloop]],
+            c->cut->vertices[c->loop[(r->first + i) % c->nloop]]));
+    return sum / c->bd->quad;
+}
+
 /* Lengths of the boundary between corners, at least 1, and of the whole loops, at
  * least 3, as linear functions of the lattice point. */
 static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
@@ -1112,9 +1130,10 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
     if (!c->bd) return GEOMLIB_MESH_SUCCESS;
     c->len = (double *)calloc((2 * cap + 1) * c->n, sizeof(double));
     c->lenmin = (double *)malloc((2 * cap + 1) * sizeof(double));
+    c->lengeo = (double *)calloc(2 * cap + 1, sizeof(double));
     next = (size_t *)malloc((c->narc + 1) * sizeof(size_t));
     used = (uint8_t *)calloc(c->narc + 1, 1);
-    if (!c->len || !c->lenmin || !next || !used) { free(next); free(used); return GEOMLIB_MESH_ERROR_MEMORY; }
+    if (!c->len || !c->lenmin || !c->lengeo || !next || !used) { free(next); free(used); return GEOMLIB_MESH_ERROR_MEMORY; }
 #define FIRST(a) c->orig[c->loop[c->runs[c->arcrun[a]].first]]
 #define LAST(a) c->orig[lattice_run_end(c, c->arcrun[a])]
     for (i = 0; i < c->narc; ++i)
@@ -1132,6 +1151,7 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
                 for (j = 0; j < c->n; ++j)
                     if (c->arcvar[at] >= 0)
                         c->len[c->nlen * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[at]];
+                c->lengeo[c->nlen] += lattice_arc_length(c, at);
                 if (cones[LAST(at)] != 0) break;
             }
             ++c->nlen;
@@ -1159,6 +1179,23 @@ static double lattice_short(const fq_lattice_ctx *c, const double *z)
     return sum;
 }
 
+/* How far the sides between corners are from their lengths on the surface: the mean
+ * square error in quads. A side with too few quads cuts its bends. */
+static double lattice_uneven(const fq_lattice_ctx *c, const double *z)
+{
+    size_t l, j;
+    double sum = 0.0, all = 0.0;
+    for (l = 0; l < c->nlen; ++l) {
+        double x = 0.0;
+        if (!(c->lengeo[l] > 0.0)) continue;
+        for (j = 0; j < c->n; ++j) x += c->len[l * c->n + j] * z[j];
+        x = fabs(x) - c->lengeo[l];
+        sum += x * x;
+        all += c->lengeo[l];
+    }
+    return all > 0.0 ? sum / all : 0.0;
+}
+
 static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want, const double *e1,
                            const double *e2, const double fsum[2], double sense,
                            double *area_out, double *excess_out)
@@ -1170,7 +1207,8 @@ static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want
         lg = log(area / want);
         if (area_out) *area_out = area;
         if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
-        return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * lattice_short(c, z);
+        return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * lattice_short(c, z) +
+               (c->even > 0.0 ? c->even * lattice_uneven(c, z) : 0.0);
     }
     th = 4.0 * sense * atan2(lattice_form(c->m, c->n, e2, z), lattice_form(c->m, c->n, e1, z));
     turn = 0.5 * (1.0 - (fsum[0] * cos(th) - fsum[1] * sin(th)));
@@ -1204,14 +1242,94 @@ static void lattice_keep(fq_lattice_point *pts, size_t cap, size_t *count, size_
     pts[at].excess = excess;
 }
 
+/* Round tz to a lattice point in the metric with the Cholesky factor l, and improve it
+ * by single steps. */
+static double lattice_round(const fq_lattice_ctx *c, const double *l, const double *tz, double want,
+                            const double *e1, const double *e2, const double fsum[2], double sense,
+                            double *z, double *area, double *ex)
+{
+    size_t n = c->n, i, j;
+    double best;
+    int moved, guard, d;
+    for (i = n; i-- > 0;) {
+        double x = tz[i];
+        for (j = i + 1; j < n; ++j) x += l[j * n + i] / l[i * n + i] * (tz[j] - z[j]);
+        z[i] = floor(x + 0.5) + 0.0;
+    }
+    best = lattice_cost(c, z, want, e1, e2, fsum, sense, area, ex);
+    for (guard = 0, moved = 1; moved && guard < 20; ++guard) {
+        moved = 0;
+        for (i = 0; i < n; ++i)
+            for (d = -1; d <= 1; d += 2) {
+                double a2 = 0.0, x2 = 0.0, cost;
+                z[i] += d;
+                cost = lattice_cost(c, z, want, e1, e2, fsum, sense, &a2, &x2);
+                if (cost < best - 1e-12) { best = cost; *area = a2; *ex = x2; moved = 1; }
+                else z[i] -= d;
+            }
+    }
+    for (i = 0; i < n; ++i) z[i] += 0.0; /* no negative zero */
+    return best;
+}
+
+/* On an outline with many short sides, rounding towards the least stretch leaves sides
+ * without a quad. Then let the lengths of the sides take part in the rounding: least
+ * squares of the stretch and of the lengths, with a rising weight on the lengths. */
+static int lattice_search_sides(const fq_lattice_ctx *c, double want, const double *e1,
+                                fq_lattice_point *pts, size_t cap, size_t *count)
+{
+    static const double weights[4] = {0.1, 0.5, 2.0, 10.0};
+    const double fsum[2] = {0.0, 0.0};
+    size_t n = c->n, i, j, k;
+    double *a = (double *)malloc(2 * n * n * sizeof(double)), *l = a ? a + n * n : NULL;
+    double *t = (double *)malloc(3 * n * sizeof(double)), *b = t ? t + n : NULL, *z = t ? t + 2 * n : NULL;
+    double sign = 0.0;
+    int w, si;
+    if (!a || !t) { free(a); free(t); return GEOMLIB_MESH_ERROR_MEMORY; }
+    for (k = 0; k < c->nlen; ++k)
+        if (c->lengeo[k] == 0.0) for (j = 0; j < n; ++j) sign += c->len[k * n + j] * e1[j];
+    sign = sign < 0.0 ? -1.0 : 1.0;
+    for (w = 0; w < 4 && *count == 0; ++w) {
+        memcpy(a, c->m, n * n * sizeof(double));
+        for (k = 0; k < c->nlen; ++k)
+            if (c->lengeo[k] > 0.0)
+                for (i = 0; i < n; ++i)
+                    for (j = 0; j < n; ++j) a[i * n + j] += weights[w] * c->len[k * n + i] * c->len[k * n + j];
+        if (!lattice_chol(a, n, l)) continue;
+        for (si = -20; si <= 20; ++si) {
+            double scale = sign * sqrt(want) * exp(0.015 * si), area = 0.0, ex = 0.0, best;
+            for (i = 0; i < n; ++i) {
+                b[i] = 0.0;
+                for (j = 0; j < n; ++j) b[i] += scale * c->m[i * n + j] * e1[j];
+            }
+            for (k = 0; k < c->nlen; ++k)
+                if (c->lengeo[k] > 0.0)
+                    for (i = 0; i < n; ++i) b[i] += weights[w] * c->len[k * n + i] * fmax(1.0, c->lengeo[k]);
+            for (i = 0; i < n; ++i) {
+                for (j = 0; j < i; ++j) b[i] -= l[i * n + j] * b[j];
+                b[i] /= l[i * n + i];
+            }
+            for (i = n; i-- > 0;) {
+                t[i] = b[i];
+                for (j = i + 1; j < n; ++j) t[i] -= l[j * n + i] * t[j];
+                t[i] /= l[i * n + i];
+            }
+            best = lattice_round(c, l, t, want, NULL, NULL, fsum, 1.0, z, &area, &ex);
+            if (best < 1e299 && lattice_short(c, z) == 0.0) lattice_keep(pts, cap, count, n, z, best, area, ex);
+        }
+    }
+    free(a); free(t);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 static int lattice_search(const fq_lattice_ctx *c, const float *alpha, double want,
                           fq_lattice_point *pts, size_t cap, size_t *count, double *conformal)
 {
-    size_t n = c->n, i, j;
+    size_t n = c->n, i;
     double *l = (double *)malloc(n * n * sizeof(double));
     double *z = (double *)malloc(4 * n * sizeof(double));
     double *tz = z ? z + n : NULL, *e1 = z ? z + 2 * n : NULL, *e2 = z ? z + 3 * n : NULL;
-    double fsum[2] = {0.0, 0.0}, sense = 1.0, *r = NULL;
+    double fsum[2] = {0.0, 0.0}, sense = 1.0;
     int si, ti, rc = GEOMLIB_MESH_ERROR_MEMORY, ns = c->bd ? 20 : 4, nt = c->bd ? 1 : 45;
     *count = 0;
     if (!l || !z) goto done;
@@ -1220,36 +1338,19 @@ static int lattice_search(const fq_lattice_ctx *c, const float *alpha, double wa
     *conformal = lattice_plane(c, l, e1, e2);
     if (!(*conformal > 0.0)) goto done;
     if (!c->bd) lattice_field_sum(c, alpha, e1, e2, fsum, &sense);
-    r = l; /* energy = |L^T z|^2, so L^T is the upper factor for rounding */
     for (si = -ns; si <= ns; ++si) {
         double scale = sqrt(want) * exp((c->bd ? 0.015 : 0.04) * si);
         for (ti = 0; ti < nt; ++ti) {
             double th = ti * (3.14159265358979323846 / 90.0), best, area = 0.0, ex = 0.0;
-            int moved, guard;
             for (i = 0; i < n; ++i) tz[i] = scale * (cos(th) * e1[i] + sin(th) * e2[i]);
-            for (i = n; i-- > 0;) {
-                double x = tz[i];
-                for (j = i + 1; j < n; ++j) x += r[j * n + i] / r[i * n + i] * (tz[j] - z[j]);
-                z[i] = floor(x + 0.5) + 0.0;
-            }
-            best = lattice_cost(c, z, want, e1, e2, fsum, sense, &area, &ex);
-            for (guard = 0, moved = 1; moved && guard < 20; ++guard) {
-                moved = 0;
-                for (i = 0; i < n; ++i) {
-                    int d;
-                    for (d = -1; d <= 1; d += 2) {
-                        double a2 = 0.0, x2 = 0.0, cost;
-                        z[i] += d;
-                        cost = lattice_cost(c, z, want, e1, e2, fsum, sense, &a2, &x2);
-                        if (cost < best - 1e-12) { best = cost; area = a2; ex = x2; moved = 1; }
-                        else z[i] -= d;
-                    }
-                }
-            }
-            for (i = 0; i < n; ++i) z[i] += 0.0; /* no negative zero */
+            best = lattice_round(c, l, tz, want, e1, e2, fsum, sense, z, &area, &ex);
             /* A side of length zero can never be unfolded. */
             if (best < 1e299 && lattice_short(c, z) == 0.0) lattice_keep(pts, cap, count, n, z, best, area, ex);
         }
+    }
+    if (*count == 0 && c->bd) {
+        rc = lattice_search_sides(c, want, e1, pts, cap, count);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
     rc = *count ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
 done:
@@ -1278,7 +1379,7 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv)
 
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const fq_boundary *bd, const float *alpha, double want, size_t max_maps,
+                            const fq_boundary *bd, const float *alpha, double want, int even, size_t max_maps,
                             fq_lattice *out)
 {
     fq_lattice_ctx c;
@@ -1291,6 +1392,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     memset(&c, 0, sizeof(c));
     if ((np == 0 && !bd) || max_maps == 0 || !(want > 0.0)) return GEOMLIB_MESH_ERROR_INVALID;
     c.bd = bd;
+    c.even = even ? FQ_LATTICE_UNEVEN : 0.0;
     c.slide = -1;
     c.cut = cut;
     c.orig = orig;
@@ -1362,7 +1464,7 @@ done:
                 c.nchain, c.narc, c.n, conformal, count);
     free(pts); free(zs);
     free(c.runs); free(c.loop); free(c.arun); free(c.brun); free(c.ck); free(c.side);
-    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin);
+    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin); free(c.lengeo);
     free(c.pchain); free(c.pside);
     free(c.var); free(c.rot); free(c.w); free(c.basis); free(c.offs); free(c.maps);
     free(c.m); free(c.s); free(c.period);

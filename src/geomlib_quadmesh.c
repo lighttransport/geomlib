@@ -39,7 +39,7 @@ static bool qm_valid_face(const uint32_t *idx, size_t n, size_t vertex_count)
     return true;
 }
 
-static float qm_tri_shape(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
+float geomlib_qm_tri_shape(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
 {
     geomlib_quality_thresholds th = geomlib_quality_thresholds_default();
     geomlib_triangle_quality q;
@@ -249,8 +249,8 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
         sum_plan += plan;
         plan_n++;
         {
-            float q0 = qm_tri_shape(p[0], p[1], p[2]);
-            float q1 = qm_tri_shape(p[0], p[2], p[3]);
+            float q0 = geomlib_qm_tri_shape(p[0], p[1], p[2]);
+            float q1 = geomlib_qm_tri_shape(p[0], p[2], p[3]);
             float jac = fminf(q0, q1);
             min_jac = fminf(min_jac, jac);
             sum_jac += jac;
@@ -274,7 +274,7 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
         geomlib_vec3 p[3];
         for (i = 0; i < 3; ++i) p[i] = m->vertices[m->triangles[f * 3 + i]];
         {
-            float jac = qm_tri_shape(p[0], p[1], p[2]);
+            float jac = geomlib_qm_tri_shape(p[0], p[1], p[2]);
             min_jac = fminf(min_jac, jac);
             sum_jac += jac;
             jac_n++;

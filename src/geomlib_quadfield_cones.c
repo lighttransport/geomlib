@@ -523,6 +523,14 @@ int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32
             room[v] = fmin(room[v], (double)geomlib_vec3_length(geomlib_vec3_sub(d, geomlib_vec3_mul(e1, t))));
         }
     }
+    if (sign < 0.0) {
+        /* Five quarter turns fold too easily over fewer than five triangles. */
+        size_t open = 0;
+        memset(pot, 0, V * sizeof(double));
+        for (i = 0; i < 3 * T; ++i) pot[m->indices[i]] += 1.0;
+        for (v = 0; v < V; ++v) open += room[v] >= 0.0 && pot[v] > 4.5;
+        for (v = 0; v < V && open >= 4 * n; ++v) if (pot[v] < 4.5) room[v] = -1.0;
+    }
     for (need = 0.9 * bd->quad;; need = need > 0.2 * bd->quad ? 0.5 * need : 0.0) {
         size_t open = 0;
         for (v = 0; v < V; ++v) open += room[v] >= need;

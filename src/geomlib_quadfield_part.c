@@ -186,6 +186,95 @@ static void part_nudge(const fq_lattice *lat, const double *uv, size_t n, uint64
     }
 }
 
+/* Smaller of the triangle shapes when a quad is split at vertex k. */
+static float part_split(const geomlib_quadmesh *q, const uint32_t *v, int k)
+{
+    const geomlib_vec3 *x = q->vertices;
+    geomlib_vec3 a = x[v[k]], c = x[v[k + 2]];
+    return fminf(geomlib_qm_tri_shape(a, x[v[k + 1]], c), geomlib_qm_tri_shape(a, c, x[v[(k + 3) & 3]]));
+}
+
+/* Smallest sine of the corners of a quad, negative where it is dented, or the shape of
+ * its triangles where that is worse. A square gets 1 for both. */
+static double part_corner(const geomlib_quadmesh *q, size_t f)
+{
+    const uint32_t *v = &q->quads[4 * f];
+    geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(q->vertices[v[2]], q->vertices[v[0]]),
+                                        geomlib_vec3_sub(q->vertices[v[3]], q->vertices[v[1]]));
+    double lo = 1.0, nl = (double)geomlib_vec3_length(n);
+    int k;
+    for (k = 0; k < 4; ++k) {
+        geomlib_vec3 a = geomlib_vec3_sub(q->vertices[v[(k + 1) & 3]], q->vertices[v[k]]);
+        geomlib_vec3 b = geomlib_vec3_sub(q->vertices[v[(k + 3) & 3]], q->vertices[v[k]]);
+        double d = (double)geomlib_vec3_length(a) * (double)geomlib_vec3_length(b) * nl;
+        lo = fmin(lo, d > 0.0 ? (double)geomlib_vec3_dot(geomlib_vec3_cross(a, b), n) / d : -1.0);
+    }
+    return fmin(lo, 1.2 * (double)fmaxf(part_split(q, v, 0), part_split(q, v, 1)));
+}
+
+/* The fits above average over all quads, which can leave dents next to sharp corners of
+ * the boundary. Move the vertices of the flat quads one by one to where the worst corner
+ * around them opens most. */
+static int part_open_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad)
+{
+    const double flat = 0.35;
+    size_t n = q->vertex_count, i, k, *start = (size_t *)calloc(n + 2, sizeof(size_t));
+    uint32_t *fan = (uint32_t *)malloc((4 * q->quad_count + 1) * sizeof(uint32_t));
+    int sweep, moved = 1, d;
+    double step = 0.3 * quad;
+    if (!start || !fan) { free(start); free(fan); return GEOMLIB_MESH_ERROR_MEMORY; }
+    for (i = 0; i < 4 * q->quad_count; ++i) ++start[q->quads[i] + 2];
+    for (i = 0; i < n; ++i) start[i + 2] += start[i + 1];
+    for (i = 0; i < 4 * q->quad_count; ++i) fan[start[q->quads[i] + 1]++] = (uint32_t)(i / 4);
+#define WORST(lo) for (lo = 1.0, k = start[i]; k < start[i + 1]; ++k) lo = fmin(lo, part_corner(q, fan[k]))
+    for (sweep = 0; sweep < 40 && step > 0.005 * quad; ++sweep) {
+        for (i = 0, moved = 0; i < n; ++i) {
+            geomlib_vec3 at = q->vertices[i], best = at, e1, e2, nn = {0.0f, 0.0f, 0.0f};
+            size_t edge = rim->at[i], best_edge = edge;
+            double lo, top;
+            if (rim->fixed[i]) continue;
+            WORST(top);
+            if (top >= flat) continue;
+            for (k = start[i]; k < start[i + 1]; ++k) {
+                const uint32_t *v = &q->quads[4 * (size_t)fan[k]];
+                nn = geomlib_vec3_add(nn, geomlib_vec3_cross(geomlib_vec3_sub(q->vertices[v[2]], q->vertices[v[0]]),
+                                                             geomlib_vec3_sub(q->vertices[v[3]], q->vertices[v[1]])));
+            }
+            if (!(geomlib_vec3_length(nn) > 0.0f)) continue;
+            nn = geomlib_vec3_normalize(nn);
+            e1 = geomlib_vec3_sub(q->vertices[q->quads[4 * (size_t)fan[start[i]]]],
+                                  q->vertices[q->quads[4 * (size_t)fan[start[i]] + 2]]);
+            e1 = geomlib_vec3_sub(e1, geomlib_vec3_mul(nn, geomlib_vec3_dot(e1, nn)));
+            if (!(geomlib_vec3_length(e1) > 0.0f)) continue;
+            e1 = geomlib_vec3_normalize(e1);
+            e2 = geomlib_vec3_cross(nn, e1);
+            for (d = 0; d < 8; ++d) {
+                double an = d * (3.14159265358979323846 / 4.0);
+                q->vertices[i] = geomlib_vec3_add(at, geomlib_vec3_add(geomlib_vec3_mul(e1, (float)(step * cos(an))),
+                                                                       geomlib_vec3_mul(e2, (float)(step * sin(an)))));
+                rim->at[i] = edge;
+                if (edge != SIZE_MAX) geomlib_fq_rim_project(rim, i, &q->vertices[i]);
+                else geomlib_qm_project_vertex(&q->vertices[i], acc);
+                WORST(lo);
+                if (lo > top + 1e-4) { top = lo; best = q->vertices[i]; best_edge = rim->at[i]; moved = 1; }
+            }
+            q->vertices[i] = best;
+            rim->at[i] = best_edge;
+        }
+        if (!moved) step *= 0.5;
+    }
+#undef WORST
+    free(start); free(fan);
+    /* A quad is split along the diagonal at its first vertex. Take the better one. */
+    for (i = 0; i < q->quad_count; ++i) {
+        uint32_t *v = &q->quads[4 * i], first = v[0];
+        float a = part_split(q, v, 0), b = part_split(q, v, 1);
+        if (a >= 0.35f || b <= a) continue;
+        v[0] = v[1]; v[1] = v[2]; v[2] = v[3]; v[3] = first;
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 /* Polish with a vertex on every bend of the boundary, or without if that costs too
  * much quality. */
 static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params *p, const geomlib_accel *acc,
@@ -202,6 +291,7 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
         memcpy(q->vertices, raw, bytes);
         rc = geomlib_fq_rim_init(&rim, work, bd, snap, q);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_polish(q, p, acc, &rim);
+        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_open_corners(q, acc, &rim, bd->quad);
         geomlib_fq_rim_free(&rim);
         if (rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
             st.min_scaled_jacobian > 0.2f) break;
@@ -226,7 +316,7 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
         if (round == 1 && rc == GEOMLIB_MESH_SUCCESS) break;
         for (i = 0; i < lat->count; ++i) {
             fq_lattice_map *m = &lat->maps[i];
-            size_t folds = m->folds;
+            size_t folds = m->folds, wrapped = 0;
             geomlib_quadmesh q = {0};
             geomlib_quadmesh_stats st;
             double score = -1e300, *u;
@@ -236,9 +326,10 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
                 if (unfolded++ == FQ_PART_MAX_UNFOLD) break;
                 if (bd && m->excess > FQ_OPEN_MAX_EXCESS) break;
                 prc = geomlib_fq_unfold(cut, lat->nvar, lat->var, lat->rot, lat->dof, m->off, m->uv, &folds);
+                if (prc == GEOMLIB_MESH_SUCCESS && !folds) prc = geomlib_fq_wrapped(cut, m->uv, &wrapped);
                 if (prc == GEOMLIB_MESH_ERROR_MEMORY) { rc = prc; return rc; }
             }
-            if (prc == GEOMLIB_MESH_SUCCESS && folds) prc = GEOMLIB_MESH_ERROR_INVALID;
+            if (prc == GEOMLIB_MESH_SUCCESS && (folds || wrapped)) prc = GEOMLIB_MESH_ERROR_INVALID;
             if (prc == GEOMLIB_MESH_SUCCESS) {
                 u = (double *)malloc(2 * cut->vertex_count * sizeof(double));
                 if (!u) { rc = GEOMLIB_MESH_ERROR_MEMORY; return rc; }
@@ -262,8 +353,8 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
                 good = st.min_scaled_jacobian > 0.2f;
             }
             if (debug)
-                fprintf(stderr, "fq: map %zu/%zu cost=%.4f excess=%.4f area=%.1f/%.1f folds=%zu->%zu residual=%.3g quads=%zu rc=%d\n",
-                        i + 1, lat->count, m->cost, m->excess, m->area, want, m->folds, folds,
+                fprintf(stderr, "fq: map %zu/%zu cost=%.4f excess=%.4f area=%.1f/%.1f folds=%zu->%zu wrapped=%zu residual=%.3g quads=%zu rc=%d\n",
+                        i + 1, lat->count, m->cost, m->excess, m->area, want, m->folds, folds, wrapped,
                         part_seam_residual(pairs, np, m->uv), q.quad_count, prc);
             if (prc == GEOMLIB_MESH_SUCCESS && score > *score_out) {
                 geomlib_quadmesh_free(out);
@@ -305,7 +396,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
         rc = geomlib_compute_cut_graph(work, &seams, &ns);
     } else {
         rc = geomlib_field_cones_internal(work, &field, &cones, &ncone, 0);
-        if (rc == GEOMLIB_MESH_SUCCESS ) rc = geomlib_fq_place_cones(work, cones, ncone);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_place_cones(work, cones, ncone);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_graph_through_cones(work, cones, &seams, &ns);
     }
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -317,7 +408,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     alpha = (float *)malloc(cut.triangle_count * sizeof(float));
     if (!alpha) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     geomlib_fq_field_angles(&cut, orig, field.directions, alpha);
-    rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want,
+    rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want, 0,
                                  FQ_PART_MAX_MAPS, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, NULL, NULL, 2, out, score_out);
@@ -333,7 +424,7 @@ done:
 }
 
 /* One way to pick the corners of one connected part with a boundary. */
-static int open_attempt(const geomlib_trimesh *work, const fq_boundary *bd, double want, int rounds,
+static int open_attempt(const geomlib_trimesh *work, const fq_boundary *bd, double want, int even, int rounds,
                         const geomlib_quadremesh_params *p, const geomlib_accel *acc,
                         geomlib_quadmesh *out, double *score_out)
 {
@@ -354,7 +445,8 @@ static int open_attempt(const geomlib_trimesh *work, const fq_boundary *bd, doub
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_build_seam_pairs(&cut, orig, seams, ns, &pairs, &np);
     if (rc == GEOMLIB_MESH_SUCCESS && np != ns) rc = GEOMLIB_MESH_ERROR_INVALID;
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, bd, NULL, want, FQ_PART_MAX_MAPS, &lat);
+        rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, bd, NULL, want, even,
+                                     FQ_PART_MAX_MAPS, &lat);
     if (rc == GEOMLIB_MESH_SUCCESS)
         rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, work, bd, rounds, out, score_out);
     if (getenv("FQ_DEBUG"))
@@ -427,20 +519,22 @@ static int part_refine(const geomlib_trimesh *part, geomlib_trimesh *fine, const
 int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
                          const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
-    /* Which corners count, how often the mesh is refined first, and whether maps with
-     * folds are unfolded, which is slow. Small holes need room for the cones around them,
-     * and outlines like a saw make no good grid lines. */
-    static const struct { fq_corners corners; int level, rounds; } plan[] = {
-        {FQ_CORNERS_JOINT, 0, 1}, {FQ_CORNERS_JOINT, 1, 1}, {FQ_CORNERS_JOINT, 0, 2},
-        {FQ_CORNERS_EACH, 0, 1}, {FQ_CORNERS_EACH, 1, 1}, {FQ_CORNERS_EACH, 0, 2},
-        {FQ_CORNERS_SHARP, 0, 1}, {FQ_CORNERS_SHARPER, 0, 1}, {FQ_CORNERS_SHARPER, 0, 2}};
+    /* Which corners count, how often the mesh is refined first, whether sides with an
+     * uneven number of quads cost extra, and whether maps with folds are unfolded, which
+     * is slow. Small holes need room for the cones around them, even sides fit bends
+     * better but can make worse quads, and outlines like a saw make no good grid lines. */
+    static const struct { fq_corners corners; int level, even, rounds; } plan[] = {
+        {FQ_CORNERS_JOINT, 0, 1, 1}, {FQ_CORNERS_JOINT, 0, 0, 1}, {FQ_CORNERS_JOINT, 1, 0, 1},
+        {FQ_CORNERS_JOINT, 0, 1, 2}, {FQ_CORNERS_JOINT, 0, 0, 2},
+        {FQ_CORNERS_EACH, 0, 0, 1}, {FQ_CORNERS_EACH, 1, 0, 1}, {FQ_CORNERS_EACH, 0, 0, 2},
+        {FQ_CORNERS_SHARP, 0, 0, 1}, {FQ_CORNERS_SHARPER, 0, 0, 1}, {FQ_CORNERS_SHARPER, 0, 0, 2}};
     const int plans = (int)(sizeof(plan) / sizeof(plan[0]));
     geomlib_accel *acc;
     geomlib_trimesh fine = {0};
     const geomlib_trimesh *w;
     uint32_t *opp = (uint32_t *)malloc((3 * part->triangle_count + 1) * sizeof(uint32_t));
     double want = part_area(part) / (quad * quad), best = -1e300;
-    int rc, k, two_sided;
+    int rc, k, two_sided, good = 0;
     memset(out, 0, sizeof(*out));
     if (!opp) return GEOMLIB_MESH_ERROR_MEMORY;
     two_sided = geomlib_fq_half_edges(part, opp) == GEOMLIB_MESH_SUCCESS;
@@ -448,7 +542,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
     if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
     rc = part_refine(part, &fine, &w);
-    for (k = 0; k < plans && two_sided && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
+    for (k = 0; k < plans && two_sided && !good && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
         geomlib_trimesh work = {0}, next = {0};
         fq_boundary bd = {0}, all = {0};
         geomlib_quadmesh q = {0};
@@ -472,8 +566,11 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
                    memcmp(bd.corner, all.corner, next.vertex_count * sizeof(int32_t)) == 0;
             geomlib_fq_boundary_free(&all);
         }
-        if (rc == GEOMLIB_MESH_SUCCESS && !same) rc = open_attempt(&next, &bd, want, plan[k].rounds, p, acc, &q, &score);
-        if (rc == GEOMLIB_MESH_SUCCESS && !same && score > best) {
+        if (rc == GEOMLIB_MESH_SUCCESS && !same) rc = open_attempt(&next, &bd, want, plan[k].even, plan[k].rounds, p, acc, &q, &score);
+        /* The first good result ends the search, even if a flat one scored better. */
+        good = rc == GEOMLIB_MESH_SUCCESS && !same &&
+               geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f;
+        if (rc == GEOMLIB_MESH_SUCCESS && !same && (good || score > best)) {
             geomlib_quadmesh_free(out);
             *out = q;
             memset(&q, 0, sizeof(q));
@@ -483,8 +580,6 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
         geomlib_fq_boundary_free(&bd);
         geomlib_trimesh_free(&work);
         geomlib_trimesh_free(&next);
-        if (out->quad_count && geomlib_quadmesh_compute_stats(out, &st) == GEOMLIB_MESH_SUCCESS &&
-            st.min_scaled_jacobian > 0.2f) break;
     }
     if (rc != GEOMLIB_MESH_ERROR_MEMORY)
         rc = out->quad_count ? GEOMLIB_MESH_SUCCESS : part_pairing(part, quad, p, 0, !two_sided, out);

@@ -303,6 +303,31 @@ static int fq_double_cmp(const void *pa, const void *pb)
     return a < b ? -1 : a > b;
 }
 
+int geomlib_fq_wrapped(const geomlib_trimesh *cut, const double *uv, size_t *count)
+{
+    size_t V = cut->vertex_count, n = 3 * cut->triangle_count, i;
+    uint32_t *opp = (uint32_t *)malloc((n + 1) * sizeof(uint32_t));
+    double *sum = (double *)calloc(V + 1, sizeof(double));
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    *count = 0;
+    if (!opp || !sum) goto done;
+    rc = geomlib_fq_half_edges(cut, opp);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < n; ++i) {
+        uint32_t a = cut->indices[i], b = cut->indices[i % 3 == 2 ? i - 2 : i + 1];
+        uint32_t c = cut->indices[i % 3 == 0 ? i + 2 : i - 1];
+        double px = uv[2 * b] - uv[2 * a], py = uv[2 * b + 1] - uv[2 * a + 1];
+        double qx = uv[2 * c] - uv[2 * a], qy = uv[2 * c + 1] - uv[2 * a + 1];
+        sum[a] += atan2(px * qy - py * qx, px * qx + py * qy);
+        /* The turn around a point on the cut or the boundary is not known here. */
+        if (opp[i] == UINT32_MAX) sum[a] = sum[b] = -1e30;
+    }
+    for (i = 0; i < V; ++i) *count += sum[i] > 7.0;
+done:
+    free(opp); free(sum);
+    return rc;
+}
+
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
                       const int *dof, const double *off, double *uv, size_t *folds)
 {
@@ -312,7 +337,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     int8_t *vm = (int8_t *)malloc(V ? V : 1);
     int *vvar = (int *)malloc((V ? V : 1) * sizeof(int));
     double E, mind = 0.0, scale = 1.0, margin = 0.05, last = -1.0;
-    int st, verbose = getenv("FQ_DEBUG") != NULL;
+    int st, stuck = 0, verbose = getenv("FQ_DEBUG") != NULL;
     fq_unfold_ctx c;
     if (!buf || !z || !vm || !vvar) {
         free(buf); free(z); free(vm); free(vvar);
@@ -355,8 +380,12 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     for (st = 0; st < 40 && flips > 0 && nvar > 0; ++st) {
         double dn = mind / scale, C = fmax(-dn + margin * fmax(0.01, fabs(dn)), 1e-4);
         double e0 = E, m0 = mind;
+        size_t f0 = flips;
         fq_unfold_lbfgs(&c, z, 1.0, C, scale, 600, 1e-9, verbose, &E, &mind, &flips);
         if (margin == 1e-4 && C == last && E == e0 && mind == m0) break;
+        /* A triangle that stays flat over several rounds has no room to open. */
+        stuck = flips == f0 && fabs(mind - m0) <= 1e-6 * scale ? stuck + 1 : 0;
+        if (stuck == 2) break;
         last = C;
         margin = fmax(0.5 * margin, 1e-4);
     }
