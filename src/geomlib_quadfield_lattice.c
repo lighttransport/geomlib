@@ -74,6 +74,7 @@ typedef struct fq_lattice_ctx {
     double *lenmin;
     double *lengeo;       /* the same lengths on the surface, in quads */
     size_t nlen;
+    double *walk;         /* 2 * n + 2 * nlen numbers of scratch space */
     int *var;             /* unknown of each cut vertex, or -1 if it is fixed */
     int *rot;             /* quarter turns of each cut vertex against its unknown */
     double *w;            /* half cotangent of each corner, 3 per triangle */
@@ -1179,21 +1180,26 @@ static double lattice_short(const fq_lattice_ctx *c, const double *z)
     return sum;
 }
 
-/* How far the sides between corners are from their lengths on the surface: the mean
- * square error in quads. A side with too few quads cuts its bends. */
-static double lattice_uneven(const fq_lattice_ctx *c, const double *z)
+/* Cost of a surface with a boundary, from the energy, the area and the side lengths `x`.
+ * Those between corners should be as long as on the surface: a side with too few quads
+ * cuts its bends. */
+static double lattice_open_cost(const fq_lattice_ctx *c, double energy, double area, double want, const double *x)
 {
-    size_t l, j;
-    double sum = 0.0, all = 0.0;
+    double lg, all = 0.0, sign, small = 0.0, uneven = 0.0, geo = 0.0;
+    size_t l;
+    if (!(area > 0.5)) return 1e300;
+    lg = log(area / want);
+    for (l = 0; l < c->nlen; ++l) if (c->lenmin[l] == 3.0) all += x[l];
+    sign = all < 0.0 ? -1.0 : 1.0;
     for (l = 0; l < c->nlen; ++l) {
-        double x = 0.0;
-        if (!(c->lengeo[l] > 0.0)) continue;
-        for (j = 0; j < c->n; ++j) x += c->len[l * c->n + j] * z[j];
-        x = fabs(x) - c->lengeo[l];
-        sum += x * x;
-        all += c->lengeo[l];
+        if (sign * x[l] < c->lenmin[l]) small += c->lenmin[l] - sign * x[l];
+        if (c->even > 0.0 && c->lengeo[l] > 0.0) {
+            double d = fabs(x[l]) - c->lengeo[l];
+            uneven += d * d;
+            geo += c->lengeo[l];
+        }
     }
-    return all > 0.0 ? sum / all : 0.0;
+    return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * small + (geo > 0.0 ? c->even * (uneven / geo) : 0.0);
 }
 
 static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want, const double *e1,
@@ -1204,11 +1210,14 @@ static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want
     if (!(area > 0.5)) return 1e300;
     energy = lattice_form(c->m, c->n, z, z);
     if (c->bd) {
-        lg = log(area / want);
+        size_t l, j;
+        for (l = 0; l < c->nlen; ++l) {
+            c->walk[l] = 0.0;
+            for (j = 0; j < c->n; ++j) c->walk[l] += c->len[l * c->n + j] * z[j];
+        }
         if (area_out) *area_out = area;
         if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
-        return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * lattice_short(c, z) +
-               (c->even > 0.0 ? c->even * lattice_uneven(c, z) : 0.0);
+        return lattice_open_cost(c, energy, area, want, c->walk);
     }
     th = 4.0 * sense * atan2(lattice_form(c->m, c->n, e2, z), lattice_form(c->m, c->n, e1, z));
     turn = 0.5 * (1.0 - (fsum[0] * cos(th) - fsum[1] * sin(th)));
@@ -1242,6 +1251,51 @@ static void lattice_keep(fq_lattice_point *pts, size_t cap, size_t *count, size_
     pts[at].excess = excess;
 }
 
+/* Improve a lattice point by single steps, for a surface with a boundary. The products of
+ * z with the forms are updated, so a trial takes time linear in the number of sides. */
+static void lattice_walk(const fq_lattice_ctx *c, double want, double *z)
+{
+    size_t n = c->n, i, j, l;
+    double *gm = c->walk, *gs = gm + n, *x = gs + n, *y = x + c->nlen;
+    int moved, guard, d;
+    for (guard = 0, moved = 1; moved && guard < 20; ++guard) {
+        /* Fresh sums in every pass, so rounding errors do not add up. */
+        double energy = 0.0, area = 0.0, best;
+        for (i = 0; i < n; ++i) {
+            gm[i] = gs[i] = 0.0;
+            for (j = 0; j < n; ++j) {
+                gm[i] += (c->m[i * n + j] + c->m[j * n + i]) * z[j];
+                gs[i] += (c->s[i * n + j] + c->s[j * n + i]) * z[j];
+            }
+            energy += 0.5 * gm[i] * z[i];
+            area += 0.5 * gs[i] * z[i];
+        }
+        for (l = 0; l < c->nlen; ++l) {
+            x[l] = 0.0;
+            for (j = 0; j < n; ++j) x[l] += c->len[l * n + j] * z[j];
+        }
+        best = lattice_open_cost(c, energy, area, want, x);
+        moved = 0;
+        for (i = 0; i < n; ++i)
+            for (d = -1; d <= 1; d += 2) {
+                double e = energy + d * gm[i] + c->m[i * n + i], a = area + d * gs[i] + c->s[i * n + i], cost;
+                for (l = 0; l < c->nlen; ++l) y[l] = x[l] + d * c->len[l * n + i];
+                cost = lattice_open_cost(c, e, a, want, y);
+                if (!(cost < best - 1e-12)) continue;
+                best = cost;
+                energy = e;
+                area = a;
+                z[i] += d;
+                for (j = 0; j < n; ++j) {
+                    gm[j] += d * (c->m[i * n + j] + c->m[j * n + i]);
+                    gs[j] += d * (c->s[i * n + j] + c->s[j * n + i]);
+                }
+                memcpy(x, y, c->nlen * sizeof(double));
+                moved = 1;
+            }
+    }
+}
+
 /* Round tz to a lattice point in the metric with the Cholesky factor l, and improve it
  * by single steps. */
 static double lattice_round(const fq_lattice_ctx *c, const double *l, const double *tz, double want,
@@ -1256,8 +1310,9 @@ static double lattice_round(const fq_lattice_ctx *c, const double *l, const doub
         for (j = i + 1; j < n; ++j) x += l[j * n + i] / l[i * n + i] * (tz[j] - z[j]);
         z[i] = floor(x + 0.5) + 0.0;
     }
+    if (c->bd) lattice_walk(c, want, z);
     best = lattice_cost(c, z, want, e1, e2, fsum, sense, area, ex);
-    for (guard = 0, moved = 1; moved && guard < 20; ++guard) {
+    for (guard = 0, moved = !c->bd; moved && guard < 20; ++guard) {
         moved = 0;
         for (i = 0; i < n; ++i)
             for (d = -1; d <= 1; d += 2) {
@@ -1410,8 +1465,9 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
 
     pts = (fq_lattice_point *)calloc(max_maps, sizeof(fq_lattice_point));
+    c.walk = (double *)malloc((2 * c.n + 2 * c.nlen + 1) * sizeof(double));
     zs = (double *)calloc(max_maps * c.n, sizeof(double));
-    if (!pts || !zs) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    if (!pts || !zs || !c.walk) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     for (i = 0; i < max_maps; ++i) pts[i].z = zs + i * c.n;
     rc = lattice_search(&c, alpha, want, pts, max_maps, &count, &conformal);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -1464,7 +1520,7 @@ done:
                 c.nchain, c.narc, c.n, conformal, count);
     free(pts); free(zs);
     free(c.runs); free(c.loop); free(c.arun); free(c.brun); free(c.ck); free(c.side);
-    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin); free(c.lengeo);
+    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin); free(c.lengeo); free(c.walk);
     free(c.pchain); free(c.pside);
     free(c.var); free(c.rot); free(c.w); free(c.basis); free(c.offs); free(c.maps);
     free(c.m); free(c.s); free(c.period);
