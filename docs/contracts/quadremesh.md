@@ -193,7 +193,11 @@ for large inputs.
   can cut milder bends between them. Counting every sweep flag as a failure, 41 of the
   46 open sweep shapes pass (`torus-hole` and its two turned variants on gap 0.22,
   `disk-coarse` on skewed angles with 17.9 degrees mean angle deviation, and `moebius`
-  on size, skewness and Jacobian).
+  on size, skewness and Jacobian). `disk-coarse` is an octagon with 45-degree turns at
+  every rim vertex and about 9 quads wanted: at 12 quads its bend angles force a mean
+  deviation of at least 15 degrees, and the lattice map reaches 17.9, while the finer
+  maps that stay under 15 degrees use 16 to 21 quads (count ratio above 1.7). It stays
+  skewed rather than oversized.
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
 - On coarse round boundaries the quads can still cut the bends when the loop has
