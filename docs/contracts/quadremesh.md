@@ -189,31 +189,24 @@ for large inputs.
   experimental phase and is not part of this contract.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
-- Outlines that are jagged at the size of the quads keep their corners, but the quads
-  can cut milder bends between them. Counting every sweep flag as a failure, 41 of the
-  46 open sweep shapes pass (`torus-hole` and its two turned variants on gap 0.22,
-  `disk-coarse` on skewed angles with 17.9 degrees mean angle deviation, and `moebius` only on
-  count ratio, 1.331 against the 1.33 gate). One-sided parts first try pairing
-  without pre-remeshing or splitting (`part_pairing`); the Moebius strip pairs into
-  one quad per input cell, 288 all-quad with angles 84..96 and Jacobian 0.705, where
-  pre-remeshing and splitting gave 414 with angles 18..161. `disk-coarse` is an octagon with 45-degree turns at
-  every rim vertex and about 9 quads wanted: at 12 quads its bend angles force a mean
-  deviation of at least 15 degrees, and the lattice map reaches 17.9, while the finer
-  maps that stay under 15 degrees use 16 to 21 quads (count ratio above 1.7). It stays
-  skewed rather than oversized. On `torus-hole` (and its two turned variants) the
-  punched rim is a 20-vertex staircase of about 90-degree steps: 14 vertices are
-  corners and take 14 of the 16 output boundary vertices, and the four remaining
-  16.9-degree bends sit 0.78 quads from vertices fixed to those corners, between
-  grid vertices that land about 2.1 and 3.15 quads along the side, so the boundary
-  edge cuts them by 0.22 quads. Pinning those bends to integer UV positions folds
-  the boundary quads, fixing boundary positions to arc-length fractions does not
-  move the extracted vertices, snapping them needs a reach that cannot move
-  corner-fixed vertices, and the other corner or refinement plans lose corners
-  (gap 1.55) or fall back to pairing (Jacobian 0.15).
+- Outlines that are jagged at the size of the quads keep their corners. Counting every
+  sweep flag as a failure, 44 of the 46 open sweep shapes pass (`disk-coarse` on
+  skewed angles with 17.9 degrees mean angle deviation, and `moebius` only on count
+  ratio, 1.331 against the 1.33 gate). One-sided parts first try pairing without
+  pre-remeshing or splitting (`part_pairing`); the Moebius strip pairs into one quad
+  per input cell, 288 all-quad with angles 84..96 and Jacobian 0.705, where
+  pre-remeshing and splitting gave 414 with angles 18..161. `disk-coarse` is an
+  octagon with 45-degree turns at every rim vertex and about 9 quads wanted: at 12
+  quads its bend angles force a mean deviation of at least 15 degrees, and the lattice
+  map reaches 17.9, while the finer maps that stay under 15 degrees use 16 to 21 quads
+  (count ratio above 1.7). It stays skewed rather than oversized. On `torus-hole` and
+  its two turned variants the punched rim is a 20-vertex staircase of about 90-degree
+  steps. The maps whose side lengths follow it (four quads along the two long sides)
+  fold in two triangles at the cones around the hole and were dropped; unfolded with
+  the boundary loop held still they open without losing rim corners, with 24 boundary
+  edges instead of 16, gap 0.07 instead of 0.22, angles 30..158 and Jacobian 0.380.
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
-- Boundary edges between corner nodes can still cut mild bends that lie between
-  grid vertices (`torus-hole` and its turned variants, gap 0.22 quads).
 - The mean input edge length counts for the quad size of all parts together.
 - A tube with room for only two quads around it cannot get right angles.
 
@@ -295,6 +288,10 @@ The same lattice of integer maps, with the boundary as part of the grid
    unfolding; the same with every corner rounded alone; only corners sharper than 60
    degrees; also without steps of up to two quads. Else the best result, else pairing.
    One-sided and non-manifold parts go to pairing directly.
+   Right after the first attempt comes the same attempt unfolded with the boundary loop
+   held still: the side lengths that fit a jagged rim fold at the cones inside it, and
+   moving the loop points would lose the rim corners. Only maps with at most eight
+   folds try it, since unfolding is slow on heavily folded maps.
    Attempts with unfolding start from the maps already found. Unfolding skips maps with a
    triangle that stays flat wherever its corners move: all three lie on one straight side,
    or two share one point, such as neighbouring cones on the same grid point. It ends after two rounds without
@@ -302,13 +299,13 @@ The same lattice of integer maps, with the boundary as part of the grid
    need more than 12 further rounds. Closed parts use the same limits.
 
 Directions come from the boundary, so `use_miq` has no effect here. Counting every
-sweep flag as a failure, 41 of the 46 open sweep shapes pass (`quad_sweep --tori 0
-open`): all but `torus-hole` and its two turned variants (boundary gap 0.22), the very
-coarse `disk-coarse` (skewed angles, deviation 17.9 degrees) and `moebius` (count
-ratio 1.331 against the 1.33 gate; its other measures pass with angles 84..96 and
-Jacobian 0.705). `genus2-hole` passes (gap 0.11, 0 corners lost) and `tube-coarse`
-passes (cover 1.000, gap 0.00, 90-degree angles, Jacobian 0.826, count ratio 1.30). The
-old method passed none of them.
+sweep flag as a failure, 44 of the 46 open sweep shapes pass (`quad_sweep --tori 0
+open`): all but the very coarse `disk-coarse` (skewed angles, deviation 17.9 degrees)
+and `moebius` (count ratio 1.331 against the 1.33 gate; its other measures pass with
+angles 84..96 and Jacobian 0.705). `genus2-hole` passes (gap 0.11, 0 corners lost),
+`tube-coarse` passes (cover 1.000, gap 0.00, 90-degree angles, Jacobian 0.826, count
+ratio 1.30), and `torus-hole` and its turned variants pass (gap 0.07, cover 0.981,
+Jacobian 0.380). The old method passed none of them.
 
 ### Development log
 

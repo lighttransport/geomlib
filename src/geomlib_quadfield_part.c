@@ -320,13 +320,46 @@ static int part_seen(const fq_lattice *seen, const fq_lattice_map *m, size_t n)
     return 0;
 }
 
+#define FQ_PIN_MAX_FOLDS 8 /* folds above this are too slow to unfold with the loop held still */
+
+/* Unfold a folded map keeping the points of the boundary loop where they are: they
+ * decide how the rim is traced, and moving them loses corners. Only the inside moves. */
+static int part_unfold(const geomlib_trimesh *cut, const fq_lattice *lat, const double *off,
+                       double *uv, size_t *folds, int pin)
+{
+    int *dof = NULL;
+    double *off2 = NULL;
+    size_t v;
+    int rc;
+    if (pin && lat->rim && lat->nvar) {
+        dof = (int *)malloc(2 * lat->nvar * sizeof(int));
+        off2 = (double *)malloc(2 * cut->vertex_count * sizeof(double));
+    }
+    if (dof && off2) {
+        memcpy(dof, lat->dof, 2 * lat->nvar * sizeof(int));
+        memcpy(off2, off, 2 * cut->vertex_count * sizeof(double));
+        for (v = 0; v < cut->vertex_count; ++v)
+            if (lat->rim[v] && lat->var[v] >= 0) {
+                dof[2 * (size_t)lat->var[v]] = -1;
+                dof[2 * (size_t)lat->var[v] + 1] = -1;
+                off2[2 * v] = uv[2 * v];
+                off2[2 * v + 1] = uv[2 * v + 1];
+            }
+    }
+    rc = geomlib_fq_unfold(cut, lat->nvar, lat->var, lat->rot, dof ? dof : lat->dof,
+                           off2 ? off2 : off, uv, folds);
+    free(dof);
+    free(off2);
+    return rc;
+}
+
 /* Take the quads of the first good map, else of the best one. `work` and `bd` are only
  * needed for a surface with a boundary. Round 0 takes the maps without folds, round 1 the
  * others, except those that `seen` has unfolded. */
 static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, size_t np, fq_lattice *lat,
                          long long chi, double want, const geomlib_quadremesh_params *p, const geomlib_accel *acc,
                          const geomlib_trimesh *work, const fq_boundary *bd, int first, int rounds, const fq_lattice *seen,
-                         geomlib_quadmesh *out, double *score_out)
+                         geomlib_quadmesh *out, double *score_out, int pin)
 {
     int rc = GEOMLIB_MESH_ERROR_INVALID, round, debug = getenv("FQ_DEBUG") != NULL;
     size_t i, k;
@@ -343,6 +376,9 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
             double score = -1e300, *u, *uv = m->uv, *moved = NULL;
             int prc = GEOMLIB_MESH_SUCCESS, good = 0, tries;
             if ((folds != 0) != (round == 1)) continue;
+            /* Unfolding with the boundary loop held still is slow; only maps with a
+             * few folds gain from it. */
+            if (pin && folds > FQ_PIN_MAX_FOLDS) continue;
             if (folds) {
                 if (unfolded++ == FQ_PART_MAX_UNFOLD) break;
                 if (bd && m->excess > FQ_OPEN_MAX_EXCESS) break;
@@ -352,7 +388,7 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
                 uv = moved = (double *)malloc(2 * cut->vertex_count * sizeof(double));
                 if (!uv) return GEOMLIB_MESH_ERROR_MEMORY;
                 memcpy(uv, m->uv, 2 * cut->vertex_count * sizeof(double));
-                prc = geomlib_fq_unfold(cut, lat->nvar, lat->var, lat->rot, lat->dof, m->off, uv, &folds);
+                prc = part_unfold(cut, lat, m->off, uv, &folds, pin);
                 if (prc == GEOMLIB_MESH_SUCCESS && !folds) prc = geomlib_fq_wrapped(cut, uv, &wrapped);
                 if (prc == GEOMLIB_MESH_ERROR_MEMORY) { free(moved); return prc; }
             }
@@ -444,7 +480,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want, 0,
                                  FQ_PART_MAX_MAPS, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, NULL, NULL, 0, 2, NULL, out, score_out);
+    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, NULL, NULL, 0, 2, NULL, out, score_out, 0);
 done:
     if (debug)
         fprintf(stderr, "fq: closed attempt chi=%lld miq=%d cones=%zu seams=%zu rc=%d\n", chi, miq, ncone, ns, rc);
@@ -609,12 +645,13 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
      * uneven number of quads cost extra. Small holes need room for the cones around them,
      * even sides fit bends better but can make worse quads, and outlines like a saw make
      * no good grid lines. Attempts with `from` unfold the maps with folds of that earlier
-     * one, which is slow, except those that `seen` has unfolded. */
-    static const struct { fq_corners corners; int level, even, from, seen; } plan[] = {
-        {FQ_CORNERS_JOINT, 0, 1, -1, -1}, {FQ_CORNERS_JOINT, 0, 0, -1, -1}, {FQ_CORNERS_JOINT, 1, 0, -1, -1},
-        {FQ_CORNERS_JOINT, 0, 1, 0, -1}, {FQ_CORNERS_JOINT, 0, 0, 1, 0},
-        {FQ_CORNERS_EACH, 0, 0, -1, -1}, {FQ_CORNERS_EACH, 1, 0, -1, -1}, {FQ_CORNERS_EACH, 0, 0, 5, -1},
-        {FQ_CORNERS_SHARP, 0, 0, -1, -1}, {FQ_CORNERS_SHARPER, 0, 0, -1, -1}, {FQ_CORNERS_SHARPER, 0, 0, 9, -1}};
+     * one, which is slow, except those that `seen` has unfolded; `pin` holds the boundary
+     * loop still while unfolding. */
+    static const struct { fq_corners corners; int level, even, from, seen, pin; } plan[] = {
+        {FQ_CORNERS_JOINT, 0, 1, -1, -1, 0}, {FQ_CORNERS_JOINT, 0, 1, 0, -1, 1}, {FQ_CORNERS_JOINT, 0, 0, -1, -1, 0},
+        {FQ_CORNERS_JOINT, 1, 0, -1, -1, 0}, {FQ_CORNERS_JOINT, 0, 1, 0, -1, 0}, {FQ_CORNERS_JOINT, 0, 0, 2, 0, 0},
+        {FQ_CORNERS_EACH, 0, 0, -1, -1, 0}, {FQ_CORNERS_EACH, 1, 0, -1, -1, 0}, {FQ_CORNERS_EACH, 0, 0, 6, -1, 0},
+        {FQ_CORNERS_SHARP, 0, 0, -1, -1, 0}, {FQ_CORNERS_SHARPER, 0, 0, -1, -1, 0}, {FQ_CORNERS_SHARPER, 0, 0, 10, -1, 0}};
     enum { PLANS = sizeof(plan) / sizeof(plan[0]) };
     fq_open_setup setup[PLANS];
     geomlib_accel *acc;
@@ -645,7 +682,8 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
         rc = s->rc;
         if (rc == GEOMLIB_MESH_SUCCESS) {
             rc = part_try_maps(&s->cut, s->pairs, s->np, &s->lat, s->chi, want, p, acc, &s->work, &s->bd,
-                               unfold, unfold + 1, plan[k].seen >= 0 ? &setup[plan[k].seen].lat : NULL, &q, &score);
+                               unfold, unfold + 1, plan[k].seen >= 0 ? &setup[plan[k].seen].lat : NULL, &q, &score,
+                               plan[k].pin);
             if (getenv("FQ_DEBUG"))
                 fprintf(stderr, "fq: open attempt %d chi=%lld loops=%zu corners=%lld cones=%zu seams=%zu rc=%d\n", k,
                         s->chi, s->bd.nloop, (long long)s->bd.turns, s->ncone, s->nseam, rc);

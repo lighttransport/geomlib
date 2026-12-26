@@ -1611,7 +1611,7 @@ done:
 void geomlib_fq_lattice_free(fq_lattice *lat)
 {
     if (!lat) return;
-    free(lat->var); free(lat->rot); free(lat->maps); free(lat->fixed); free(lat->dof);
+    free(lat->var); free(lat->rot); free(lat->maps); free(lat->fixed); free(lat->dof); free(lat->rim);
     memset(lat, 0, sizeof(*lat));
 }
 
@@ -1717,6 +1717,13 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     out->rot = c.rot;
     out->dof = c.dof;
     c.var = c.rot = c.dof = NULL;
+    out->rim = (uint8_t *)calloc(c.V + 1, 1);
+    if (!out->rim) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    if (bd)
+        for (k = 0; k < c.V; ++k) {
+            uint32_t ov = orig[k];
+            if (ov < norig && bd->loop[ov] >= 0) out->rim[k] = 1;
+        }
 done:
     if (getenv("FQ_DEBUG"))
         fprintf(stderr, "fq: lattice rc=%d chains=%zu arcs=%zu dim=%zu conformal=%.4f maps=%zu\n", rc,

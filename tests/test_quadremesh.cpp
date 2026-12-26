@@ -1622,6 +1622,19 @@ static void test_open_boundary(void)
     geomlib_trimesh_free(&m);
 }
 
+/* Swap the diagonal of every cell of make_torus, which moves the corners of the same
+ * rim and turns the side lengths that fit it. */
+static void flip_diagonals(geomlib_trimesh *m, int nu, int nv)
+{
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            uint32_t a = (uint32_t)(i * nv + j), b = (uint32_t)(((i + 1) % nu) * nv + j);
+            uint32_t c = (uint32_t)(i * nv + (j + 1) % nv), d = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv);
+            uint32_t f[6] = {a, b, d, a, d, c};
+            std::memcpy(&m->indices[6 * ((size_t)i * nv + j)], f, sizeof f);
+        }
+}
+
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
  * quarter turn, and the quads cut across the teeth. */
 static void test_open_jagged(void)
@@ -1631,6 +1644,15 @@ static void test_open_jagged(void)
     run_open_case("torus with a jagged hole", &m);
     transform_fixture(&m, 2.5f, 0.7f);
     run_open_case("torus with a jagged hole, turned", &m);
+    geomlib_trimesh_free(&m);
+
+    /* The maps that fit the hole's rim give four quads along its two long sides, and
+     * fold at the cones around the hole. Unfolding them must keep the loop points
+     * where they are, or the rim loses corners again. */
+    m = make_torus(1.0f, 0.4f, 40, 20);
+    flip_diagonals(&m, 40, 20);
+    punch(&m, geomlib_vec3_create(1.4f, 0.0f, 0.0f), 0.35f);
+    run_open_case("torus with a jagged hole, other diagonal", &m);
     geomlib_trimesh_free(&m);
 
     geomlib_create_sphere(&m, 1.0f, 40, 20);

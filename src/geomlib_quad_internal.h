@@ -215,6 +215,7 @@ typedef struct fq_lattice {
     double conformal;     /* 1 when the cones admit a conformal map */
     int *var, *rot;       /* per cut vertex; var is -1 for fixed vertices */
     int *dof;             /* per part of each unknown; -1 where it stays 0 */
+    uint8_t *rim;         /* per cut vertex: on the loop of the input boundary */
     double *fixed;
 } fq_lattice;
 
