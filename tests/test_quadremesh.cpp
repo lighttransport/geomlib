@@ -1578,12 +1578,13 @@ static void test_open_boundary(void)
         run_open_case("tube-coarse", &coarse, 0.4f, 0.96);
         geomlib_trimesh_free(&coarse);
     }
-    /* Two rings joined by a bridge, punched near a bend: the corner survives
-     * and the boundary gap stays small. */
+    /* Two rings joined by a bridge, punched near a bend: the corner survives and the
+     * boundary stays within the usual gap of the outline. The hole rim bends inside a
+     * short arc between corners; a map with one quad on that side would cut the bend. */
     {
         geomlib_trimesh g2 = make_genus2_fixture(30, 4.1f / 30.0f);
         punch(&g2, geomlib_vec3_create(1.8f, 0.0f, 0.0f), 0.4f);
-        run_open_case("genus2-hole", &g2, 0.4f);
+        run_open_case("genus2-hole", &g2, 0.15);
         geomlib_trimesh_free(&g2);
     }
     m = make_cone_disk_fixture(6, 16, 0.5f);

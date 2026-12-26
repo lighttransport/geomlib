@@ -190,9 +190,10 @@ for large inputs.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
 - Outlines that are jagged at the size of the quads keep their corners, but the quads
-  can cut milder bends between them. Of the 46 open sweep shapes, 44 now pass all
-  measures (`genus2-hole` lost 0 corners, gap 0.34; `disk-coarse` gap 0.00,
-  `tube-coarse` gap 0.32; `moebius` still fails size/skewed/Jacobian).
+  can cut milder bends between them. Of the 46 open sweep shapes, 43 pass the open
+  measures of the section below (`genus2-hole` gap 0.14; `torus-hole` gap 0.22;
+  `tube-coarse` gap 0.32; `disk-coarse` has 17.9 degrees mean angle deviation;
+  `moebius` still fails size/skewed/Jacobian).
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
 - On coarse round boundaries the quads can still cut the bends when the loop has
@@ -258,6 +259,11 @@ The same lattice of integer maps, with the boundary as part of the grid
    The first attempt adds a small cost for sides with more or fewer quads than they are
    long. If every map has a side without a quad, the side lengths take part in the
    rounding. A map that wraps a point twice is rejected: it has no folds, but no quads.
+   A short side (one to three quads long) with a bend of more than 20 degrees inside it,
+   at least a quarter quad from either end, gets a second search that charges it
+   heavily for fewer than two quads: one quad there would cut the bend. Candidates of
+   both searches share one list, ranked by cost plus a penalty for such a side of one
+   quad, so a map that leaves room for the bend is tried early when its cost is close.
 4. **Polish.** Boundary vertices move along their own arc only. Corners are fixed, and
    the nearest vertex moves onto each milder bend unless that costs too much quality.
    Then the vertices of flat or dented quads move one by one to where the worst corner
@@ -274,7 +280,7 @@ The same lattice of integer maps, with the boundary as part of the grid
    need more than 12 further rounds. Closed parts use the same limits.
 
 Directions come from the boundary, so `use_miq` has no effect here. On the 46 open
-sweep shapes (`tools/quad_compare`), 42 pass every measure (area within 3%, boundary gap
+sweep shapes (`tools/quad_compare`), 43 pass every measure (area within 3%, boundary gap
 up to 0.15 quads, corners kept, count within 0.75-1.33, minimum Jacobian above 0.2).
 Only the Moebius strip needs pairing. The old method passed none of them.
 
