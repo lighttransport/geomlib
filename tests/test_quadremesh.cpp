@@ -2011,6 +2011,195 @@ static void test_formal_models(void)
  * formal/GeomLibFormal/RimSnap.lean: 20 rim vertices, 14 corners (|defect| > 45°),
  * 2 bends (turn 26.2°), 4 mild turns (16.9° and 18.0°) that are neither corners nor
  * bends, so snapping never moves them. */
+/* Valence identities of GeomLibFormal/Valence.lean on real outputs: quad degrees,
+ * interior deficit Di = sum(4 - deg) over interior vertices, boundary deficit
+ * Db = sum(2 - deg) over boundary vertices, Di + Db = 4 chi, and irregular count. */
+struct valence_tally {
+    long Q, V, E, B, chi, Di, Db, interior;
+    long b1, b2, b3, b4;
+    int irregular;
+};
+
+static valence_tally valence_check(const char *label, const geomlib_trimesh *m)
+{
+    valence_tally t = {};
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh q = {};
+    geomlib_quadmesh_stats st = {};
+    const int rc = geomlib_quadrangulate_field(m, &p, &q);
+    const bool ok = rc == GEOMLIB_MESH_SUCCESS &&
+                    geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS;
+    std::string msg = std::string("valence: ") + label + " remeshes";
+    check(ok, msg.c_str());
+    if (!ok) { geomlib_quadmesh_free(&q); return t; }
+
+    const size_t V = q.vertex_count, Q = q.quad_count;
+    std::map<std::pair<uint32_t, uint32_t>, int> occ;
+    for (size_t i = 0; i < Q; ++i)
+        for (int k = 0; k < 4; ++k) {
+            uint32_t a = q.quads[4 * i + k], b = q.quads[4 * i + (k + 1) % 4];
+            occ[{std::min(a, b), std::max(a, b)}]++;
+        }
+    std::vector<int> deg(V, 0);
+    for (size_t i = 0; i < Q; ++i)
+        for (int k = 0; k < 4; ++k) deg[q.quads[4 * i + k]]++;
+    std::vector<char> onb(V, 0);
+    long B = 0, Vb = 0;
+    for (const auto &e : occ)
+        if (e.second == 1) {
+            B++;
+            onb[e.first.first] = 1;
+            onb[e.first.second] = 1;
+        }
+    long Di = 0, Db = 0, irregular = 0;
+    for (size_t v = 0; v < V; ++v) {
+        if (onb[v]) {
+            Vb++;
+            Db += 2 - deg[v];
+            if (deg[v] == 1) t.b1++;
+            else if (deg[v] == 2) t.b2++;
+            else if (deg[v] == 3) t.b3++;
+            else if (deg[v] == 4) t.b4++;
+        } else {
+            t.interior++;
+            Di += 4 - deg[v];
+            if (deg[v] != 4) irregular++;
+        }
+    }
+    t.Q = (long)Q;
+    t.V = (long)V;
+    t.E = (long)occ.size();
+    t.B = B;
+    t.chi = t.V - t.E + t.Q;
+    t.Di = Di;
+    t.Db = Db;
+    t.irregular = (int)irregular;
+    const bool ident = (4 * t.Q + B == 2 * t.E) && (B == Vb) && (Di + Db == 4 * t.chi);
+    msg = std::string("valence: ") + label + ": Di + Db = 4 chi";
+    check(ident, msg.c_str());
+    msg = std::string("valence: ") + label + ": stats irregular count and chi agree";
+    check(irregular == (long)st.irregular_vertices && t.chi == (long)st.euler_characteristic &&
+          B == (long)st.boundary_edges, msg.c_str());
+    geomlib_quadmesh_free(&q);
+    return t;
+}
+
+static void test_valence_identities(void)
+{
+    /* Octagon disc-coarse: 4 x degree-3 and 5 x degree-4 interior, boundary 8 x 2. */
+    {
+        const int n = 8, rings = 2;
+        geomlib_trimesh m;
+        geomlib_trimesh_init(&m, (size_t)(1 + n * rings), (size_t)(3 * n * (2 * rings - 1)));
+        geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 0, 0), NULL, NULL);
+        for (int r = 1; r <= rings; ++r)
+            for (int i = 0; i < n; ++i) {
+                double a = 2.0 * 3.14159265358979323846 * i / n;
+                geomlib_trimesh_add_vertex(&m,
+                    geomlib_vec3_create((float)((double)r / rings * std::cos(a)),
+                                        (float)((double)r / rings * std::sin(a)), 0.0f), NULL, NULL);
+            }
+        auto id = [n](int r, int i) { return (uint32_t)(1 + (r - 1) * n + i % n); };
+        for (int i = 0; i < n; ++i) {
+            geomlib_trimesh_add_triangle(&m, 0, id(1, i), id(1, i + 1));
+            geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i), id(2, i + 1));
+            geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i + 1), id(1, i + 1));
+        }
+        valence_tally t = valence_check("octagon", &m);
+        check(t.Q == 12 && t.Di == 4 && t.Db == 0 && t.chi == 1 && t.interior == 9 &&
+              t.b2 == 8 && t.irregular == 4,
+              "valence: octagon disc has Di = 4, Db = 0, chi = 1");
+        geomlib_trimesh_free(&m);
+    }
+
+    /* Closed octahedron: 8 vertices of degree 3, no boundary. */
+    {
+        const geomlib_vec3 v[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        const uint32_t f[24] = {0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5};
+        geomlib_trimesh m = {};
+        m.vertices = const_cast<geomlib_vec3 *>(v);
+        m.vertex_count = 6;
+        m.indices = const_cast<uint32_t *>(f);
+        m.triangle_count = 8;
+        valence_tally t = valence_check("octahedron", &m);
+        check(t.Q == 6 && t.Di == 8 && t.Db == 0 && t.chi == 2 && t.interior == 8 && t.irregular == 8,
+              "valence: octahedron has Di = 8 = 4 chi, closed");
+    }
+
+    /* Torus-hole (sweep fixture): interior all degree 4; boundary 6 x 1, 10 x 2,
+     * 6 x 3, 2 x 4 gives Db = -4 = 4 chi with chi = -1. */
+    {
+        const int nu = 40, nv = 20;
+        geomlib_trimesh tor = {};
+        geomlib_trimesh_init(&tor, (size_t)(nu * nv), (size_t)(nu * nv * 2));
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                double u = 2.0 * 3.14159265358979323846 * i / nu;
+                double vv = 2.0 * 3.14159265358979323846 * j / nv, r = 0.4;
+                geomlib_trimesh_add_vertex(&tor,
+                    geomlib_vec3_create((float)((1 + r * std::cos(vv)) * std::cos(u)),
+                                        (float)(r * std::sin(vv)),
+                                        (float)((1 + r * std::cos(vv)) * std::sin(u))), NULL, NULL);
+            }
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                uint32_t a = (uint32_t)(i * nv + j), b = (uint32_t)(i * nv + (j + 1) % nv);
+                uint32_t c = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv), d = (uint32_t)(((i + 1) % nu) * nv + j);
+                geomlib_trimesh_add_triangle(&tor, a, b, c);
+                geomlib_trimesh_add_triangle(&tor, a, c, d);
+            }
+        geomlib_trimesh m = {};
+        geomlib_trimesh_init(&m, tor.vertex_count, tor.triangle_count);
+        std::vector<uint32_t> id(tor.vertex_count, UINT32_MAX);
+        const geomlib_vec3 hole = geomlib_vec3_create(1.4f, 0.0f, 0.0f);
+        for (size_t t = 0; t < tor.triangle_count; ++t) {
+            const uint32_t *f = &tor.indices[3 * t];
+            geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(tor.vertices[f[0]], tor.vertices[f[1]]),
+                                                               tor.vertices[f[2]]), 1.0f / 3.0f);
+            if (geomlib_vec3_length(geomlib_vec3_sub(c, hole)) < 0.35f) continue;
+            uint32_t v[3];
+            for (int k = 0; k < 3; ++k) {
+                if (id[f[k]] == UINT32_MAX) {
+                    id[f[k]] = (uint32_t)m.vertex_count;
+                    geomlib_trimesh_add_vertex(&m, tor.vertices[f[k]], NULL, NULL);
+                }
+                v[k] = id[f[k]];
+            }
+            geomlib_trimesh_add_triangle(&m, v[0], v[1], v[2]);
+        }
+        geomlib_trimesh_free(&tor);
+        valence_tally t = valence_check("torus-hole", &m);
+        check(t.Q == 604 && t.Di == 0 && t.Db == -4 && t.chi == -1 && t.interior == 591 &&
+              t.B == 24 && t.b1 == 6 && t.b2 == 10 && t.b3 == 6 && t.b4 == 2 && t.irregular == 0,
+              "valence: torus-hole has Di = 0, Db = -4 = 4 chi");
+        geomlib_trimesh_free(&m);
+    }
+
+    /* Moebius strip: 240 interior of degree 4, 96 boundary of degree 2, chi = 0. */
+    {
+        const float pi = 3.14159265358979f;
+        const int nu = 48, nv = 6;
+        geomlib_trimesh m;
+        geomlib_trimesh_init(&m, 16, 16);
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j <= nv; ++j) {
+                float a = 2.0f * pi * (float)i / nu, w = 0.6f * ((float)j / nv - 0.5f), r = 1.0f + w * std::cos(0.5f * a);
+                geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(r * std::cos(a), r * std::sin(a), w * std::sin(0.5f * a)), NULL, NULL);
+            }
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                auto at = [&](int x, int y) { return (uint32_t)(x == nu ? nv - y : x * (nv + 1) + y); };
+                geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j), at(i + 1, j + 1));
+                geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j + 1), at(i, j + 1));
+            }
+        valence_tally t = valence_check("moebius", &m);
+        check(t.Q == 288 && t.Di == 0 && t.Db == 0 && t.chi == 0 && t.interior == 240 &&
+              t.B == 96 && t.b2 == 96 && t.irregular == 0,
+              "valence: moebius has Di = 0, Db = 0, chi = 0");
+        geomlib_trimesh_free(&m);
+    }
+}
+
 static void test_rim_snap_rules(void)
 {
     const int nu = 40, nv = 20;
@@ -2801,6 +2990,7 @@ int main(int argc, char **argv)
         test_matching_cap();
         test_formal_models();
         test_quad_counting();
+        test_valence_identities();
         test_rim_snap_rules();
         test_odd_fan();
         test_cylinder_and_premesh();

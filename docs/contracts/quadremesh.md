@@ -207,7 +207,8 @@ for large inputs.
 - `boundary_edges_even`, `euler_quad_closed`, `euler_quad_open`,
   `quad_gauss_bonnet` prove from `2E = 4Q + B` that the boundary has an even number
   of edges, `V - Q = χ` without boundary, `V - Q = χ + B/2` in general, and
-  `Σ_v (4 - deg v) - V_b = 4χ`;
+  `Σ_v (4 - deg v) - V_b = 4χ` with `deg` the incident edge count (equivalently
+  `Σ_v (4 - qdeg v) - 2 V_b` with `qdeg` the incident quad count);
 - `moebius_input_*` and `moebius_quad_*` prove the strip's counts (336 vertices,
   576 triangles, 96 boundary edges, `χ = 0`; 288 quads give `E = 624` and keep 336
   vertices);
@@ -281,6 +282,31 @@ for large inputs.
   (`795 - 2368 + 1572 = -1`) and `torus_hole_cones` (0 cones); `disk_coarse_euler`
   (`17 - 40 + 24 = 1`) and `disk_coarse_cones` (4 cones, turns = 0 because the 45°
   turns sit on the corner threshold); `sphere_cones` (χ = 2 → 8).
+
+`formal/GeomLibFormal/Valence.lean` models the valence sums behind
+`geomlib_quadmesh_compute_stats` (`irregular_vertices`: interior vertices whose quad
+degree is not 4):
+
+- `deficit_identity` — splitting `Σ_v (4 - deg) - 2 V_b = 4χ` into interior and
+  boundary parts gives `Di + Db = 4χ` with `Di = Σ_int (4 - deg)` and
+  `Db = Σ_b (2 - deg)` (deg = incident quads; edge valence on the boundary is one
+  more); `closed_deficit` — with no boundary `Di = 4χ`;
+- `closed_all_deg4_is_torus` — a closed quad mesh with all interior degrees 4 has
+  `χ = 0`; `deficitSum_ne_zero_has_irregular` — non-zero deficit means some degree is
+  not 4;
+- `deficitSum_of_counts`, `sphere_irregular_balance`, `sphere_at_least_eight_irregulars`
+  — with degrees only 3, 4 and 5, `t3 - t5 = 4χ`, so on a sphere `t3 + t5 ≥ 8`;
+- `disc_boundary_deficit_nonpos`, `disc_interior_deficit_at_least_four`,
+  `disc_has_interior_irregular` — with no degree-1 boundary vertices an open mesh
+  (`χ ≥ 1`) has `Di ≥ 4` and an interior irregular vertex;
+- measured histograms: `torus_hole_*` (591 × degree 4 interior; boundary 6 × 1,
+  10 × 2, 6 × 3, 2 × 4 gives `Db = -4 = 4χ`, `χ = -1`), `disk_coarse_deficits`
+  (`Di = 4`, `Db = 0`, `χ = 1`), `octahedron_deficit` (`Di = 8`, `χ = 2`),
+  `moebius_deficits` (`Di = Db = 0`, `χ = 0`).
+
+`test_valence_identities` in `tests/test_quadremesh.cpp` computes the quad degrees
+and the deficits on the octagon, octahedron, torus-hole and Moebius fixtures and
+checks `Di + Db = 4χ`, the histograms above, and that `irregular_vertices` matches.
 
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the

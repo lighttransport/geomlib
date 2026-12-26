@@ -11,8 +11,10 @@
   * `boundary_edges_even` — the boundary of a quad mesh has an even number of edges;
   * `euler_quad_closed` — with no boundary, `V - Q = χ`;
   * `euler_quad_open` — in general `V - Q = χ + B/2`;
-  * `quad_gauss_bonnet` — with `S = Σ_v (4 - deg v) - V_b` (each boundary vertex
-    loses one from its valence), `S = 4χ`.
+  * `quad_gauss_bonnet` — with `S = Σ_v (4 - deg v) - V_b`, where `deg v` is the
+    number of edges at `v`, `S = 4χ` (on a boundary vertex the edge valence is one
+    more than the number of incident quads, so this is also
+    `Σ_v (4 - qdeg v) - 2 V_b` with `qdeg` the quad degree).
 
   The Moebius strip's counts. `grid(48, 6)` with the seam identified is
   `49 * 7 - 7 = 336` vertices, `576` triangles, `2 * 48 = 96` boundary edges and
@@ -51,9 +53,11 @@ theorem euler_quad_open (V E Q B χ k : Int) (he : 2 * E = 4 * Q + B)
     (hc : χ = V - E + Q) (hB : B = 2 * k) : V - Q = χ + k := by
   omega
 
-/-- With `S = Σ_v (4 - deg v) - V_b` and `B = V_b` (a manifold boundary has as many
-    boundary vertices as boundary edges), `S = 4χ`. With no boundary this is
-    `Σ_v (4 - deg v) = 4χ`. -/
+/-- With `S = Σ_v (4 - deg v) - V_b` (`deg` = incident edges, `Σ deg = 2E`) and
+    `B = V_b` (a manifold boundary has as many boundary vertices as boundary edges),
+    `S = 4χ`. Equivalently, with `qdeg` the incident quad count, `S` is
+    `Σ_v (4 - qdeg v) - 2 V_b` since `2E = 4Q + B` and each boundary vertex has
+    `deg = qdeg + 1`. With no boundary this is `Σ_v (4 - deg v) = 4χ`. -/
 theorem quad_gauss_bonnet (V E Q B Vb S χ : Int) (he : 2 * E = 4 * Q + B)
     (hc : χ = V - E + Q) (hB : B = Vb) (hS : S = 4 * V - 2 * E - Vb) : S = 4 * χ := by
   omega

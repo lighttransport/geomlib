@@ -486,6 +486,10 @@ checked specifications:
 - `GeomLibFormal/Cones.lean` — the cone count `|4χ − turns|` of the open cut, the
   corner values of boundary turning, `T + nb` even, and the measured counts (0
   cones for the torus-hole cut, 4 for the octagon, `|4χ|` closed).
+- `GeomLibFormal/Valence.lean` — valence sums: `Di + Db = 4χ` with interior deficit
+  `Σ(4 − deg)` and boundary deficit `Σ(2 − deg)`, closed regular meshes having
+  `χ = 0`, eight irregulars needed on a sphere with degrees 3..5, `Di ≥ 4` on a disc
+  without degree-1 boundary vertices, and the measured histograms.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.
