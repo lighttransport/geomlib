@@ -464,6 +464,10 @@ checked specifications:
 - `GeomLibFormal/Delaunay.lean` — in-circle translation, swap, scaling and
   rotation axioms verified over a bounded integer domain.
 - `GeomLibFormal/Topology.lean` — combinatorial map inverse and ∂² cancellation.
+- `GeomLibFormal/QuadRemesh.lean` — quarter-turn group action of the lattice
+  unfold, a pinned loop vertex keeping its UV through any number of updates,
+  loop step counts as the sum of their sides, and pairing taking two triangles
+  per quad.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.

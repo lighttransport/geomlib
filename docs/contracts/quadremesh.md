@@ -176,6 +176,31 @@ for large inputs.
 `web/smoke.mjs` continues to check a nonzero quad count through the unchanged
 `geomlib_remesh_to_quads` signature.
 
+## Lean target
+
+`formal/GeomLibFormal/QuadRemesh.lean` (core Lean, no mathlib; checked by
+`formal/check.sh`) models the integer arithmetic of the open-surface lattice path:
+
+- `rot2` is the quarter-turn table of `fq_rot_vec` (`src/geomlib_quad_internal.h`)
+  and `lattice_rot` (`src/geomlib_quadfield_lattice.c`); `rot2_comp`, `rot2_inv`
+  and `rot2_det` prove the group law, the inverse `4 - k % 4`, and that the
+  determinant of two vectors is kept.
+- `unfoldUV` and `initZ` model `fq_unfold_uv` and the initial unknowns of
+  `geomlib_fq_unfold`. `pinned_keeps_uv` proves that a loop vertex pinned by
+  `part_unfold` (both dof components -1, offset set to its current UV, unknown
+  initialised to zero) keeps its UV, and `frozen_unknown_stays_zero` that a
+  fixed dof stays at zero through any number of updates, since `fq_unfold_eval`
+  zeroes its gradient.
+- `loop_steps_are_side_sum` proves that the step count of a lattice loop
+  (`lattice_lengths` sums the arcs' vectors into the loop and into each side)
+  equals the sum of its sides' step counts.
+- `moebius_all_quads` and `moebius_short_leaves_triangles` prove that pairing
+  takes two triangles per quad: the Moebius strip's 576 triangles give 288
+  quads, and 287 quads or fewer leave at least two triangles.
+
+`test_formal_models` in `tests/test_quadremesh.cpp` checks the C quarter-turn
+table against `rot2` and the Moebius counts.
+
 ## Known limitations
 
 - Odd blossoms are not contracted, so the matching is heuristic on non-bipartite

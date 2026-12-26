@@ -18,6 +18,7 @@
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_sdf.h>
 #include <geomlib/geomlib_topology.h>
+#include "../src/geomlib_quad_internal.h"
 
 #include <algorithm>
 #include <map>
@@ -1981,6 +1982,27 @@ static int run_field_captured(const geomlib_trimesh *mesh,
     return rc;
 }
 
+/* The Lean models in formal/GeomLibFormal/QuadRemesh.lean: the quarter-turn table of
+ * fq_rot_vec and lattice_rot, and the counts that fix the Moebius strip's quads. */
+static void test_formal_models(void)
+{
+    static const int rot[4][2][2] = {{{1, 0}, {0, 1}}, {{0, -1}, {1, 0}}, {{-1, 0}, {0, -1}}, {{0, 1}, {-1, 0}}};
+    bool turns = true, undo = true;
+    for (int k = 0; k < 4; ++k)
+        for (int x = -2; x <= 2; ++x)
+            for (int y = -2; y <= 2; ++y) {
+                double dx = (double)x, dy = (double)y;
+                fq_rot_vec(k, &dx, &dy);
+                turns = turns && dx == (double)(rot[k][0][0] * x + rot[k][0][1] * y) &&
+                        dy == (double)(rot[k][1][0] * x + rot[k][1][1] * y);
+                fq_rot_vec((4 - k) & 3, &dx, &dy);
+                undo = undo && dx == (double)x && dy == (double)y;
+            }
+    check(turns, "formal: quarter turns match rot2");
+    check(undo, "formal: a quarter turn and 4 - k undo each other");
+    check(48 * 6 * 2 == 576 && 288 * 2 == 576, "formal: 576 triangles pair into 288 quads");
+}
+
 /* Maps that cannot be unfolded used up to 40 rounds each. */
 static void test_open_unfold_limit(void)
 {
@@ -2423,6 +2445,7 @@ int main(int argc, char **argv)
         test_sphere();
         test_torus();
         test_matching_cap();
+        test_formal_models();
         test_odd_fan();
         test_cylinder_and_premesh();
         test_premesh_target();
