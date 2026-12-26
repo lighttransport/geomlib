@@ -2200,6 +2200,98 @@ static void test_valence_identities(void)
     }
 }
 
+/* Closed sphere bounds of GeomLibFormal/Closed.lean on the sweep's coarse fixtures:
+ * want = area/size^2 is sqrt(3) for the tetrahedron and 2 sqrt(3) for the octahedron;
+ * every quad degree is at least 3, so Q >= 6 and the size gate fails; the
+ * tetrahedron's split has angles 60/90/120/90 and mean deviation exactly 15. */
+static void test_closed_size_gates(void)
+{
+    const double pi = 3.14159265358979323846;
+    struct fixture { const char *name; int nv, nf; float v[8][3]; uint32_t f[24]; };
+    const fixture fx[2] = {
+        {"tetrahedron", 4, 4, {{1, 1, 1}, {1, -1, -1}, {-1, 1, -1}, {-1, -1, 1}, {0, 0, 0}, {0, 0, 0}},
+         {0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2}},
+        {"octahedron", 6, 8, {{1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, 0, 0}, {0, 0, 0}},
+         {0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 1, 0, 5, 2, 1, 5, 3, 2, 5, 0, 3, 5}},
+    };
+    for (int k = 0; k < 2; ++k) {
+        const fixture &c = fx[k];
+        std::vector<geomlib_vec3> v(c.nv);
+        for (int i = 0; i < c.nv; ++i)
+            v[i] = geomlib_vec3_create(c.v[i][0], c.v[i][1], c.v[i][2]);
+        geomlib_trimesh m = {};
+        m.vertices = v.data();
+        m.vertex_count = (size_t)c.nv;
+        m.indices = const_cast<uint32_t *>(c.f);
+        m.triangle_count = (size_t)c.nf;
+
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        geomlib_quadmesh q = {};
+        geomlib_quadmesh_stats st = {};
+        const int rc = geomlib_quadrangulate_field(&m, &p, &q);
+        const bool ok = rc == GEOMLIB_MESH_SUCCESS &&
+                        geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS;
+        std::string msg = std::string("closed: ") + c.name + " remeshes";
+        check(ok, msg.c_str());
+        if (!ok) { geomlib_quadmesh_free(&q); continue; }
+
+        double area = 0.0, elen = 0.0;
+        for (int t = 0; t < c.nf; ++t) {
+            const uint32_t *f = &c.f[3 * t];
+            geomlib_vec3 A = v[f[0]], Bv = v[f[1]], C = v[f[2]];
+            area += 0.5 * (double)geomlib_vec3_length(
+                geomlib_vec3_cross(geomlib_vec3_sub(Bv, A), geomlib_vec3_sub(C, A)));
+            elen += (double)geomlib_vec3_length(geomlib_vec3_sub(Bv, A)) +
+                    (double)geomlib_vec3_length(geomlib_vec3_sub(C, Bv)) +
+                    (double)geomlib_vec3_length(geomlib_vec3_sub(A, C));
+        }
+        const double size = elen / (3.0 * (double)c.nf), want = area / (size * size);
+        std::vector<int> deg(q.vertex_count, 0);
+        for (size_t i = 0; i < q.quad_count; ++i)
+            for (int j = 0; j < 4; ++j) deg[q.quads[4 * i + j]]++;
+        int mindeg = 99;
+        for (int d : deg) mindeg = std::min(mindeg, d);
+
+        msg = std::string("closed: ") + c.name + " counts and degree";
+        const bool counts = k == 0 ? (q.quad_count == 12 && q.vertex_count == 14 && st.edge_count == 24)
+                                   : (q.quad_count == 6 && q.vertex_count == 8 && st.edge_count == 12);
+        check(counts && st.euler_characteristic == 2 && st.boundary_edges == 0 &&
+              st.irregular_vertices == 8 && mindeg >= 3,
+              msg.c_str());
+
+        msg = std::string("closed: ") + c.name + " want and size gate";
+        const bool want_ok = k == 0 ? (want >= 1.73 && want <= 1.74) : (want >= 3.46 && want <= 3.47);
+        check(want_ok && (double)q.quad_count >= 6.0 && 100.0 * (double)q.quad_count > 133.0 * want,
+              msg.c_str());
+
+        if (k == 0) {
+            /* The four triangles split into three quads each with angles 60, 90, 120, 90. */
+            bool angles_ok = true;
+            for (size_t i = 0; i < q.quad_count; ++i) {
+                double a[4];
+                for (int j = 0; j < 4; ++j) {
+                    geomlib_vec3 P = q.vertices[q.quads[4 * i + j]];
+                    geomlib_vec3 A = q.vertices[q.quads[4 * i + (j + 3) % 4]];
+                    geomlib_vec3 C = q.vertices[q.quads[4 * i + (j + 1) % 4]];
+                    geomlib_vec3 u = geomlib_vec3_sub(A, P), w = geomlib_vec3_sub(C, P);
+                    a[j] = std::atan2((double)geomlib_vec3_length(geomlib_vec3_cross(u, w)),
+                                      (double)geomlib_vec3_dot(u, w)) * 180.0 / pi;
+                }
+                std::sort(a, a + 4);
+                angles_ok = angles_ok && std::fabs(a[0] - 60.0) < 0.01 && std::fabs(a[1] - 90.0) < 0.01 &&
+                            std::fabs(a[2] - 90.0) < 0.01 && std::fabs(a[3] - 120.0) < 0.01;
+            }
+            check(angles_ok, "closed: tetrahedron quads have angles 60, 90, 90, 120");
+            check(std::fabs((double)st.mean_angle_deviation - 15.0) < 1e-4 &&
+                  (double)st.mean_angle_deviation >= 15.0,
+                  "closed: tetrahedron mean deviation is 15 (flagged only by rounding)");
+        } else {
+            check((double)st.mean_angle_deviation < 15.0, "closed: octahedron is not skewed");
+        }
+        geomlib_quadmesh_free(&q);
+    }
+}
+
 static void test_rim_snap_rules(void)
 {
     const int nu = 40, nv = 20;
@@ -2991,6 +3083,7 @@ int main(int argc, char **argv)
         test_formal_models();
         test_quad_counting();
         test_valence_identities();
+        test_closed_size_gates();
         test_rim_snap_rules();
         test_odd_fan();
         test_cylinder_and_premesh();

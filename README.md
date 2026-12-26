@@ -490,6 +490,10 @@ checked specifications:
   `Σ(4 − deg)` and boundary deficit `Σ(2 − deg)`, closed regular meshes having
   `χ = 0`, eight irregulars needed on a sphere with degrees 3..5, `Di ≥ 4` on a disc
   without degree-1 boundary vertices, and the measured histograms.
+- `GeomLibFormal/Closed.lean` — closed sphere quadrangulations: `V = Q + 2`, at least
+  six quads when every degree is ≥ 3, the `want` of the tetrahedron (√3) and
+  octahedron (2√3) in integer squares, their size gates failing for any such
+  quadrangulation, and the tetrahedron split's exact 15° mean angle deviation.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.

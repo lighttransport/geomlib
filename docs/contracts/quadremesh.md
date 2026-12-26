@@ -308,6 +308,30 @@ degree is not 4):
 and the deficits on the octagon, octahedron, torus-hole and Moebius fixtures and
 checks `Di + Db = 4χ`, the histograms above, and that `irregular_vertices` matches.
 
+`formal/GeomLibFormal/Closed.lean` models the closed sphere fixtures and their size
+gates:
+
+- `sphere_vertices`, `closed_min_quads` — a closed sphere quadrangulation has
+  `V = Q + 2`, and with every vertex of degree at least 3 (`4Q = Σdeg ≥ 3V`) it has
+  at least six quads; `octahedron_counts`, `octahedron_degree_sum`,
+  `octahedron_at_bound` — the octahedral quadrangulation (`V = 8`, `E = 12`, `Q = 6`,
+  all degrees 3) meets the bound;
+- `tetra_want_bounds` (`173² ≤ 3·100² ≤ 174²`, so `1.73 ≤ √3 ≤ 1.74`) and
+  `octa_want_bounds` (`346² ≤ 12·100² ≤ 347²`, so `3.46 ≤ 2√3 ≤ 3.47`) bound the
+  fixtures' `want = area / size²` without reals;
+- `octahedron_size_gate_fails`, `tetrahedron_size_gate_fails` — `Q ≥ 6` with those
+  bounds gives `100 Q / want > 133 / 100` (ratio ≥ 1.73 and ≥ 3.45): the SIZE flag of
+  both coarse closed shapes is a consequence of the count, not a search miss;
+- `tetra_split_quads`, `tetra_vertices`, `tetrahedron_counts`, `tetra_quad_sum`,
+  `tetra_quad_deviation`, `tetra_mean_deviation`, `tetra_gate_needs_rounding` — the
+  tetrahedron's split gives 12 quads of angles 60° 90° 120° 90° with mean deviation
+  exactly 15°, so its SKEWED flag (measured `15.000001`) is float rounding on the
+  gate.
+
+`test_closed_size_gates` checks the two fixtures: counts, Euler characteristic,
+minimum quad degree, `want` bounds, the failing size gate, the tetrahedron's angle
+multiset and its 15° mean deviation.
+
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
 Moebius counts, the counting identities and octagon bound on real outputs (8 rim
@@ -353,6 +377,12 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   edges instead of 16, gap 0.07 instead of 0.22, angles 30..158 and Jacobian 0.380.
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
+- In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
+  also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
+  have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no
+  degree-2 vertex has at least six quads (`Closed.lean`), so their count ratios are
+  at least 3.45 and 1.73 against the 1.33 gate; their outputs are the minimal
+  quadrangulations (12 quads at 8 irregular vertices, 6 quads at 8).
 - The mean input edge length counts for the quad size of all parts together.
 - A tube with room for only two quads around it cannot get right angles.
 
