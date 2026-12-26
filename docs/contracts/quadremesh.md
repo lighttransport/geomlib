@@ -190,10 +190,10 @@ for large inputs.
 - Local subdivision can leave transition triangles (odd `k`) and does not
   improve valence; it is a refinement, not a remeshing.
 - Outlines that are jagged at the size of the quads keep their corners, but the quads
-  can cut milder bends between them. Of the 46 open sweep shapes, 43 pass the open
-  measures of the section below (`genus2-hole` gap 0.14; `torus-hole` gap 0.22;
-  `tube-coarse` gap 0.32; `disk-coarse` has 17.9 degrees mean angle deviation;
-  `moebius` still fails size/skewed/Jacobian).
+  can cut milder bends between them. Counting every sweep flag as a failure, 41 of the
+  46 open sweep shapes pass (`torus-hole` and its two turned variants on gap 0.22,
+  `disk-coarse` on skewed angles with 17.9 degrees mean angle deviation, and `moebius`
+  on size, skewness and Jacobian).
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
 - On coarse round boundaries the quads can still cut the bends when the loop has
@@ -264,6 +264,12 @@ The same lattice of integer maps, with the boundary as part of the grid
    heavily for fewer than two quads: one quad there would cut the bend. Candidates of
    both searches share one list, ranked by cost plus a penalty for such a side of one
    quad, so a map that leaves room for the bend is tried early when its cost is close.
+   A loop whose boundary polyline has b bends (interior angles under 160 degrees) also
+   needs at least b steps: with fewer, polygon sides merge into chords that cut whole
+   corners off (an octagon rim given 7 steps cuts one corner to a chord). Loops with b
+   between 4 and 249 get that floor in the same second search and ranking. Since the
+   walk slides a loop back to a smaller length minimum, the second search also offers
+   candidates rounded directly onto the loop floor without walking.
 4. **Polish.** Boundary vertices move along their own arc only. Corners are fixed, and
    the nearest vertex moves onto each milder bend unless that costs too much quality.
    Then the vertices of flat or dented quads move one by one to where the worst corner
@@ -279,10 +285,13 @@ The same lattice of integer maps, with the boundary as part of the grid
    fewer folds in which the worst triangle is flat (under 1% of the median one), or would
    need more than 12 further rounds. Closed parts use the same limits.
 
-Directions come from the boundary, so `use_miq` has no effect here. On the 46 open
-sweep shapes (`tools/quad_compare`), 43 pass every measure (area within 3%, boundary gap
-up to 0.15 quads, corners kept, count within 0.75-1.33, minimum Jacobian above 0.2).
-Only the Moebius strip needs pairing. The old method passed none of them.
+Directions come from the boundary, so `use_miq` has no effect here. Counting every
+sweep flag as a failure, 41 of the 46 open sweep shapes pass (`quad_sweep --tori 0
+open`): all but `torus-hole` and its two turned variants (boundary gap 0.22), the very
+coarse `disk-coarse` (skewed angles, deviation 17.9 degrees) and `moebius` (size,
+skewness, Jacobian). `genus2-hole` passes (gap 0.11, 0 corners lost) and `tube-coarse`
+passes (cover 1.000, gap 0.00, 90-degree angles, Jacobian 0.826, count ratio 1.30). The
+old method passed none of them.
 
 ### Development log
 

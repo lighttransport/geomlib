@@ -1578,6 +1578,28 @@ static void test_open_boundary(void)
         run_open_case("tube-coarse", &coarse, 0.4f, 0.96);
         geomlib_trimesh_free(&coarse);
     }
+    /* A closed octagonal tube rim: 8 bends of 45 degrees per loop. Given only 7 steps
+     * around, the lattice merges two sides into a chord and cuts a corner off. */
+    {
+        const int nu = 8, nv = 3;
+        geomlib_trimesh tube;
+        geomlib_trimesh_init(&tube, 32, 48);
+        for (int j = 0; j <= nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                double a = 2.0 * 3.14159265358979323846 * i / nu;
+                geomlib_trimesh_add_vertex(&tube,
+                    geomlib_vec3_create((float)(0.4 * std::cos(a)), (float)(0.4 * std::sin(a)),
+                                        (float)((double)j / nv)), NULL, NULL);
+            }
+        auto tid = [](int j, int i) { return (uint32_t)(j * 8 + i % 8); };
+        for (int j = 0; j < nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                geomlib_trimesh_add_triangle(&tube, tid(j, i), tid(j, i + 1), tid(j + 1, i + 1));
+                geomlib_trimesh_add_triangle(&tube, tid(j, i), tid(j + 1, i + 1), tid(j + 1, i));
+            }
+        run_open_case("octagonal tube", &tube, 0.15, 0.99);
+        geomlib_trimesh_free(&tube);
+    }
     /* Two rings joined by a bridge, punched near a bend: the corner survives and the
      * boundary stays within the usual gap of the outline. The hole rim bends inside a
      * short arc between corners; a map with one quad on that side would cut the bend. */
