@@ -533,6 +533,23 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
                           geomlib_quadmesh *out)
 {
     int attempt, rc = GEOMLIB_MESH_ERROR_INVALID;
+    /* A one-sided strip often pairs into quads one-for-one as it is. Pairing without
+     * pre-remeshing or splitting keeps those quads and their angles; the split modes
+     * below build four quads per quad and three per triangle instead. */
+    if (one_sided) {
+        geomlib_quadremesh_params pp = *p;
+        geomlib_quadmesh_stats st;
+        pp.output_mode = GEOMLIB_QUAD_OUTPUT_MIXED;
+        pp.target_edge_length = 0.0f;
+        rc = geomlib_remesh_to_quads(part, &pp, out);
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            int vr = geomlib_quadmesh_validate(out, &st);
+            int ok = vr == GEOMLIB_MESH_SUCCESS ||
+                     (vr == GEOMLIB_MESH_ERROR_INVALID && st.is_manifold);
+            if (ok && out->triangle_count == 0 && st.min_scaled_jacobian > 0.2f) return GEOMLIB_MESH_SUCCESS;
+        }
+        geomlib_quadmesh_free(out);
+    }
     for (attempt = 0; attempt < 2; ++attempt) {
         geomlib_quadremesh_params pp = *p;
         geomlib_quadmesh_stats st;

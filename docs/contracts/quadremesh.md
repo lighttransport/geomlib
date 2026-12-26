@@ -192,8 +192,11 @@ for large inputs.
 - Outlines that are jagged at the size of the quads keep their corners, but the quads
   can cut milder bends between them. Counting every sweep flag as a failure, 41 of the
   46 open sweep shapes pass (`torus-hole` and its two turned variants on gap 0.22,
-  `disk-coarse` on skewed angles with 17.9 degrees mean angle deviation, and `moebius`
-  on size, skewness and Jacobian). `disk-coarse` is an octagon with 45-degree turns at
+  `disk-coarse` on skewed angles with 17.9 degrees mean angle deviation, and `moebius` only on
+  count ratio, 1.331 against the 1.33 gate). One-sided parts first try pairing
+  without pre-remeshing or splitting (`part_pairing`); the Moebius strip pairs into
+  one quad per input cell, 288 all-quad with angles 84..96 and Jacobian 0.705, where
+  pre-remeshing and splitting gave 414 with angles 18..161. `disk-coarse` is an octagon with 45-degree turns at
   every rim vertex and about 9 quads wanted: at 12 quads its bend angles force a mean
   deviation of at least 15 degrees, and the lattice map reaches 17.9, while the finer
   maps that stay under 15 degrees use 16 to 21 quads (count ratio above 1.7). It stays
@@ -292,8 +295,9 @@ The same lattice of integer maps, with the boundary as part of the grid
 Directions come from the boundary, so `use_miq` has no effect here. Counting every
 sweep flag as a failure, 41 of the 46 open sweep shapes pass (`quad_sweep --tori 0
 open`): all but `torus-hole` and its two turned variants (boundary gap 0.22), the very
-coarse `disk-coarse` (skewed angles, deviation 17.9 degrees) and `moebius` (size,
-skewness, Jacobian). `genus2-hole` passes (gap 0.11, 0 corners lost) and `tube-coarse`
+coarse `disk-coarse` (skewed angles, deviation 17.9 degrees) and `moebius` (count
+ratio 1.331 against the 1.33 gate; its other measures pass with angles 84..96 and
+Jacobian 0.705). `genus2-hole` passes (gap 0.11, 0 corners lost) and `tube-coarse`
 passes (cover 1.000, gap 0.00, 90-degree angles, Jacobian 0.826, count ratio 1.30). The
 old method passed none of them.
 

@@ -1683,6 +1683,10 @@ static void test_open_fallback(void)
     check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(&out, &st) == GEOMLIB_MESH_SUCCESS &&
           st.is_manifold && out.triangle_count == 0 && st.euler_characteristic == 0 && count_loops(boundary_edges_of(out.quads, out.quad_count, 4)) == 1,
           "open fallback: Moebius strip keeps its topology");
+    /* Pairing it as it is keeps one quad per input cell; pre-remeshing and splitting
+     * made narrow triangles with poor angles. */
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.5f && st.mean_angle_deviation < 5.0f,
+          "open fallback: Moebius strip has well-shaped quads");
     geomlib_quadmesh_free(&out);
     geomlib_trimesh_free(&m);
 
