@@ -270,6 +270,18 @@ for large inputs.
   `snap_candidate_turn_gt_20` and `mild_turn_not_candidate` (only turns over 20° are
   candidates).
 
+`formal/GeomLibFormal/Cones.lean` models the cone count of `geomlib_fq_open_cones`:
+
+- `cornerValue` — the rounded quarter turns map to 1 (positive), -2 (below -1) or
+  -1 (`cornerValue_pos`, `cornerValue_neg`, and the four small values);
+- `coneCount chi turns = |4 χ - turns|` — `coneCount_nonneg`, `coneCount_eq_zero_iff`
+  (no cones iff `turns = 4χ`), `coneCount_closed` (a closed surface has `|4χ|`
+  cones); `tri_boundary_parity` — `2E = 3T + nb` makes `T + nb` even;
+- measured: `torus_hole_turns` (`6·1 + 6·(-1) + 2·(-2) = -4`), `torus_hole_euler`
+  (`795 - 2368 + 1572 = -1`) and `torus_hole_cones` (0 cones); `disk_coarse_euler`
+  (`17 - 40 + 24 = 1`) and `disk_coarse_cones` (4 cones, turns = 0 because the 45°
+  turns sit on the corner threshold); `sphere_cones` (χ = 2 → 8).
+
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
 Moebius counts, the counting identities and octagon bound on real outputs (8 rim
@@ -280,7 +292,9 @@ under it, quad angle sums of 360°, the pairing and subdivision counts, that bot
 octagonal tube rims get their 8 bend steps, and the rim classification of the
 torus-hole fixture through `geomlib_fq_boundary_build` (20 rim vertices: 14
 corners, 2 bends at 26.2°, 4 mild turns of 16.9° and 18.0°; corner and bend flags
-match the 45° defect and 20° turn rules).
+match the 45° defect and 20° turn rules), and the cone counts of
+`geomlib_fq_open_cones` on the torus-hole cut (χ = -1, turns = -4, 0 cones) and the
+octagon cut (χ = 1, turns = 0, 4 cones).
 
 ## Known limitations
 

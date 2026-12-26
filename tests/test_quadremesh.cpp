@@ -2102,6 +2102,16 @@ static void test_rim_snap_rules(void)
     check(corners == 14 && bends == 2 && mild == 4,
           "rim: 14 corners, 2 bends at 26 degrees, 4 mild turns of 17 and 18 degrees");
     check(mild_turns_ok && bend_turns_ok, "rim: mild turns are at most 20 degrees and bends are over 20");
+
+    /* The cone count of geomlib_fq_open_cones is |4 chi - turns|: the torus-hole cut
+     * has chi = -1 (795 - 2368 + 1572) and turns = -4, so no cones. */
+    std::vector<int32_t> cones(m.vertex_count, 0);
+    size_t ncone = 0;
+    const int crc = geomlib_fq_open_cones(&m, &bd, cones.data(), &ncone);
+    const long cut_e = (3 * (long)m.triangle_count + (long)bd.nb) / 2;
+    const long cut_chi = (long)m.vertex_count - cut_e + (long)m.triangle_count;
+    check(crc == GEOMLIB_MESH_SUCCESS && cut_chi == -1 && bd.turns == -4 && ncone == 0,
+          "cone: torus-hole cut has chi = -1, turns = -4 and no cones");
     geomlib_fq_boundary_free(&bd);
     geomlib_trimesh_free(&m);
 }
@@ -2209,6 +2219,19 @@ static void test_quad_counting(void)
     const double want = area / (size_avg * size_avg);
     check(want <= 9.2 && 12.0 / want <= 1.33 && 13.0 / want > 1.33,
           "counting: want = 9.15 keeps Q = 12 inside the size gate and puts Q >= 13 over 1.33");
+
+    /* The octagon rim's 45° turns sit on the corner threshold and are not corners, so
+     * the cut has turns = 0; with chi = 1 (17 - 40 + 24) that gives |4 - 0| = 4 cones. */
+    fq_boundary bd0;
+    std::memset(&bd0, 0, sizeof bd0);
+    const int brc = geomlib_fq_boundary_build(&m, size_avg, FQ_CORNERS_JOINT, &bd0);
+    std::vector<int32_t> cones0(m.vertex_count, 0);
+    size_t ncone0 = 0;
+    const int crc0 = geomlib_fq_open_cones(&m, &bd0, cones0.data(), &ncone0);
+    check(brc == GEOMLIB_MESH_SUCCESS && crc0 == GEOMLIB_MESH_SUCCESS && bd0.turns == 0 &&
+          ncone0 == 4 && chi == 1,
+          "cone: octagon cut has turns = 0 and 4 cones");
+    geomlib_fq_boundary_free(&bd0);
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
 
