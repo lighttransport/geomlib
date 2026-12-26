@@ -18,7 +18,9 @@
 #include <geomlib/geomlib_repair.h>
 #include <geomlib/geomlib_sdf.h>
 #include <geomlib/geomlib_topology.h>
+extern "C" {
 #include "../src/geomlib_quad_internal.h"
+}
 
 #include <algorithm>
 #include <map>
@@ -2005,6 +2007,105 @@ static void test_formal_models(void)
 
 /* The counts in formal/GeomLibFormal/Quads.lean, checked on outputs: 2E = 4Q + B,
  * Euler characteristic, Gauss-Bonnet, and the coarse octagon's deviation bound. */
+/* The sweep's torus-hole rim through geomlib_fq_boundary_build, matching
+ * formal/GeomLibFormal/RimSnap.lean: 20 rim vertices, 14 corners (|defect| > 45°),
+ * 2 bends (turn 26.2°), 4 mild turns (16.9° and 18.0°) that are neither corners nor
+ * bends, so snapping never moves them. */
+static void test_rim_snap_rules(void)
+{
+    const int nu = 40, nv = 20;
+    geomlib_trimesh tor = {};
+    geomlib_trimesh_init(&tor, (size_t)(nu * nv), (size_t)(nu * nv * 2));
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            double u = 2.0 * 3.14159265358979323846 * i / nu;
+            double v = 2.0 * 3.14159265358979323846 * j / nv, r = 0.4;
+            geomlib_trimesh_add_vertex(&tor,
+                geomlib_vec3_create((float)((1 + r * std::cos(v)) * std::cos(u)), (float)(r * std::sin(v)),
+                                    (float)((1 + r * std::cos(v)) * std::sin(u))), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            uint32_t a = (uint32_t)(i * nv + j), b = (uint32_t)(i * nv + (j + 1) % nv);
+            uint32_t c = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv), d = (uint32_t)(((i + 1) % nu) * nv + j);
+            geomlib_trimesh_add_triangle(&tor, a, b, c);
+            geomlib_trimesh_add_triangle(&tor, a, c, d);
+        }
+    geomlib_trimesh m = {};
+    geomlib_trimesh_init(&m, tor.vertex_count, tor.triangle_count);
+    std::vector<uint32_t> id(tor.vertex_count, UINT32_MAX);
+    const geomlib_vec3 hole = geomlib_vec3_create(1.4f, 0.0f, 0.0f);
+    for (size_t t = 0; t < tor.triangle_count; ++t) {
+        const uint32_t *f = &tor.indices[3 * t];
+        geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(tor.vertices[f[0]], tor.vertices[f[1]]),
+                                                           tor.vertices[f[2]]), 1.0f / 3.0f);
+        if (geomlib_vec3_length(geomlib_vec3_sub(c, hole)) < 0.35f) continue;
+        uint32_t v[3];
+        for (int k = 0; k < 3; ++k) {
+            if (id[f[k]] == UINT32_MAX) {
+                id[f[k]] = (uint32_t)m.vertex_count;
+                geomlib_trimesh_add_vertex(&m, tor.vertices[f[k]], NULL, NULL);
+            }
+            v[k] = id[f[k]];
+        }
+        geomlib_trimesh_add_triangle(&m, v[0], v[1], v[2]);
+    }
+    geomlib_trimesh_free(&tor);
+
+    double elen = 0.0;
+    for (size_t t = 0; t < m.triangle_count; ++t)
+        for (int k = 0; k < 3; ++k)
+            elen += (double)geomlib_vec3_length(geomlib_vec3_sub(m.vertices[m.indices[3 * t + k]],
+                                                                 m.vertices[m.indices[3 * t + (k + 1) % 3]]));
+    const double quad = elen / (3.0 * (double)m.triangle_count);
+    fq_boundary bd;
+    std::memset(&bd, 0, sizeof bd);
+    const int rc = geomlib_fq_boundary_build(&m, quad, FQ_CORNERS_JOINT, &bd);
+    check(rc == GEOMLIB_MESH_SUCCESS && bd.nb == 20 && bd.nloop == 1,
+          "rim: torus-hole boundary is one loop of 20 vertices");
+
+    const double pi = 3.14159265358979323846;
+    std::vector<double> sum(m.vertex_count, 0.0);
+    for (size_t t = 0; t < m.triangle_count; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = m.indices[3 * t + k], b = m.indices[3 * t + (k + 1) % 3],
+                     c = m.indices[3 * t + (k + 2) % 3];
+            geomlib_vec3 p = geomlib_vec3_sub(m.vertices[b], m.vertices[a]);
+            geomlib_vec3 q = geomlib_vec3_sub(m.vertices[c], m.vertices[a]);
+            sum[a] += std::atan2((double)geomlib_vec3_length(geomlib_vec3_cross(p, q)),
+                                 (double)geomlib_vec3_dot(p, q));
+        }
+    int corners = 0, bends = 0, mild = 0;
+    bool rules = true, mild_turns_ok = true, bend_turns_ok = true;
+    for (size_t i = 0; i < bd.nb; ++i) {
+        uint32_t v = bd.vert[i], h = bd.vert[i == 0 ? bd.nb - 1 : i - 1],
+                 j = bd.vert[i + 1 == bd.nb ? 0 : i + 1];
+        const double defect = (pi - sum[v]) * 180.0 / pi;
+        geomlib_vec3 a = geomlib_vec3_sub(m.vertices[v], m.vertices[h]);
+        geomlib_vec3 b = geomlib_vec3_sub(m.vertices[j], m.vertices[v]);
+        const double turn = std::atan2((double)geomlib_vec3_length(geomlib_vec3_cross(a, b)),
+                                       (double)geomlib_vec3_dot(a, b)) * 180.0 / pi;
+        const bool corner = bd.corner[v] != 0, bend = bd.bend[v] != 0;
+        rules = rules && corner == (std::fabs(defect) > 45.0 + 1e-3 * 180.0 / pi) &&
+                bend == (!corner && turn > 20.0);
+        if (corner) corners++;
+        else if (bend) {
+            bends++;
+            bend_turns_ok = bend_turns_ok && std::fabs(turn - 26.2) < 0.5;
+        } else if (turn > 10.0) {
+            mild++;
+            mild_turns_ok = mild_turns_ok && turn <= 20.0 &&
+                            (std::fabs(turn - 16.9) < 0.5 || std::fabs(turn - 18.0) < 0.5);
+        }
+    }
+    check(rules, "rim: corner and bend flags follow the 45-degree defect and 20-degree turn rules");
+    check(corners == 14 && bends == 2 && mild == 4,
+          "rim: 14 corners, 2 bends at 26 degrees, 4 mild turns of 17 and 18 degrees");
+    check(mild_turns_ok && bend_turns_ok, "rim: mild turns are at most 20 degrees and bends are over 20");
+    geomlib_fq_boundary_free(&bd);
+    geomlib_trimesh_free(&m);
+}
+
 static void test_quad_counting(void)
 {
     /* The sweep's disk-coarse octagon: 8 sides, 2 rings. */
@@ -2151,6 +2252,23 @@ static void test_quad_counting(void)
           sub.vertex_count == 336 + 624 + 288 &&
           boundary_edges_of(sub.quads, sub.quad_count, 4).size() == 2 * 96,
           "counting: all-quad subdivision gives 4Q quads, V+E+F vertices and 2B boundary edges");
+
+    /* The Moebius strip's size gate: want = area / size^2 = 216.37, so 288 quads give
+     * ratio 1.331 (over 1.33) and 287 give 1.3265 (under it, leaving two triangles). */
+    double mb_area = 0.0, mb_elen = 0.0;
+    for (size_t t = 0; t < mb.triangle_count; ++t) {
+        const uint32_t *f = &mb.indices[3 * t];
+        geomlib_vec3 A = mb.vertices[f[0]], Bv = mb.vertices[f[1]], C = mb.vertices[f[2]];
+        mb_area += 0.5 * (double)geomlib_vec3_length(
+            geomlib_vec3_cross(geomlib_vec3_sub(Bv, A), geomlib_vec3_sub(C, A)));
+        mb_elen += (double)geomlib_vec3_length(geomlib_vec3_sub(Bv, A)) +
+                   (double)geomlib_vec3_length(geomlib_vec3_sub(C, Bv)) +
+                   (double)geomlib_vec3_length(geomlib_vec3_sub(A, C));
+    }
+    const double mb_size = mb_elen / (3.0 * (double)mb.triangle_count);
+    const double mb_want = mb_area / (mb_size * mb_size);
+    check(mb_want <= 216.54 && 288.0 / mb_want > 1.33 && 287.0 / mb_want <= 1.33,
+          "counting: want = 216.37 puts 288 quads over the 1.33 size gate and 287 under it");
     geomlib_quadmesh_free(&sub);
 
     /* Pairing without pre-remesh keeps 2Q + T == input triangles. */
@@ -2660,6 +2778,7 @@ int main(int argc, char **argv)
         test_matching_cap();
         test_formal_models();
         test_quad_counting();
+        test_rim_snap_rules();
         test_odd_fan();
         test_cylinder_and_premesh();
         test_premesh_target();

@@ -196,7 +196,10 @@ for large inputs.
   equals the sum of its sides' step counts.
 - `moebius_all_quads` and `moebius_short_leaves_triangles` prove that pairing
   takes two triangles per quad: the Moebius strip's 576 triangles give 288
-  quads, and 287 quads or fewer leave at least two triangles.
+  quads, and 287 quads or fewer leave at least two triangles;
+- `moebius_size_gate_fails` and `moebius_no_pass`: with `want = area / size² =
+  216.37`, 288 quads give ratio 1.331, over the 1.33 gate (`moebius_no_pass`: any
+  pairing either has `q ≥ 288` and fails the size gate or leaves two triangles).
 
 `formal/GeomLibFormal/Quads.lean` models the quad-mesh counts of
 `geomlib_quadmesh_compute_stats` and the angle bound of `disk-coarse`:
@@ -247,13 +250,37 @@ for large inputs.
 - `pinned_keeps_uv_steps` in `QuadRemesh.lean` — a pinned loop vertex keeps its UV
   through any number of updates.
 
-`test_formal_models` and `test_quad_counting` in `tests/test_quadremesh.cpp`
-check the C quarter-turn table against `rot2`, the Moebius counts, the counting
-identities and octagon bound on real outputs (8 rim vertices with two corners
-summing to 135°, the other 32 corners summing to 3240°, mean deviation at least
-15°), that `want = 9.15` keeps 12 quads in the size gate and puts 13 over it, quad
-angle sums of 360°, the pairing and subdivision counts, and that both octagonal
-tube rims get their 8 bend steps.
+`formal/GeomLibFormal/RimSnap.lean` models the rim classification and snap rules of
+`geomlib_fq_boundary_build` and `geomlib_fq_rim_init`:
+
+- `isCorner` — a corner when the angle defect exceeds 45° (60° in the strict
+  modes); `corner_threshold_loose`, `corner_threshold_strict`, `staircase_is_corner`
+  and `mild_defect_not_corner` pin the thresholds and the torus-hole defects;
+- `isBend` — a bend when not a corner and the chord turn exceeds 20°; `turn_17_not_bend`,
+  `turn_18_not_bend`, `turn_20_not_bend`, `turn_21_is_bend`, `corner_not_bend`,
+  `bend_not_corner`, `torus_hole_mild_turns`, `torus_hole_bends` give the torus-hole
+  rim: 14 corners, 2 bends at 26.2°, and 4 mild turns (16.9° and 18.0°) that are
+  neither corners nor bends, so snapping never moves them;
+- `snapReach` — the snap radius `0.5² = 25` hundredths of a quad squared
+  (`half_quad_boundary`, `snap_reach_under_half_quad`), and `fixedAtCorner` — a grid
+  vertex on a corner is fixed (`corner_grid_fixed`);
+- `snapWalk` — the snap loop visits rim vertices in order and skips fixed grid
+  vertices: `snap_never_moves_fixed` (a corner's grid vertex is never moved),
+  `snap_moves_each_grid_once` (no grid vertex is snapped twice),
+  `snap_candidate_turn_gt_20` and `mild_turn_not_candidate` (only turns over 20° are
+  candidates).
+
+`test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
+`tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
+Moebius counts, the counting identities and octagon bound on real outputs (8 rim
+vertices with two corners summing to 135°, the other 32 corners summing to 3240°,
+mean deviation at least 15°), that `want = 9.15` keeps 12 quads in the size gate
+and puts 13 over it, that `want = 216.37` puts 288 Moebius quads over 1.33 and 287
+under it, quad angle sums of 360°, the pairing and subdivision counts, that both
+octagonal tube rims get their 8 bend steps, and the rim classification of the
+torus-hole fixture through `geomlib_fq_boundary_build` (20 rim vertices: 14
+corners, 2 bends at 26.2°, 4 mild turns of 16.9° and 18.0°; corner and bend flags
+match the 45° defect and 20° turn rules).
 
 ## Known limitations
 

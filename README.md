@@ -480,6 +480,9 @@ checked specifications:
   into half as many quads, paired quad angles sum to 360°, and all-quad
   subdivision gives `4Q + 3T` quads, `2B` boundary edges and `V + E + F`
   vertices.
+- `GeomLibFormal/RimSnap.lean` — rim corners and bends from angle defect (45°/60°)
+  and chord turn (20°), the half-quad snap reach, and the snap loop: a fixed
+  corner grid vertex is never moved and no grid vertex is snapped twice.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.

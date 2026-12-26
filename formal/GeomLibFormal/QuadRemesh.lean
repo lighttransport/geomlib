@@ -208,4 +208,18 @@ theorem moebius_short_leaves_triangles {q t : Nat} (h : PairingCount 576 q t) (h
   unfold PairingCount at h
   omega
 
+/-- The Moebius strip's size gate: `want = area / size² = 216.37`, so 288 quads (the
+    all-quad pairing) give `ratio = 288 / want = 1.331`, over the 1.33 gate. -/
+theorem moebius_size_gate_fails {q want100 : Nat} (hq : 288 ≤ q) (hw : want100 ≤ 21654) :
+    10000 * q > 133 * want100 := by
+  omega
+
+/-- No pairing of the Moebius strip passes both the all-quad requirement and the 1.33
+    size gate: `q ≤ 287` leaves at least two triangles, and `q ≥ 288` is over the size
+    gate (`want = 216.37`). -/
+theorem moebius_no_pass {q t : Nat} (h : PairingCount 576 q t) :
+    (288 ≤ q ∧ 10000 * q > 133 * 21637) ∨ 2 ≤ t := by
+  unfold PairingCount at h
+  omega
+
 end GeomLibFormal.QuadRemesh
