@@ -2003,6 +2003,125 @@ static void test_formal_models(void)
     check(48 * 6 * 2 == 576 && 288 * 2 == 576, "formal: 576 triangles pair into 288 quads");
 }
 
+/* The counts in formal/GeomLibFormal/Quads.lean, checked on outputs: 2E = 4Q + B,
+ * Euler characteristic, Gauss-Bonnet, and the coarse octagon's deviation bound. */
+static void test_quad_counting(void)
+{
+    /* The sweep's disk-coarse octagon: 8 sides, 2 rings. */
+    const int n = 8, rings = 2;
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, (size_t)(1 + n * rings), (size_t)(3 * n * (2 * rings - 1)));
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 0, 0), NULL, NULL);
+    for (int r = 1; r <= rings; ++r)
+        for (int i = 0; i < n; ++i) {
+            double a = 2.0 * 3.14159265358979323846 * i / n;
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create((float)((double)r / rings * std::cos(a)),
+                                    (float)((double)r / rings * std::sin(a)), 0.0f), NULL, NULL);
+        }
+    auto id = [n](int r, int i) { return (uint32_t)(1 + (r - 1) * n + i % n); };
+    for (int i = 0; i < n; ++i) {
+        geomlib_trimesh_add_triangle(&m, 0, id(1, i), id(1, i + 1));
+        geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i), id(2, i + 1));
+        geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i + 1), id(1, i + 1));
+    }
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh q = {};
+    geomlib_quadmesh_stats st = {};
+    int rc = geomlib_quadrangulate_field(&m, &p, &q);
+    check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS,
+          "counting: coarse octagon mesh");
+
+    const size_t V = q.vertex_count, Q = q.quad_count;
+    std::map<std::pair<uint32_t, uint32_t>, int> occ;
+    for (size_t i = 0; i < Q; ++i)
+        for (int k = 0; k < 4; ++k) {
+            uint32_t a = q.quads[4 * i + k], b = q.quads[4 * i + (k + 1) % 4];
+            occ[{std::min(a, b), std::max(a, b)}]++;
+        }
+    const long E = (long)occ.size();
+    long B = 0, Vb = 0, S = 0;
+    std::vector<int> deg(V, 0), corners_at(V, 0);
+    std::vector<char> onb(V, 0);
+    std::vector<double> angle_sum(V, 0.0);
+    for (const auto &e : occ) {
+        deg[e.first.first]++;
+        deg[e.first.second]++;
+        if (e.second == 1) {
+            B++;
+            onb[e.first.first] = 1;
+            onb[e.first.second] = 1;
+        }
+    }
+    for (size_t v = 0; v < V; ++v) {
+        if (onb[v]) Vb++;
+        S += 4 - deg[v];
+    }
+    const long chi = (long)V - E + (long)Q;
+    check(4 * (long)Q + B == 2 * E && B % 2 == 0, "counting: 2E = 4Q + B and the boundary is even");
+    check((long)V - (long)Q == B / 2 + chi, "counting: V - Q = B/2 + chi");
+    check(B == Vb && S - Vb == 4 * chi, "counting: Gauss-Bonnet S = 4 chi");
+    check(chi == st.euler_characteristic && B == (long)st.boundary_edges, "counting: stats agree");
+
+    const double pi = 3.14159265358979323846;
+    double others_sum = 0.0;
+    for (size_t i = 0; i < Q; ++i)
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = q.quads[4 * i + k];
+            geomlib_vec3 P = q.vertices[v];
+            geomlib_vec3 A = q.vertices[q.quads[4 * i + (k + 3) % 4]];
+            geomlib_vec3 C = q.vertices[q.quads[4 * i + (k + 1) % 4]];
+            geomlib_vec3 u = geomlib_vec3_sub(A, P), w = geomlib_vec3_sub(C, P);
+            double ang = std::atan2((double)geomlib_vec3_length(geomlib_vec3_cross(u, w)),
+                                    (double)geomlib_vec3_dot(u, w)) * 180.0 / pi;
+            corners_at[v]++;
+            angle_sum[v] += ang;
+        }
+    bool rim_ok = Vb == 8;
+    for (size_t v = 0; v < V; ++v) {
+        if (onb[v]) rim_ok = rim_ok && corners_at[v] == 2 && std::fabs(angle_sum[v] - 135.0) < 1.0;
+        else others_sum += angle_sum[v];
+    }
+    check(Q == 12 && rim_ok, "counting: octagon rim has 8 vertices with two corners summing to 135 degrees");
+    check(std::fabs(others_sum - 3240.0) < 1.0, "counting: the other 32 corners sum to 3240 degrees");
+    check(st.mean_angle_deviation >= 15.0f, "counting: 12 quads on the octagon stay at or above 15 degrees deviation");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
+
+    /* The Moebius strip's input counts: 336 vertices, 576 triangles, 96 boundary
+     * edges, chi = 0; pairing keeps 336 vertices and 96 boundary edges, Q = 288. */
+    const int nu = 48, nv = 6;
+    geomlib_trimesh mb;
+    geomlib_trimesh_init(&mb, 16, 16);
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j <= nv; ++j) {
+            float a = 2.0f * 3.14159265358979f * (float)i / nu;
+            float w = 0.6f * ((float)j / nv - 0.5f), r = 1.0f + w * std::cos(0.5f * a);
+            geomlib_trimesh_add_vertex(&mb,
+                geomlib_vec3_create(r * std::cos(a), r * std::sin(a), w * std::sin(0.5f * a)), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            auto at = [&](int x, int y) { return (uint32_t)(x == nu ? nv - y : x * (nv + 1) + y); };
+            geomlib_trimesh_add_triangle(&mb, at(i, j), at(i + 1, j), at(i + 1, j + 1));
+            geomlib_trimesh_add_triangle(&mb, at(i, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+    const long B_in = (long)boundary_edges_of(mb.indices, mb.triangle_count, 3).size();
+    const long E_in = (3 * (long)mb.triangle_count + B_in) / 2;
+    check(mb.vertex_count == 336 && mb.triangle_count == 576 && B_in == 96 &&
+          (long)mb.vertex_count - E_in + (long)mb.triangle_count == 0,
+          "counting: Moebius input has 336 vertices, 576 triangles, 96 boundary edges and chi 0");
+    geomlib_quadmesh out = {};
+    geomlib_quadmesh_stats ost = {};
+    rc = geomlib_quadrangulate_field(&mb, NULL, &out);
+    check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(&out, &ost) == GEOMLIB_MESH_SUCCESS &&
+          out.quad_count == 288 && out.triangle_count == 0 && out.vertex_count == 336 &&
+          ost.boundary_edges == 96 && 4 * (long)out.quad_count + 96 == 2 * (long)ost.edge_count,
+          "counting: Moebius pairing gives 288 quads keeping 336 vertices and 96 boundary edges");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&mb);
+}
+
 /* Maps that cannot be unfolded used up to 40 rounds each. */
 static void test_open_unfold_limit(void)
 {
@@ -2446,6 +2565,7 @@ int main(int argc, char **argv)
         test_torus();
         test_matching_cap();
         test_formal_models();
+        test_quad_counting();
         test_odd_fan();
         test_cylinder_and_premesh();
         test_premesh_target();

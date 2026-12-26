@@ -198,8 +198,27 @@ for large inputs.
   takes two triangles per quad: the Moebius strip's 576 triangles give 288
   quads, and 287 quads or fewer leave at least two triangles.
 
-`test_formal_models` in `tests/test_quadremesh.cpp` checks the C quarter-turn
-table against `rot2` and the Moebius counts.
+`formal/GeomLibFormal/Quads.lean` models the quad-mesh counts of
+`geomlib_quadmesh_compute_stats` and the angle bound of `disk-coarse`:
+
+- `boundary_edges_even`, `euler_quad_closed`, `euler_quad_open`,
+  `quad_gauss_bonnet` prove from `2E = 4Q + B` that the boundary has an even number
+  of edges, `V - Q = χ` without boundary, `V - Q = χ + B/2` in general, and
+  `Σ_v (4 - deg v) - V_b = 4χ`;
+- `moebius_input_*` and `moebius_quad_*` prove the strip's counts (336 vertices,
+  576 triangles, 96 boundary edges, `χ = 0`; 288 quads give `E = 624` and keep 336
+  vertices);
+- `octagon_disk_deviation` and `octagon_disk_mean_deviation` prove that a quad with
+  two rim corners summing to 135° deviates by at least 45°, eight such pairs plus
+  32 other corners summing to 3240° deviate by at least 720° in total, so 12 quads
+  filling the octagon have mean angle deviation at least 15°. Fewer quad maps
+  reach 17.9°, so no map of that shape at 12 quads can pass the 15° gate.
+
+`test_formal_models` and `test_quad_counting` in `tests/test_quadremesh.cpp`
+check the C quarter-turn table against `rot2`, the Moebius counts, and the
+counting identities and octagon bound on real outputs (8 rim vertices with two
+corners summing to 135°, the other 32 corners summing to 3240°, mean deviation at
+least 15°).
 
 ## Known limitations
 

@@ -468,6 +468,9 @@ checked specifications:
   unfold, a pinned loop vertex keeping its UV through any number of updates,
   loop step counts as the sum of their sides, and pairing taking two triangles
   per quad.
+- `GeomLibFormal/Quads.lean` — quad-mesh counting identities (`2E = 4Q + B`,
+  boundary parity, Euler characteristic, Gauss-Bonnet), the Moebius strip's
+  counts, and the 15-degree angle-deviation bound of the coarse octagon disc.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.
