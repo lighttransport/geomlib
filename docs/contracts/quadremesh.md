@@ -214,11 +214,40 @@ for large inputs.
   filling the octagon have mean angle deviation at least 15°. Fewer quad maps
   reach 17.9°, so no map of that shape at 12 quads can pass the 15° gate.
 
+`formal/GeomLibFormal/LatticeRules.lean` models the integer step-count rules of
+`lattice_open_cost`, `lattice_bent_penalty` and `lattice_lengths`:
+
+- `smallTerm` — the `small` term: a side below its minimum pays the difference;
+  minimums are 1 for an arc and 3 for a loop; zero exactly when the minimum is met;
+- `loopMinActive` — a loop gets a bend minimum only for 4 to 249 bends
+  (`nb > 3 && nb < 250`); `loopPenalty` (weight 5) is zero exactly when the loop has
+  at least `b` steps, positive when short of them;
+- `bentSidePenalty` — the short bent side term: zero exactly when the side gets
+  at least 2 quads, positive at one quad or zero;
+- `sqSum` — the squared side-length mismatch (`even` term): zero exactly when every
+  side matches its geometric length.
+
+`formal/GeomLibFormal/Pairing.lean` models pairing and all-quad subdivision counts:
+
+- `pairStep_invariant`, `pairSteps_counts`, `pairSteps_invariant`,
+  `pairSteps_all_paired` — pairing keeps `2Q + T`; `n` pairs turn `(q, t)` into
+  `(q + n, t − 2n)`; pairing all triangles gives half as many quads (`pairSteps 288
+  0 576 = (288, 0)`);
+- `paired_quad_angle_sum` — the quad from two triangles across a diagonal sums to
+  360°; `quad_gate_deviation` — the gate `[30°, 150°]` bounds each corner's
+  deviation by 60°;
+- `subdivideQuads`, `subdivideBoundary`, `subdivideVertices` — `geomlib_quadmesh_linear_subdivide`
+  gives `4Q + 3T` quads, `2B` boundary edges and `V + E + F` vertices (Moebius:
+  1152 quads, 192 boundary edges, 1248 vertices);
+- `pinned_keeps_uv_steps` in `QuadRemesh.lean` — a pinned loop vertex keeps its UV
+  through any number of updates.
+
 `test_formal_models` and `test_quad_counting` in `tests/test_quadremesh.cpp`
-check the C quarter-turn table against `rot2`, the Moebius counts, and the
-counting identities and octagon bound on real outputs (8 rim vertices with two
-corners summing to 135°, the other 32 corners summing to 3240°, mean deviation at
-least 15°).
+check the C quarter-turn table against `rot2`, the Moebius counts, the counting
+identities and octagon bound on real outputs (8 rim vertices with two corners
+summing to 135°, the other 32 corners summing to 3240°, mean deviation at least
+15°), quad angle sums of 360°, the pairing and subdivision counts, and that both
+octagonal tube rims get their 8 bend steps.
 
 ## Known limitations
 

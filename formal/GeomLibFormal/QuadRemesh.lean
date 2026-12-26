@@ -123,6 +123,13 @@ theorem frozen_unknown_stays_zero (n : Nat) (a : Nat → Int) : runSteps n a ((0
     rw [hstep]
     exact ih a
 
+/-- A loop vertex pinned by `part_unfold` keeps its UV through any number of update
+    steps: its unknown starts at zero and every gradient there is zeroed. -/
+theorem pinned_keeps_uv_steps (n : Nat) (a : Nat → Int) (rot : Nat) (uv : V2) :
+    unfoldUV 0 rot uv (runSteps n a (initZ rot uv uv)) = uv := by
+  rw [initZ_pinned, frozen_unknown_stays_zero n a, ← initZ_pinned]
+  exact pinned_keeps_uv rot uv
+
 /-! ### Side lengths of a lattice loop -/
 
 /-- Integer vector addition for lattice length vectors. -/

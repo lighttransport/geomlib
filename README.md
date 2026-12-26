@@ -471,6 +471,14 @@ checked specifications:
 - `GeomLibFormal/Quads.lean` — quad-mesh counting identities (`2E = 4Q + B`,
   boundary parity, Euler characteristic, Gauss-Bonnet), the Moebius strip's
   counts, and the 15-degree angle-deviation bound of the coarse octagon disc.
+- `GeomLibFormal/LatticeRules.lean` — boundary lattice minimums and bend
+  penalties: a loop with `b` bends pays nothing only with at least `b` steps, a
+  short bent side only with at least 2 quads, and the squared side-length
+  mismatch vanishes only when every side matches its geometric length.
+- `GeomLibFormal/Pairing.lean` — pairing keeps `2Q + T` and pairs triangles
+  into half as many quads, paired quad angles sum to 360°, and all-quad
+  subdivision gives `4Q + 3T` quads, `2B` boundary edges and `V + E + F`
+  vertices.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.

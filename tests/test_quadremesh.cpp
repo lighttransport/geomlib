@@ -2064,8 +2064,9 @@ static void test_quad_counting(void)
     check(chi == st.euler_characteristic && B == (long)st.boundary_edges, "counting: stats agree");
 
     const double pi = 3.14159265358979323846;
-    double others_sum = 0.0;
-    for (size_t i = 0; i < Q; ++i)
+    double others_sum = 0.0, worst_quad = 0.0;
+    for (size_t i = 0; i < Q; ++i) {
+        double quad_sum = 0.0;
         for (int k = 0; k < 4; ++k) {
             uint32_t v = q.quads[4 * i + k];
             geomlib_vec3 P = q.vertices[v];
@@ -2076,7 +2077,11 @@ static void test_quad_counting(void)
                                     (double)geomlib_vec3_dot(u, w)) * 180.0 / pi;
             corners_at[v]++;
             angle_sum[v] += ang;
+            quad_sum += ang;
         }
+        worst_quad = std::max(worst_quad, std::fabs(quad_sum - 360.0));
+    }
+    check(worst_quad < 0.5, "counting: every quad corner angle sums to 360 degrees");
     bool rim_ok = Vb == 8;
     for (size_t v = 0; v < V; ++v) {
         if (onb[v]) rim_ok = rim_ok && corners_at[v] == 2 && std::fabs(angle_sum[v] - 135.0) < 1.0;
@@ -2116,10 +2121,81 @@ static void test_quad_counting(void)
     rc = geomlib_quadrangulate_field(&mb, NULL, &out);
     check(rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(&out, &ost) == GEOMLIB_MESH_SUCCESS &&
           out.quad_count == 288 && out.triangle_count == 0 && out.vertex_count == 336 &&
-          ost.boundary_edges == 96 && 4 * (long)out.quad_count + 96 == 2 * (long)ost.edge_count,
+          ost.boundary_edges == 96 && ost.edge_count == 624 &&
+          4 * (long)out.quad_count + 96 == 2 * (long)ost.edge_count,
           "counting: Moebius pairing gives 288 quads keeping 336 vertices and 96 boundary edges");
+
+    /* All-quad subdivision of those 288 quads: 4 quads per quad, one vertex per edge
+     * and face, and every boundary edge split in two. */
+    geomlib_quadmesh sub = {};
+    rc = geomlib_quadmesh_linear_subdivide(&out, &sub);
+    check(rc == GEOMLIB_MESH_SUCCESS && sub.quad_count == 4 * 288 && sub.triangle_count == 0 &&
+          sub.vertex_count == 336 + 624 + 288 &&
+          boundary_edges_of(sub.quads, sub.quad_count, 4).size() == 2 * 96,
+          "counting: all-quad subdivision gives 4Q quads, V+E+F vertices and 2B boundary edges");
+    geomlib_quadmesh_free(&sub);
+
+    /* Pairing without pre-remesh keeps 2Q + T == input triangles. */
+    geomlib_quadremesh_params mp = geomlib_quadremesh_params_default();
+    mp.output_mode = GEOMLIB_QUAD_OUTPUT_MIXED;
+    mp.target_edge_length = 0.0f;
+    geomlib_quadmesh mix = {};
+    rc = geomlib_remesh_to_quads(&mb, &mp, &mix);
+    check(rc == GEOMLIB_MESH_SUCCESS && 2 * mix.quad_count + mix.triangle_count == 576,
+          "counting: pairing keeps 2Q + T equal to the input triangles");
+    geomlib_quadmesh_free(&mix);
     geomlib_quadmesh_free(&out);
     geomlib_trimesh_free(&mb);
+
+    /* A closed octagonal tube: each rim has 8 bends, and the lattice gives each
+     * boundary loop at least 8 steps. */
+    const int nu8 = 8, nv8 = 3;
+    geomlib_trimesh tube;
+    geomlib_trimesh_init(&tube, 32, 48);
+    for (int j = 0; j <= nv8; ++j)
+        for (int i = 0; i < nu8; ++i) {
+            double a = 2.0 * 3.14159265358979323846 * i / nu8;
+            geomlib_trimesh_add_vertex(&tube,
+                geomlib_vec3_create((float)(0.4 * std::cos(a)), (float)(0.4 * std::sin(a)),
+                                    (float)((double)j / nv8)), NULL, NULL);
+        }
+    auto tid = [](int j, int i) { return (uint32_t)(j * 8 + i % 8); };
+    for (int j = 0; j < nv8; ++j)
+        for (int i = 0; i < nu8; ++i) {
+            geomlib_trimesh_add_triangle(&tube, tid(j, i), tid(j, i + 1), tid(j + 1, i + 1));
+            geomlib_trimesh_add_triangle(&tube, tid(j, i), tid(j + 1, i + 1), tid(j + 1, i));
+        }
+    geomlib_quadmesh tq = {};
+    rc = geomlib_quadrangulate_field(&tube, NULL, &tq);
+    auto tb = boundary_edges_of(tq.quads, tq.quad_count, 4);
+    std::map<uint32_t, std::vector<uint32_t>> adj;
+    for (const auto &e : tb) {
+        adj[e.first].push_back(e.second);
+        adj[e.second].push_back(e.first);
+    }
+    std::vector<char> seen(tq.vertex_count, 0);
+    size_t short_loops = 0, loops = 0;
+    for (const auto &kv : adj) {
+        if (seen[kv.first]) continue;
+        uint32_t start = kv.first, prev = kv.first, cur = kv.first;
+        size_t len = 0;
+        loops++;
+        do {
+            seen[cur] = 1;
+            len++;
+            uint32_t nxt = cur;
+            for (uint32_t w : adj[cur]) {
+                if (w != prev) { nxt = w; break; }
+            }
+            prev = cur;
+            cur = nxt;
+        } while (cur != start && cur < tq.vertex_count && !seen[cur]);
+        if (len < 8) short_loops++;
+    }
+    check(rc == GEOMLIB_MESH_SUCCESS && loops == 2 && short_loops == 0,
+          "counting: each Tube boundary loop gets at least its 8 bend steps");
+    geomlib_quadmesh_free(&tq);
+    geomlib_trimesh_free(&tube);
 }
 
 /* Maps that cannot be unfolded used up to 40 rounds each. */
