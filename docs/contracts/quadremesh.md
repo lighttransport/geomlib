@@ -200,11 +200,20 @@ for large inputs.
   every rim vertex and about 9 quads wanted: at 12 quads its bend angles force a mean
   deviation of at least 15 degrees, and the lattice map reaches 17.9, while the finer
   maps that stay under 15 degrees use 16 to 21 quads (count ratio above 1.7). It stays
-  skewed rather than oversized.
+  skewed rather than oversized. On `torus-hole` (and its two turned variants) the
+  punched rim is a 20-vertex staircase of about 90-degree steps: 14 vertices are
+  corners and take 14 of the 16 output boundary vertices, and the four remaining
+  16.9-degree bends sit 0.78 quads from vertices fixed to those corners, between
+  grid vertices that land about 2.1 and 3.15 quads along the side, so the boundary
+  edge cuts them by 0.22 quads. Pinning those bends to integer UV positions folds
+  the boundary quads, fixing boundary positions to arc-length fractions does not
+  move the extracted vertices, snapping them needs a reach that cannot move
+  corner-fixed vertices, and the other corner or refinement plans lose corners
+  (gap 1.55) or fall back to pairing (Jacobian 0.15).
   Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
   0.2 or less.
-- On coarse round boundaries the quads can still cut the bends when the loop has
-  no cones and too few grid lines (gap 0.32 quads on `tube-coarse`).
+- Boundary edges between corner nodes can still cut mild bends that lie between
+  grid vertices (`torus-hole` and its turned variants, gap 0.22 quads).
 - The mean input edge length counts for the quad size of all parts together.
 - A tube with room for only two quads around it cannot get right angles.
 
