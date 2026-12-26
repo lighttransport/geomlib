@@ -2090,6 +2090,24 @@ static void test_quad_counting(void)
     check(Q == 12 && rim_ok, "counting: octagon rim has 8 vertices with two corners summing to 135 degrees");
     check(std::fabs(others_sum - 3240.0) < 1.0, "counting: the other 32 corners sum to 3240 degrees");
     check(st.mean_angle_deviation >= 15.0f, "counting: 12 quads on the octagon stay at or above 15 degrees deviation");
+
+    /* The two gates cannot both pass: want = area / size^2 is 9.148, so 12 quads sit
+     * inside the size gate (1.31) while 13 or more exceed 1.33, and the octagon bound
+     * keeps any Q <= 12 at 180/Q degrees of mean deviation, 15 or more. */
+    double area = 0.0, elen = 0.0;
+    for (size_t t = 0; t < m.triangle_count; ++t) {
+        const uint32_t *f = &m.indices[3 * t];
+        geomlib_vec3 A = m.vertices[f[0]], Bv = m.vertices[f[1]], C = m.vertices[f[2]];
+        area += 0.5 * (double)geomlib_vec3_length(
+            geomlib_vec3_cross(geomlib_vec3_sub(Bv, A), geomlib_vec3_sub(C, A)));
+        elen += (double)geomlib_vec3_length(geomlib_vec3_sub(Bv, A)) +
+                (double)geomlib_vec3_length(geomlib_vec3_sub(C, Bv)) +
+                (double)geomlib_vec3_length(geomlib_vec3_sub(A, C));
+    }
+    const double size_avg = elen / (3.0 * (double)m.triangle_count);
+    const double want = area / (size_avg * size_avg);
+    check(want <= 9.2 && 12.0 / want <= 1.33 && 13.0 / want > 1.33,
+          "counting: want = 9.15 keeps Q = 12 inside the size gate and puts Q >= 13 over 1.33");
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
 

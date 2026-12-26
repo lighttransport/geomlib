@@ -202,4 +202,58 @@ theorem octagon_disk_mean_deviation (rim : List (List Int)) (others : List Int)
   have h := octagon_disk_deviation rim others hrimLen hpair hrimSum hothersLen hothersSum
   omega
 
+/-- Any quad mesh filling the octagon rim: 8 rim vertices with two corners each
+    summing to `270`, and `k = 4Q - 16` other corners summing to `720Q - 2160`
+    half-degrees, deviate by at least `1440` half-degrees in total (`720°`). -/
+theorem octagon_deviation_general (Q k : Nat) (hk : k + 16 = 4 * Q)
+    (rim : List (List Int)) (others : List Int)
+    (hrimLen : rim.length = 8) (hpair : ∀ l ∈ rim, l.length = 2)
+    (hrimSum : ∀ l ∈ rim, l.sum = 270)
+    (hothersLen : others.length = k)
+    (hothersSum : others.sum = 720 * (Q : Int) - 2160) :
+    1440 ≤ dev rim.flatten + dev others := by
+  rw [dev_flatten]
+  have hterms : ∀ x ∈ rim.map dev, 90 ≤ x := by
+    intro x hx
+    rcases List.mem_map.mp hx with ⟨l, hl, rfl⟩
+    exact rim_dev l (hpair l hl) (hrimSum l hl)
+  have hrim := sum_ge_all (rim.map dev) 90 hterms
+  have hlen : (rim.map dev).length = 8 := by simp [hrimLen]
+  rw [hlen] at hrim
+  have hoth := dev_ge_total others k (by simpa using hothersLen)
+  rw [hothersSum] at hoth
+  have hcast : (k : Int) = 4 * (Q : Int) - 16 := by omega
+  have hval : iabs ((720 * (Q : Int) - 2160) - 180 * (k : Int)) = 720 := by
+    have h : (720 * (Q : Int) - 2160) - 180 * (k : Int) = 720 := by omega
+    rw [h]; decide
+  rw [hval] at hoth
+  omega
+
+/-- The mean deviation per corner is at least `360 / Q` half-degrees (`180 / Q`
+    degrees): with `Q ≤ 12` it is at least `30` half-degrees, `15°`. -/
+theorem octagon_mean_ge_15 (Q k : Nat) (h12 : Q ≤ 12) (hk : k + 16 = 4 * Q)
+    (rim : List (List Int)) (others : List Int)
+    (hrimLen : rim.length = 8) (hpair : ∀ l ∈ rim, l.length = 2)
+    (hrimSum : ∀ l ∈ rim, l.sum = 270)
+    (hothersLen : others.length = k)
+    (hothersSum : others.sum = 720 * (Q : Int) - 2160) :
+    30 * (4 * Q) ≤ dev rim.flatten + dev others := by
+  have h := octagon_deviation_general Q k hk rim others hrimLen hpair hrimSum hothersLen hothersSum
+  omega
+
+/-- The size gate `ratio = Q / want > 1.33` fails for `Q ≥ 13` when
+    `want = 9.148` (`want100 = 915 ≤ 920`): `10000 * Q > 133 * want100`. -/
+theorem disk_coarse_size_fails (Q want100 : Nat) (h13 : 13 ≤ Q) (hw : want100 ≤ 920) :
+    10000 * Q > 133 * want100 := by
+  omega
+
+/-- No quad count passes both gates on `disk-coarse`: `Q ≤ 12` fails the 15° skew
+    gate (mean deviation at least `30` half-degrees) and `Q ≥ 13` fails the 1.33
+    size gate (`want = 9.148`, so `Q / want ≥ 1.42`). -/
+theorem disk_coarse_no_pass (Q : Nat) (h4 : 4 ≤ Q) :
+    (30 * (4 * Q) ≤ 1440) ∨ (10000 * Q > 133 * 920) := by
+  by_cases h : Q ≤ 12
+  · left; omega
+  · right; omega
+
 end GeomLibFormal.Quads

@@ -470,7 +470,8 @@ checked specifications:
   per quad.
 - `GeomLibFormal/Quads.lean` — quad-mesh counting identities (`2E = 4Q + B`,
   boundary parity, Euler characteristic, Gauss-Bonnet), the Moebius strip's
-  counts, and the 15-degree angle-deviation bound of the coarse octagon disc.
+  counts, and the angle-deviation and size-gate bounds showing no quad count
+  passes both gates on the coarse octagon disc.
 - `GeomLibFormal/LatticeRules.lean` — boundary lattice minimums and bend
   penalties: a loop with `b` bends pays nothing only with at least `b` steps, a
   short bent side only with at least 2 quads, and the squared side-length

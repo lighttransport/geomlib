@@ -213,6 +213,11 @@ for large inputs.
   32 other corners summing to 3240° deviate by at least 720° in total, so 12 quads
   filling the octagon have mean angle deviation at least 15°. Fewer quad maps
   reach 17.9°, so no map of that shape at 12 quads can pass the 15° gate.
+- `octagon_deviation_general`, `octagon_mean_ge_15`, `disk_coarse_size_fails` and
+  `disk_coarse_no_pass` generalize this to any quad count: the octagon rim gives
+  mean deviation at least `180/Q` degrees, so `Q ≤ 12` fails the 15° skew gate,
+  while `want = 9.148` puts `Q ≥ 13` over the 1.33 size gate (`13/9.148 = 1.42`).
+  No quad count on `disk-coarse` passes both gates.
 
 `formal/GeomLibFormal/LatticeRules.lean` models the integer step-count rules of
 `lattice_open_cost`, `lattice_bent_penalty` and `lattice_lengths`:
@@ -246,8 +251,9 @@ for large inputs.
 check the C quarter-turn table against `rot2`, the Moebius counts, the counting
 identities and octagon bound on real outputs (8 rim vertices with two corners
 summing to 135°, the other 32 corners summing to 3240°, mean deviation at least
-15°), quad angle sums of 360°, the pairing and subdivision counts, and that both
-octagonal tube rims get their 8 bend steps.
+15°), that `want = 9.15` keeps 12 quads in the size gate and puts 13 over it, quad
+angle sums of 360°, the pairing and subdivision counts, and that both octagonal
+tube rims get their 8 bend steps.
 
 ## Known limitations
 
