@@ -437,7 +437,13 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   holes the output boundary still misses the rim polyline by more than 0.15 of a quad on
   34 and covers less than 0.98 of the surface on 20, as jagged rim corners are traced by
   chords in places; the two regression fixtures in the suite are from the passing ones
-  (`gap` 0.08 and 0.14, `cover` 0.981 and 0.982).
+  (`gap` 0.08 and 0.14, `cover` 0.981 and 0.982). The same generator over 408 seeds
+  leaves 6 with a quad under a scaled Jacobian of 0.2 (worst 0.049, all falling back to
+  pairing), 25 with a quad whose corner measure is at most 0.2, 187 above the gap
+  limit, 105 below the cover limit and 2 over the count-ratio limit. Requiring a
+  dent-free result to end the plan search (as `part_try_maps` already does per map)
+  reduced the dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14
+  to 0.16, above its 0.15 test gate; it was reverted.
 - In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
   also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
   have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no
@@ -531,8 +537,9 @@ The same lattice of integer maps, with the boundary as part of the grid
    One-sided and non-manifold parts go to pairing directly.
    Right after the first attempt comes the same attempt unfolded with the boundary loop
    held still: the side lengths that fit a jagged rim fold at the cones inside it, and
-   moving the loop points would lose the rim corners. Only maps with at most eight
-   folds try it, since unfolding is slow on heavily folded maps.
+   moving the loop points would lose the rim corners. Only maps with at most four
+   folds try it, since unfolding is slow on heavily folded maps (on `four-round-holes`
+   an eight-fold map failed after nine rounds and took 6.9 s instead of 0.36 s).
    Attempts with unfolding start from the maps already found. Unfolding skips maps with a
    triangle that stays flat wherever its corners move: all three lie on one straight side,
    or two share one point, such as neighbouring cones on the same grid point. It ends after two rounds without

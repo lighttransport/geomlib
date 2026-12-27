@@ -320,7 +320,7 @@ static int part_seen(const fq_lattice *seen, const fq_lattice_map *m, size_t n)
     return 0;
 }
 
-#define FQ_PIN_MAX_FOLDS 8 /* folds above this are too slow to unfold with the loop held still */
+#define FQ_PIN_MAX_FOLDS 4 /* folds above this are too slow to unfold with the loop held still */
 
 /* Unfold a folded map keeping the points of the boundary loop where they are: they
  * decide how the rim is traced, and moving them loses corners. Only the inside moves. */

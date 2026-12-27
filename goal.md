@@ -473,3 +473,28 @@ down to a quarter of its edge; finer ones were fast already.
   edge between them can never open, so the map is no longer unfolded.
 - Open: with more quads per edge both cones would have room, and the quads could be better
   than those from pairing.
+
+## Open surfaces and the 408-hole corpus (2026-12-27)
+
+The lattice side-walk bug (a cone-to-cone side stopped on its first arc) had
+made every lattice search fail on strongly jagged holes and fall back to pairing.
+Fixed in `cc277d9`: over our 80 seeded random jagged holes, 12 quads were under a
+Jacobian of 0.2 (worst 0.024), now none (worst 0.214, mean deviation at most 8.5
+degrees). The same generator over 408 seeds leaves 6 (worst 0.049, all pairing
+fallbacks), 25 with a quad whose corner measure is at most 0.2, 187 above the
+gap limit, 105 below the cover limit and 2 over the count-ratio limit.
+
+- The pinned-unfold attempt ran on an eight-fold map of `four-round-holes` that
+  never opened (9 rounds, 600 iterations each), taking 6.9 s where its earlier
+  map took 0.36 s. Capping pinned unfold at four folds (`FQ_PIN_MAX_FOLDS` 4;
+  `torus-hole`'s map has four folds and opens in 32 iterations) restores 0.36 s
+  and leaves all 46 open sweep rows bit-identical.
+- Negative: also requiring a dent-free result to end the plan search (as
+  `part_try_maps` does per map) reduced dented inputs from 25 to 11 of 408 (5 to
+  1 of 80), but moved random-jagged seed 49 from gap 0.14, which passes, to 0.16,
+  above its 0.15 test gate. Reverted; the per-map dent gate stays.
+
+Steps 1-4 and 6 of the 2026-12-26 plan were already landed before this session
+(needle closest point `57781a9`, CGLS scale invariance `867bb45`, CDT lined-up
+rows `89645b2`, refine2d inside polygon `c3a6765`, DISTORTION charts `016d45d`)
+and pass their tests; the 100k lined-up CDT still builds in 1.40 s.
