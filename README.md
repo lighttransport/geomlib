@@ -498,6 +498,10 @@ checked specifications:
   `E' = 2E + 3T`, `B' = 2B`, `χ` unchanged), the refine loop reaching 128 triangles
   within four steps, the `geomlib_quadmesh_validate` verdict, and the `part_pairing`
   direct and ALL_QUAD acceptance rules with the Moebius and octahedron witnesses.
+- `GeomLibFormal/LatticeSelect.lean` — lattice candidate selection: the sign and
+  shortfall of `lattice_short`, negation of the side forms (`z` and `-z` are the same
+  grid), and `lattice_keep` keeping the list sorted, duplicate-free up to sign and
+  capped, seating roomy candidates and dropping full-list ones.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.

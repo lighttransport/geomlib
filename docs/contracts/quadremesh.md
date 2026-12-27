@@ -361,6 +361,27 @@ and a tetrahedron; `test_validate_accept` checks the validate verdicts on a squa
 unoriented seam, a collapsed quad, the Moebius strip and the octahedron, and the two
 acceptance rules.
 
+`formal/GeomLibFormal/LatticeSelect.lean` models the candidate bookkeeping of
+`lattice_short` and `lattice_keep`:
+
+- `signOf`, `shortSum` — `lattice_short`: the sign makes the loop-length total
+  non-negative (`signOf_mul_self`, `signOf_neg`); the shortfall sum is non-negative
+  and zero exactly when every side reaches its minimum (`shortSum_nonneg`,
+  `shortSum_eq_zero_iff` with `ZipGe`); flipping the lattice point flips every side
+  and keeps the shortfall (`shortSum_neg`, `shortSum_neg_sign`);
+- `dot`, `negL` — side forms: `z` and `-z` negate every side length and keep their
+  absolute values (`dot_negL_left`, `dot_negL_both`, `iabs_dot_negL`);
+- `keep` — `lattice_keep`: a candidate that is the same grid as a kept one
+  (`sameGrid`, reflexive, symmetric) is dropped (`keep_dup`); otherwise it goes after
+  the last entry of no larger cost (`insPos`) and the list is capped:
+  `keep_length_le` (cap), `keep_sorted` (best first, `SortedCost`), `keep_nodup`
+  (no two entries the same grid, `dupFree`), `keep_keeps_new` (a candidate whose
+  insertion index is below the cap is kept) and `keep_grows_when_room` (a roomy new
+  candidate adds one entry).
+
+`test_lattice_select` runs the lattice search on the torus-hole fixture as an open
+part: 1..8 maps, a conformal plane, and the maps ordered best first by cost.
+
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
 Moebius counts, the counting identities and octagon bound on real outputs (8 rim

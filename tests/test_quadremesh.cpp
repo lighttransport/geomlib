@@ -2632,6 +2632,93 @@ static void test_rim_snap_rules(void)
     geomlib_trimesh_free(&m);
 }
 
+static void test_lattice_select(void)
+{
+    /* The sweep's torus-hole fixture; the lattice search runs exactly as an open part
+     * does, without refining first since it already has 1572 triangles. */
+    const int nu = 40, nv = 20;
+    geomlib_trimesh tor = {};
+    geomlib_trimesh_init(&tor, (size_t)(nu * nv), (size_t)(nu * nv * 2));
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            double u = 2.0 * 3.14159265358979323846 * i / nu;
+            double v = 2.0 * 3.14159265358979323846 * j / nv, r = 0.4;
+            geomlib_trimesh_add_vertex(&tor,
+                geomlib_vec3_create((float)((1 + r * std::cos(v)) * std::cos(u)), (float)(r * std::sin(v)),
+                                    (float)((1 + r * std::cos(v)) * std::sin(u))), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            uint32_t a = (uint32_t)(i * nv + j), b = (uint32_t)(i * nv + (j + 1) % nv);
+            uint32_t c = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv), d = (uint32_t)(((i + 1) % nu) * nv + j);
+            geomlib_trimesh_add_triangle(&tor, a, b, c);
+            geomlib_trimesh_add_triangle(&tor, a, c, d);
+        }
+    geomlib_trimesh m = {};
+    geomlib_trimesh_init(&m, tor.vertex_count, tor.triangle_count);
+    std::vector<uint32_t> id(tor.vertex_count, UINT32_MAX);
+    const geomlib_vec3 hole = geomlib_vec3_create(1.4f, 0.0f, 0.0f);
+    for (size_t t = 0; t < tor.triangle_count; ++t) {
+        const uint32_t *f = &tor.indices[3 * t];
+        geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(tor.vertices[f[0]], tor.vertices[f[1]]),
+                                                           tor.vertices[f[2]]), 1.0f / 3.0f);
+        if (geomlib_vec3_length(geomlib_vec3_sub(c, hole)) < 0.35f) continue;
+        uint32_t v[3];
+        for (int k = 0; k < 3; ++k) {
+            if (id[f[k]] == UINT32_MAX) {
+                id[f[k]] = (uint32_t)m.vertex_count;
+                geomlib_trimesh_add_vertex(&m, tor.vertices[f[k]], NULL, NULL);
+            }
+            v[k] = id[f[k]];
+        }
+        geomlib_trimesh_add_triangle(&m, v[0], v[1], v[2]);
+    }
+    geomlib_trimesh_free(&tor);
+
+    double elen = 0.0, area = 0.0;
+    for (size_t t = 0; t < m.triangle_count; ++t) {
+        const uint32_t *f = &m.indices[3 * t];
+        for (int k = 0; k < 3; ++k)
+            elen += (double)geomlib_vec3_length(geomlib_vec3_sub(m.vertices[f[k]], m.vertices[f[(k + 1) % 3]]));
+        area += 0.5 * (double)geomlib_vec3_length(geomlib_vec3_cross(
+            geomlib_vec3_sub(m.vertices[f[1]], m.vertices[f[0]]),
+            geomlib_vec3_sub(m.vertices[f[2]], m.vertices[f[0]])));
+    }
+    const double quad = elen / (3.0 * (double)m.triangle_count);
+    const double want = area / (quad * quad);
+    check(m.triangle_count >= 128, "lattice: torus-hole needs no refine step");
+
+    geomlib_trimesh work = {};
+    int rc = geomlib_fq_split_bridges(&m, &work);
+    fq_boundary bd;
+    std::memset(&bd, 0, sizeof bd);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&work, quad, FQ_CORNERS_JOINT, &bd);
+    std::vector<int32_t> cones(work.vertex_count, 0);
+    size_t ncone = 0, nseam = 0, np = 0;
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_open_cones(&work, &bd, cones.data(), &ncone);
+    uint32_t *seams = NULL, *orig = NULL;
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_open_cut(&work, &bd, cones.data(), &seams, &nseam);
+    geomlib_trimesh cut = {};
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_mesh(&work, seams, nseam, &cut, &orig);
+    fq_seam_pair *pairs = NULL;
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_build_seam_pairs(&cut, orig, seams, nseam, &pairs, &np);
+    fq_lattice lat;
+    std::memset(&lat, 0, sizeof lat);
+    if (rc == GEOMLIB_MESH_SUCCESS)
+        rc = geomlib_fq_lattice_maps(&work, &cut, orig, cones.data(), pairs, np, &bd, NULL, want, 1, 8, &lat);
+    check(rc == GEOMLIB_MESH_SUCCESS && np == nseam && lat.count >= 1 && lat.count <= 8,
+          "lattice: torus-hole gives 1..8 maps");
+    check(lat.conformal > 0.0 && lat.dim > 0, "lattice: maps exist only with a conformal plane");
+    bool ordered = true;
+    for (size_t i = 1; i < lat.count; ++i)
+        ordered = ordered && lat.maps[i - 1].cost <= lat.maps[i].cost;
+    check(ordered, "lattice: maps are kept best first by cost");
+    geomlib_fq_lattice_free(&lat);
+    free(pairs); free(seams); free(orig);
+    geomlib_fq_boundary_free(&bd);
+    geomlib_trimesh_free(&cut); geomlib_trimesh_free(&work); geomlib_trimesh_free(&m);
+}
+
 static void test_quad_counting(void)
 {
     /* The sweep's disk-coarse octagon: 8 sides, 2 rings. */
@@ -3322,6 +3409,7 @@ int main(int argc, char **argv)
         test_refine_counts();
         test_validate_accept();
         test_rim_snap_rules();
+        test_lattice_select();
         test_odd_fan();
         test_cylinder_and_premesh();
         test_premesh_target();
