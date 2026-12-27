@@ -439,11 +439,15 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   chords in places; the two regression fixtures in the suite are from the passing ones
   (`gap` 0.08 and 0.14, `cover` 0.981 and 0.982). The same generator over 408 seeds
   leaves 6 with a quad under a scaled Jacobian of 0.2 (worst 0.049, all falling back to
-  pairing), 25 with a quad whose corner measure is at most 0.2, 187 above the gap
-  limit, 105 below the cover limit and 2 over the count-ratio limit. Requiring a
-  dent-free result to end the plan search (as `part_try_maps` already does per map)
-  reduced the dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14
-  to 0.16, above its 0.15 test gate; it was reverted.
+  pairing), 22 with a quad whose corner measure is at most 0.2, 187 above the gap
+  limit, 104 below the cover limit and 2 over the count-ratio limit. A clear folded
+  corner (`min_corner_jacobian < -0.02`, `FQ_OPEN_MIN_CORNER`) does not end the plan
+  search; it took the dented inputs from 25 to 22 of 408 and the cover failures from
+  105 to 104 without adding a flag (e.g. seed 41's corner went from -0.248 to 0.550),
+  while mild rim creases near -0.01 are still accepted. Requiring a fully dent-free
+  result to end the plan search (as `part_try_maps` already does per map) reduced the
+  dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14 to 0.16,
+  above its 0.15 test gate; it was reverted.
 - In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
   also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
   have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no

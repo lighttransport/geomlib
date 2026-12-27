@@ -30,6 +30,9 @@
 #define FQ_OPEN_MAX_REFINED 30000
 /* Open maps that are stretched more than this are not worth unfolding. */
 #define FQ_OPEN_MAX_EXCESS 0.3
+/* A clear folded corner (negative sine) is not accepted as a final result while other
+ * plans are left; mild creases at the rim are. */
+#define FQ_OPEN_MIN_CORNER (-0.02f)
 
 /* Move every vertex to the mean of the squares fitted to its quads. The best
  * square of a quad has its center and the mean of its half diagonals, each
@@ -690,7 +693,8 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
         }
         /* The first good result ends the search, even if a flat one scored better. */
         good = rc == GEOMLIB_MESH_SUCCESS &&
-               geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f;
+               geomlib_quadmesh_compute_stats(&q, &st) == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f &&
+               st.min_corner_jacobian > FQ_OPEN_MIN_CORNER;
         if (rc == GEOMLIB_MESH_SUCCESS && (good || score > best)) {
             geomlib_quadmesh_free(out);
             *out = q;

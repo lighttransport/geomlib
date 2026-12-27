@@ -498,3 +498,13 @@ Steps 1-4 and 6 of the 2026-12-26 plan were already landed before this session
 (needle closest point `57781a9`, CGLS scale invariance `867bb45`, CDT lined-up
 rows `89645b2`, refine2d inside polygon `c3a6765`, DISTORTION charts `016d45d`)
 and pass their tests; the 100k lined-up CDT still builds in 1.40 s.
+
+## Open-surface dent gate (2026-12-27)
+
+A clear folded corner (`min_corner_jacobian < -0.02`) no longer ends the open plan
+search; mild rim creases are still accepted. Over the 408 seeded jagged holes the
+dented inputs drop from 25 to 22 and cover failures from 105 to 104, with no new flags
+and no open-sweep change; seed 41 goes from corner -0.248, jacobian 0.324 to corner
+0.550, jacobian 0.479. Requiring `min_corner_jacobian > 0.2` at that stop (as
+`part_try_maps` does per map) had reduced dents to 11 but moved seed 49 from gap 0.14
+to 0.16 above its test gate, so the threshold stays at -0.02.

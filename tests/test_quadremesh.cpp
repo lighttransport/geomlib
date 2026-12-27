@@ -1702,6 +1702,17 @@ static void test_open_random_jagged(void)
     punch(&m, c, r);
     run_open_case("torus, random jagged hole two", &m);
     geomlib_trimesh_free(&m);
+    /* A clear folded corner at the rim sends the search on to the other plans. */
+    m = make_random_jagged_torus(41, &c, &r);
+    punch(&m, c, r);
+    geomlib_quadmesh q = {};
+    geomlib_quadmesh_stats st = {};
+    int rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f && st.min_corner_jacobian > 0.2f,
+          "open random jagged hole: a clear dent is not kept");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
