@@ -522,3 +522,8 @@ sweeps have no changed rows. Seeds 94, 188 and 221 rise from 0.119, 0.142 and 0.
   (2 low-Jacobian inputs, 20 dented) but moves the boundary enough to add gap flags
   187 -> 189 and cover flags 104 -> 106 (seed 168 gap 0.00 -> 0.74 and cover
   0.986 -> 0.974; seed 383 cover 0.983 -> 0.977). Reverted; boundary stays locked.
+
+Interior corner moves (`part_open_corners` with boundary fixed) then lift seeds
+168 and 266 above the gate (0.142 -> 0.387, 0.188 -> 0.364): the 408 corpus has 1
+low-Jacobian input left (seed 383, 0.049, collapsed rim corner) and 20 dented, with
+gap/cover/ratio unchanged; max mean deviation 13.1 degrees.

@@ -1722,6 +1722,15 @@ static void test_open_random_jagged(void)
           "open random jagged hole: pairing fallback quads are improved");
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
+    /* Flat quads after smoothing: interior corner moves open them further. */
+    m = make_random_jagged_torus(168, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f,
+          "open random jagged hole: interior corner moves finish the fallback");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
