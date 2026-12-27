@@ -518,3 +518,7 @@ is higher. Over the 408 seeded jagged holes, low-Jacobian inputs drop from 6 to 
 inputs drop from 22 to 21, and gap/cover/ratio counts are unchanged; open and closed
 sweeps have no changed rows. Seeds 94, 188 and 221 rise from 0.119, 0.142 and 0.115 to
 0.225, 0.273 and 0.268; seeds 168, 266 and 383 stay under 0.2 (0.142, 0.188, 0.049).
+- Negative: also trying relaxation with the boundary free lifts seed 266 to 0.220
+  (2 low-Jacobian inputs, 20 dented) but moves the boundary enough to add gap flags
+  187 -> 189 and cover flags 104 -> 106 (seed 168 gap 0.00 -> 0.74 and cover
+  0.986 -> 0.974; seed 383 cover 0.983 -> 0.977). Reverted; boundary stays locked.

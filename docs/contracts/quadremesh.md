@@ -449,7 +449,10 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   vertices locked and the best one kept when its Jacobian is higher; that lifts the
   three pairing fallbacks above the gate (seeds 94, 188, 221; worst quad at 0.225,
   0.273 and 0.268) and improves the other three (maximum mean deviation drops from
-  18.3 to 13.1 degrees), without changing any sweep row. Requiring a fully dent-free
+  18.3 to 13.1 degrees), without changing any sweep row. Letting the boundary move
+  too lifts seed 266 above the gate (2 low-Jacobian inputs, 20 dented) but adds two
+  gap and two cover failures on the corpus (seed 168 loses its zero gap, seed 383
+  its cover), so the boundary stays locked. Requiring a fully dent-free
   result to end the plan search (as `part_try_maps` already does per map) reduced the
   dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14 to 0.16,
   above its 0.15 test gate; it was reverted.
