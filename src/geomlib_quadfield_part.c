@@ -612,6 +612,107 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
     return rc;
 }
 
+/* Boundary vertices of a quad mesh: an edge that appears once marks both ends. */
+static uint8_t *part_boundary_vertices(const geomlib_quadmesh *q)
+{
+    size_t n = q->quad_count * 4 + q->triangle_count * 3, i, k = 0;
+    qm_corner *cs = (qm_corner *)malloc((n ? n : 1) * sizeof(qm_corner));
+    uint8_t *boundary = (uint8_t *)calloc(q->vertex_count ? q->vertex_count : 1, 1);
+    if (!cs || !boundary) { free(cs); free(boundary); return NULL; }
+    for (i = 0; i < q->quad_count; ++i) {
+        size_t e;
+        for (e = 0; e < 4; ++e) {
+            uint32_t a = q->quads[4 * i + e], b = q->quads[4 * i + (e + 1) % 4];
+            cs[k].a = a < b ? a : b;
+            cs[k].b = a < b ? b : a;
+            cs[k].face = 1;
+            ++k;
+        }
+    }
+    for (i = 0; i < q->triangle_count; ++i) {
+        size_t e;
+        for (e = 0; e < 3; ++e) {
+            uint32_t a = q->triangles[3 * i + e], b = q->triangles[3 * i + (e + 1) % 3];
+            cs[k].a = a < b ? a : b;
+            cs[k].b = a < b ? b : a;
+            cs[k].face = 1;
+            ++k;
+        }
+    }
+    geomlib_qm_sort_corners(cs, n);
+    for (i = 0; i < n;) {
+        size_t j = i + 1;
+        while (j < n && cs[j].a == cs[i].a && cs[j].b == cs[i].b) ++j;
+        if (j == i + 1) {
+            boundary[cs[i].a] = 1;
+            boundary[cs[i].b] = 1;
+        }
+        i = j;
+    }
+    free(cs);
+    return boundary;
+}
+
+static geomlib_quadmesh part_clone_mesh(const geomlib_quadmesh *q)
+{
+    geomlib_quadmesh c = {0};
+    size_t vn = q->vertex_count, qn = q->quad_count, tn = q->triangle_count;
+    c.vertex_count = vn;
+    c.quad_count = qn;
+    c.triangle_count = tn;
+    if (vn) c.vertices = (geomlib_vec3 *)malloc(vn * sizeof(geomlib_vec3));
+    if (qn) c.quads = (uint32_t *)malloc(qn * 4 * sizeof(uint32_t));
+    if (tn) c.triangles = (uint32_t *)malloc(tn * 3 * sizeof(uint32_t));
+    if ((vn && !c.vertices) || (qn && !c.quads) || (tn && !c.triangles)) {
+        geomlib_quadmesh_free(&c);
+        memset(&c, 0, sizeof(c));
+        return c;
+    }
+    if (vn) memcpy(c.vertices, q->vertices, vn * sizeof(geomlib_vec3));
+    if (qn) memcpy(c.quads, q->quads, qn * 4 * sizeof(uint32_t));
+    if (tn) memcpy(c.triangles, q->triangles, tn * 3 * sizeof(uint32_t));
+    return c;
+}
+
+/* A pairing fallback can leave a few thin quads. Extra Laplacian steps with the
+ * boundary held still often lift their Jacobian; keep them when they do. */
+static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_params *p,
+                              const geomlib_accel *acc)
+{
+    static const int steps[] = {2, 5, 10, 15};
+    geomlib_quadmesh_stats st, best_st;
+    geomlib_quadmesh best = {0};
+    uint8_t *locked;
+    float base;
+    size_t i;
+    if (q->quad_count == 0 || p->smoothing_iterations <= 0) return;
+    if (geomlib_quadmesh_compute_stats(q, &st) != GEOMLIB_MESH_SUCCESS ||
+        st.min_scaled_jacobian > 0.2f)
+        return;
+    locked = part_boundary_vertices(q);
+    if (!locked) return;
+    base = st.min_scaled_jacobian;
+    best_st = st;
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        geomlib_quadmesh cand = part_clone_mesh(q);
+        if (!cand.vertices) continue;
+        geomlib_qm_relax(&cand, locked, steps[i], 0, p->project_to_surface ? acc : NULL);
+        if (geomlib_quadmesh_compute_stats(&cand, &best_st) == GEOMLIB_MESH_SUCCESS &&
+            best_st.min_scaled_jacobian > base) {
+            geomlib_quadmesh_free(&best);
+            best = cand;
+            base = best_st.min_scaled_jacobian;
+        } else {
+            geomlib_quadmesh_free(&cand);
+        }
+    }
+    free(locked);
+    if (best.vertices) {
+        geomlib_quadmesh_free(q);
+        *q = best;
+    }
+}
+
 static double part_area(const geomlib_trimesh *part)
 {
     double area = 0.0;
@@ -714,6 +815,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     for (k = 0; k < PLANS; ++k) open_setup_free(&setup[k]);
     if (rc != GEOMLIB_MESH_ERROR_MEMORY)
         rc = out->quad_count ? GEOMLIB_MESH_SUCCESS : part_pairing(part, quad, p, 0, !two_sided, out);
+    if (rc == GEOMLIB_MESH_SUCCESS && out->quad_count) part_improve_open(out, p, acc);
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);

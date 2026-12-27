@@ -1713,6 +1713,15 @@ static void test_open_random_jagged(void)
           "open random jagged hole: a clear dent is not kept");
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
+    /* Pairing fallback: extra boundary-locked smoothing lifts the thin quads. */
+    m = make_random_jagged_torus(94, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f && st.mean_angle_deviation < 15.0f,
+          "open random jagged hole: pairing fallback quads are improved");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a

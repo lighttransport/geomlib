@@ -508,3 +508,13 @@ and no open-sweep change; seed 41 goes from corner -0.248, jacobian 0.324 to cor
 0.550, jacobian 0.479. Requiring `min_corner_jacobian > 0.2` at that stop (as
 `part_try_maps` does per map) had reduced dents to 11 but moved seed 49 from gap 0.14
 to 0.16 above its test gate, so the threshold stays at -0.02.
+
+## Open-surface fallback polish (2026-12-27)
+
+Results with a quad under a scaled Jacobian of 0.2 get extra Laplacian steps (2, 5,
+10, 15) with boundary vertices locked, keeping the best candidate when its Jacobian
+is higher. Over the 408 seeded jagged holes, low-Jacobian inputs drop from 6 to 3
+(worst 0.049; their maximum mean deviation drops from 18.3 to 13.1 degrees), dented
+inputs drop from 22 to 21, and gap/cover/ratio counts are unchanged; open and closed
+sweeps have no changed rows. Seeds 94, 188 and 221 rise from 0.119, 0.142 and 0.115 to
+0.225, 0.273 and 0.268; seeds 168, 266 and 383 stay under 0.2 (0.142, 0.188, 0.049).
