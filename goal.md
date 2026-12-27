@@ -524,7 +524,7 @@ sweeps have no changed rows. Seeds 94, 188 and 221 rise from 0.119, 0.142 and 0.
   0.986 -> 0.974; seed 383 cover 0.983 -> 0.977). Reverted; boundary stays locked.
 
 Interior corner moves (`part_open_corners` with boundary fixed) then lift seeds
-168 and 266 above the gate (0.142 -> 0.387, 0.188 -> 0.364): the 408 corpus has 1
+168 and 266 above the gate (0.142 -> 0.387, 0.188 -> 0.364): the 408 corpus had 1
 low-Jacobian input left (seed 383, 0.049, collapsed rim corner) and 20 dented, with
 gap/cover/ratio unchanged; max mean deviation 13.1 degrees.
 
@@ -535,5 +535,14 @@ gap/cover/ratio unchanged; max mean deviation 13.1 degrees.
   0.2 (gap 186, cover 105, 1 low-jac, 18 dented). A guarded rerun compared after the
   boundary-locked Laplacian still picks guarded maps for seeds 139 and 367 whose
   unguarded results improve more (seed 139: 0.304 and gap 0.13 vs 0.269 and gap 1.29;
-  seed 367: cover 0.975 vs gap 0.76). Reverted; seed 383 stays the one low-Jacobian
-  residual.
+  seed 367: cover 0.975 vs gap 0.76). Reverted.
+
+## Collapsed rim boundary edge (2026-12-28)
+
+A boundary edge under 0.05 quad is treated as collapsed onto a rim corner: the free
+endpoint is moved along its rim edge to 0.2 quad, then interior corner moves run with
+the rim fixed; the move is kept only when the minimum scaled Jacobian clears 0.2 and
+the corner measure does not fall. Seed 383 goes from Jacobian 0.049, corner -0.050 to
+0.208, 0.022. Over 408 seeds: 0 low-Jacobian inputs (worst 0.208), 20 dented (worst
+corner -0.327), gap/cover/ratio still 187/104/2, max mean deviation 13.1 degrees;
+open/closed sweeps still have 0 changed rows and seed 49 is unchanged.

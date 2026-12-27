@@ -1687,9 +1687,9 @@ static geomlib_trimesh make_random_jagged_torus(int which, geomlib_vec3 *centre,
     return m;
 }
 
-/* Two seeded random jagged holes from a sweep over 80. Before cone-to-cone sides were
- * walked to the next cone, both fell back to pairing with a quad under the 0.2
- * Jacobian gate. */
+/* Seeded random jagged holes from a sweep over 80 (and seed 383 from the 408-seed
+ * corpus). Before cone-to-cone sides were walked to the next cone, both fell back to
+ * pairing with a quad under the 0.2 Jacobian gate. */
 static void test_open_random_jagged(void)
 {
     geomlib_vec3 c;
@@ -1729,6 +1729,15 @@ static void test_open_random_jagged(void)
     if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
     check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f,
           "open random jagged hole: interior corner moves finish the fallback");
+    geomlib_quadmesh_free(&q);
+    geomlib_trimesh_free(&m);
+    /* Two rim vertices collapsed onto one corner; the free one moves along its edge. */
+    m = make_random_jagged_torus(383, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f,
+          "open random jagged hole: a collapsed rim edge is separated");
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
 }

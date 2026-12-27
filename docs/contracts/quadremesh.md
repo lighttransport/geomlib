@@ -438,10 +438,9 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   34 and covers less than 0.98 of the surface on 20, as jagged rim corners are traced by
   chords in places; the two regression fixtures in the suite are from the passing ones
   (`gap` 0.08 and 0.14, `cover` 0.981 and 0.982). The same generator over 408 seeds
-  leaves 1 with a quad under a scaled Jacobian of 0.2 (worst 0.049; seed 383, whose
-  boundary corner collapsed onto one rim vertex), 20 with a quad whose corner measure
-  is at most 0.2, 187 above the gap limit, 104 below the cover limit and 2 over the
-  count-ratio limit. A clear folded
+  leaves 0 with a quad under a scaled Jacobian of 0.2 (worst 0.208), 20 with a quad
+  whose corner measure is at most 0.2 (worst -0.327), 187 above the gap limit, 104
+  below the cover limit and 2 over the count-ratio limit. A clear folded
   corner (`min_corner_jacobian < -0.02`, `FQ_OPEN_MIN_CORNER`) does not end the plan
   search; it took the dented inputs from 25 to 22 of 408 and the cover failures from
   105 to 104 without adding a flag (e.g. seed 41's corner went from -0.248 to 0.550),
@@ -453,25 +452,24 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   18.3 to 13.1 degrees), without changing any sweep row. Interior corner moves
   (`part_open_corners` with the boundary held fixed) then open the two remaining flat
   pairing results (seeds 168 and 266, worst quad 0.142 -> 0.387 and 0.188 -> 0.364)
-  and one of the other low dents; the corpus is down to one low-Jacobian input (seed
-  383, whose rim corner collapsed two adjacent boundary vertices onto one input
-  vertex 0.003 apart) and 20 dented inputs. Letting the boundary move in the Laplacian choice adds gap
-  and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974; seed 383
-  cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully dent-free
-  result to end the plan search (as `part_try_maps` already does per map) reduced the
-  dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14 to 0.16,
-  above its 0.15 test gate; it was reverted. Guards against boundary vertices moving
-  onto each other during the corner moves (minimum boundary spacing 0.125, 0.2 or 0.25
-  of a quad) lift seed 383's Jacobian from 0.049 to 0.154, 0.238 or 0.238, but at
-  0.2-0.25 they also raise seed 49's gap from 0.14 to 0.16 (above its test gate) and
-  add gap/cover flags on the 408 corpus (gap 187 -> 190, cover 104 -> 108), while at
-  0.125 seed 383 stays under the Jacobian gate and the corpus has gap 186, cover 105,
-  1 low-Jacobian and 18 dented inputs. Tried next: keeping only the guarded pass when
-  it raises Jacobian over the boundary-locked Laplacian result; that still chose a
-  guarded map for seeds 139 and 367 whose unguarded result the fallback polish lifted
-  higher (seed 139: unguarded 0.304 with gap 0.13 vs guarded 0.269 with gap 1.29;
-  seed 367: unguarded cover 0.975 vs guarded gap 0.76), so it was reverted too; seed
-  383's collapsed rim corner is left as a documented residual.
+  and one of the other low dents. A boundary edge shorter than 0.05 quad is next
+  treated as collapsed onto a rim corner: the free endpoint moves along its rim edge
+  to a separation of 0.2 quad, and interior corner moves run once more with the rim
+  held fixed (the move is kept only when the resulting minimum scaled Jacobian clears
+  0.2 and the corner measure does not drop). Seed 383 goes from Jacobian 0.049 and
+  corner -0.050 to 0.208 and 0.022; the corpus now has 0 low-Jacobian inputs, 20 dented,
+  and unchanged gap/cover/ratio counts. Letting the boundary move in the Laplacian
+  choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
+  seed 383 cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully
+  dent-free result to end the plan search (as `part_try_maps` already does per map)
+  reduced the dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14
+  to 0.16, above its 0.15 test gate; it was reverted. Guards against boundary vertices
+  moving onto each other during the corner moves (minimum boundary spacing 0.125, 0.2
+  or 0.25 of a quad) were also tried and reverted: 0.2-0.25 pushed seed 49's gap from
+  0.14 to 0.16 and added gap/cover flags on the 408 corpus, while 0.125 kept seed 383
+  under the Jacobian gate; applying the guard as a retry after the boundary-locked
+  Laplacian still chose guarded maps for seeds 139 and 367 whose unguarded results
+  improved more. The narrower post-polish rule above avoids those regressions.
 - In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
   also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
   have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no

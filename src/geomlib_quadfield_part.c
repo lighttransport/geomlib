@@ -33,6 +33,12 @@
 /* A clear folded corner (negative sine) is not accepted as a final result while other
  * plans are left; mild creases at the rim are. */
 #define FQ_OPEN_MIN_CORNER (-0.02f)
+/* A boundary edge under this fraction of a quad has collapsed onto a rim corner. */
+#define FQ_RIM_SHORT 0.05
+/* Distance to leave between the two vertices of such an edge, and the Jacobian the
+ * move must reach to be kept. */
+#define FQ_RIM_MIN_SEP 0.2
+static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad, int *changed);
 
 /* Move every vertex to the mean of the squares fitted to its quads. The best
  * square of a quad has its center and the mean of its half diagonals, each
@@ -291,14 +297,17 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
     for (snap = 1; snap >= 0 && rc == GEOMLIB_MESH_SUCCESS; --snap) {
         fq_rim rim;
         geomlib_quadmesh_stats st;
+        int sep = 0;
         memcpy(q->vertices, raw, bytes);
         rc = geomlib_fq_rim_init(&rim, work, bd, snap, q);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_polish(q, p, acc, &rim);
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_open_corners(q, acc, &rim, bd->quad);
+        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
+            rc = part_separate_rim(q, acc, &rim, bd->quad, &sep);
         geomlib_fq_rim_free(&rim);
         if (rc == GEOMLIB_MESH_SUCCESS && geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
             st.min_scaled_jacobian > 0.2f) {
-            if (!p->project_to_surface) break;
+            if (sep || !p->project_to_surface) break;
             {
                 double min_corner = 1.0;
                 size_t f;
@@ -354,6 +363,115 @@ static int part_unfold(const geomlib_trimesh *cut, const fq_lattice *lat, const 
     free(dof);
     free(off2);
     return rc;
+}
+
+/* Two vertices of a coarse boundary edge can project onto the same rim corner, leaving
+ * one sliver quad. Move the free one along its rim edge until the pair is apart. */
+static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad, int *moved)
+{
+    size_t n = 4 * q->quad_count, i, j;
+    qm_corner *c = (qm_corner *)malloc((n + 1) * sizeof(qm_corner));
+    double minsep = FQ_RIM_MIN_SEP * quad, small = FQ_RIM_SHORT * quad;
+    int pass;
+    *moved = 0;
+    if (!c) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (i = 0; i < n; ++i) {
+        uint32_t x = q->quads[i], y = q->quads[i % 4 == 3 ? i - 3 : i + 1];
+        c[i].a = x < y ? x : y;
+        c[i].b = x < y ? y : x;
+        c[i].face = (uint32_t)(i / 4);
+    }
+    geomlib_qm_sort_corners(c, n);
+    for (pass = 0; pass < 4; ++pass) {
+        int changed = 0;
+        for (i = 0; i < n; i = j) {
+            uint32_t a, b;
+            geomlib_quadmesh_stats st;
+            double base, best = -1e300;
+            geomlib_vec3 bestx = {0.0f, 0.0f, 0.0f};
+            int side, bw = -1;
+            for (j = i + 1; j < n && c[j].a == c[i].a && c[j].b == c[i].b; ++j) {}
+            if (j - i != 1) continue;
+            a = c[i].a; b = c[i].b;
+            if (rim->at[a] == SIZE_MAX || rim->at[b] == SIZE_MAX) continue;
+            if (!(geomlib_vec3_length(geomlib_vec3_sub(q->vertices[a], q->vertices[b])) < (float)small)) continue;
+            if (geomlib_quadmesh_compute_stats(q, &st) != GEOMLIB_MESH_SUCCESS) continue;
+            base = st.min_scaled_jacobian;
+            for (side = 0; side < 2; ++side) {
+                uint32_t w = side ? b : a, o = side ? a : b;
+                geomlib_vec3 A, B, dir, w0, old;
+                size_t k;
+                float len, bq, cq, disc, s, cand[6];
+                int nc = 0, ci;
+                if (rim->fixed[w]) continue;
+                k = rim->at[w];
+                A = rim->m->vertices[rim->b->vert[k]];
+                B = rim->m->vertices[rim->b->vert[geomlib_fq_rim_next(rim->b, k)]];
+                dir = geomlib_vec3_sub(B, A);
+                len = geomlib_vec3_length(dir);
+                if (!(len > 0.0f)) continue;
+                dir = geomlib_vec3_mul(dir, 1.0f / len);
+                w0 = geomlib_vec3_sub(q->vertices[o], A);
+                bq = geomlib_vec3_dot(w0, dir);
+                cq = geomlib_vec3_dot(w0, w0) - (float)(minsep * minsep);
+                disc = bq * bq - cq;
+                cand[nc++] = 0.0f;
+                cand[nc++] = len;
+                if (disc > 0.0f) {
+                    cand[nc++] = bq - sqrtf(disc);
+                    cand[nc++] = bq + sqrtf(disc);
+                }
+                cand[nc++] = geomlib_vec3_dot(geomlib_vec3_sub(q->vertices[w], A), dir);
+                old = q->vertices[w];
+                for (ci = 0; ci < nc; ++ci) {
+                    geomlib_vec3 p;
+                    double d;
+                    s = cand[ci];
+                    if (s < 0.0f) s = 0.0f;
+                    if (s > len) s = len;
+                    p = geomlib_vec3_add(A, geomlib_vec3_mul(dir, s));
+                    d = geomlib_vec3_length(geomlib_vec3_sub(p, q->vertices[o]));
+                    if (d < (double)minsep * 0.99) continue;
+                    q->vertices[w] = p;
+                    if (geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
+                        st.min_scaled_jacobian > best) {
+                        best = st.min_scaled_jacobian;
+                        bw = (int)w;
+                        bestx = p;
+                    }
+                }
+                q->vertices[w] = old;
+            }
+            if (bw >= 0 && best > base + 1e-5 && best > 0.2) {
+                q->vertices[bw] = bestx;
+                changed = 1;
+                *moved = 1;
+                break;
+            }
+        }
+        if (!changed) break;
+    }
+    free(c);
+    if (*moved) {
+        size_t v;
+        uint8_t *save = (uint8_t *)malloc(q->vertex_count + 1);
+        geomlib_vec3 *before = (geomlib_vec3 *)malloc((q->vertex_count + 1) * sizeof(geomlib_vec3));
+        geomlib_quadmesh_stats was, now;
+        if (save && before) {
+            memcpy(before, q->vertices, q->vertex_count * sizeof(geomlib_vec3));
+            geomlib_quadmesh_compute_stats(q, &was);
+            memcpy(save, rim->fixed, q->vertex_count);
+            for (v = 0; v < q->vertex_count; ++v) if (rim->at[v] != SIZE_MAX) rim->fixed[v] = 1;
+            part_open_corners(q, acc, rim, quad);
+            memcpy(rim->fixed, save, q->vertex_count);
+            if (geomlib_quadmesh_compute_stats(q, &now) != GEOMLIB_MESH_SUCCESS ||
+                now.min_scaled_jacobian <= 0.2f || now.min_corner_jacobian < was.min_corner_jacobian)
+                memcpy(q->vertices, before, q->vertex_count * sizeof(geomlib_vec3));
+        }
+        free(save);
+        free(before);
+    }
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 /* Take the quads of the first good map, else of the best one. `work` and `bd` are only
