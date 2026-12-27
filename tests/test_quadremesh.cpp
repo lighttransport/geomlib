@@ -13,6 +13,7 @@
 #include <geomlib/geomlib_distance.h>
 #include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
+#include <geomlib/geomlib_subdivision.h>
 #include "test_groups.h"
 #include <geomlib/geomlib_random.h>
 #include <geomlib/geomlib_repair.h>
@@ -2292,6 +2293,240 @@ static void test_closed_size_gates(void)
     }
 }
 
+/* Midpoint subdivision counts of Refine.lean: T' = 4T, V' = V + E,
+ * E' = 2E + 3T, B' = 2B, chi unchanged; part_refine's loop stops within four
+ * steps at FQ_PART_MIN_TRIANGLES = 128. */
+static void tri_edge_counts(const geomlib_trimesh *m, size_t *V, size_t *T, size_t *E,
+                            size_t *B, long *chi)
+{
+    std::map<std::pair<uint32_t, uint32_t>, int> occ;
+    for (size_t t = 0; t < m->triangle_count; ++t)
+        for (int e = 0; e < 3; ++e) {
+            uint32_t a = m->indices[3 * t + e], b = m->indices[3 * t + (e + 1) % 3];
+            occ[{std::min(a, b), std::max(a, b)}]++;
+        }
+    size_t bnd = 0;
+    for (const auto &kv : occ)
+        if (kv.second == 1) bnd++;
+    *V = m->vertex_count;
+    *T = m->triangle_count;
+    *E = occ.size();
+    *B = bnd;
+    *chi = (long)*V - (long)*E + (long)*T;
+}
+
+static void test_refine_counts(void)
+{
+    /* The sweep's octagon disc: 17 vertices, 24 triangles, 40 edges, 8 boundary edges. */
+    const int n = 8, rings = 2;
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, (size_t)(1 + n * rings), (size_t)(3 * n * (2 * rings - 1)));
+    geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(0, 0, 0), NULL, NULL);
+    for (int r = 1; r <= rings; ++r)
+        for (int i = 0; i < n; ++i) {
+            double a = 2.0 * 3.14159265358979323846 * i / n;
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create((float)((double)r / rings * std::cos(a)),
+                                    (float)((double)r / rings * std::sin(a)), 0.0f), NULL, NULL);
+        }
+    auto id = [n](int r, int i) { return (uint32_t)(1 + (r - 1) * n + i % n); };
+    for (int i = 0; i < n; ++i) {
+        geomlib_trimesh_add_triangle(&m, 0, id(1, i), id(1, i + 1));
+        geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i), id(2, i + 1));
+        geomlib_trimesh_add_triangle(&m, id(1, i), id(2, i + 1), id(1, i + 1));
+    }
+    size_t V, T, E, B;
+    long chi;
+    tri_edge_counts(&m, &V, &T, &E, &B, &chi);
+    check(V == 17 && T == 24 && E == 40 && B == 8 && chi == 1, "refine: octagon input counts");
+
+    geomlib_trimesh next = {};
+    check(geomlib_subdivide_midpoint(&m, &next) == GEOMLIB_MESH_SUCCESS, "refine: octagon level 1");
+    geomlib_trimesh_free(&m);
+    m = next;
+    next = {};
+    tri_edge_counts(&m, &V, &T, &E, &B, &chi);
+    check(V == 57 && T == 96 && E == 152 && B == 16 && chi == 1, "refine: octagon level 1 counts");
+
+    check(geomlib_subdivide_midpoint(&m, &next) == GEOMLIB_MESH_SUCCESS, "refine: octagon level 2");
+    geomlib_trimesh_free(&m);
+    m = next;
+    tri_edge_counts(&m, &V, &T, &E, &B, &chi);
+    check(V == 209 && T == 384 && E == 592 && B == 32 && chi == 1,
+          "refine: octagon level 2 counts");
+    check(T >= 128, "refine: 24 triangles pass 128 in two subdivisions");
+    geomlib_trimesh_free(&m);
+
+    /* A closed tetrahedron: 4 -> 16 -> 64 -> 256 triangles, three subdivisions. */
+    geomlib_trimesh tet;
+    geomlib_trimesh_init(&tet, 4, 4);
+    geomlib_trimesh_add_vertex(&tet, geomlib_vec3_create(1, 1, 1), NULL, NULL);
+    geomlib_trimesh_add_vertex(&tet, geomlib_vec3_create(1, -1, -1), NULL, NULL);
+    geomlib_trimesh_add_vertex(&tet, geomlib_vec3_create(-1, 1, -1), NULL, NULL);
+    geomlib_trimesh_add_vertex(&tet, geomlib_vec3_create(-1, -1, 1), NULL, NULL);
+    geomlib_trimesh_add_triangle(&tet, 0, 1, 2);
+    geomlib_trimesh_add_triangle(&tet, 0, 3, 1);
+    geomlib_trimesh_add_triangle(&tet, 0, 2, 3);
+    geomlib_trimesh_add_triangle(&tet, 1, 3, 2);
+    int steps = 0;
+    while (tet.triangle_count < 128 && steps < 8) {
+        next = {};
+        check(geomlib_subdivide_midpoint(&tet, &next) == GEOMLIB_MESH_SUCCESS, "refine: tetra subdivision");
+        geomlib_trimesh_free(&tet);
+        tet = next;
+        steps++;
+    }
+    tri_edge_counts(&tet, &V, &T, &E, &B, &chi);
+    check(steps == 3 && T == 256 && V == 130 && E == 384 && B == 0 && chi == 2,
+          "refine: 4 triangles pass 128 in three subdivisions");
+    geomlib_trimesh_free(&tet);
+}
+
+static bool direct_accepts(int verdict, bool manifold, size_t tri, double jac)
+{
+    return (verdict == GEOMLIB_MESH_SUCCESS ||
+            (verdict == GEOMLIB_MESH_ERROR_INVALID && manifold)) &&
+           tri == 0 && jac > 0.2;
+}
+
+static bool allquad_accepts(int verdict, bool one_sided, bool manifold, bool closed,
+                            size_t bnd, size_t tri, double jac)
+{
+    int v = (verdict == GEOMLIB_MESH_ERROR_INVALID && one_sided && manifold && jac > 1e-6f)
+                ? GEOMLIB_MESH_SUCCESS
+                : verdict;
+    return v == GEOMLIB_MESH_SUCCESS && !(closed && bnd != 0) && tri == 0;
+}
+
+/* Validate verdicts and the pairing acceptance rules of Refine.lean. */
+static void test_validate_accept(void)
+{
+    geomlib_quadmesh_stats st = {};
+    geomlib_quadmesh q = {};
+    const geomlib_vec3 sq[4] = {geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(1, 0, 0),
+                                geomlib_vec3_create(1, 1, 0), geomlib_vec3_create(0, 1, 0)};
+    const uint32_t q1[4] = {0, 1, 2, 3};
+    q.vertices = const_cast<geomlib_vec3 *>(sq);
+    q.vertex_count = 4;
+    q.quads = const_cast<uint32_t *>(q1);
+    q.quad_count = 1;
+    int vr = geomlib_quadmesh_validate(&q, &st);
+    check(vr == GEOMLIB_MESH_SUCCESS && st.is_manifold && st.is_oriented &&
+          st.min_scaled_jacobian > 1e-6f,
+          "validate: a square validates");
+    check(allquad_accepts(vr, false, st.is_manifold != 0, false, st.boundary_edges,
+                          q.triangle_count, st.min_scaled_jacobian),
+          "validate: the square passes the ALL_QUAD rule");
+
+    /* Two quads sharing edge 1-2 in the same direction: manifold but unoriented. */
+    const geomlib_vec3 two[6] = {geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(1, 0, 0),
+                                 geomlib_vec3_create(1, 1, 0), geomlib_vec3_create(0, 1, 0),
+                                 geomlib_vec3_create(2, 0, 0), geomlib_vec3_create(2, 1, 0)};
+    const uint32_t q2[8] = {0, 1, 2, 3, 1, 2, 5, 4};
+    q.vertices = const_cast<geomlib_vec3 *>(two);
+    q.vertex_count = 6;
+    q.quads = const_cast<uint32_t *>(q2);
+    q.quad_count = 2;
+    vr = geomlib_quadmesh_validate(&q, &st);
+    check(vr == GEOMLIB_MESH_ERROR_INVALID && st.is_manifold && !st.is_oriented &&
+          st.min_scaled_jacobian > 0.2f,
+          "validate: a same-direction seam is INVALID but manifold with Jacobian over 0.2");
+    check(direct_accepts(vr, st.is_manifold != 0, q.triangle_count, st.min_scaled_jacobian),
+          "validate: the direct rule accepts a manifold unoriented all-quad mesh");
+
+    /* A collapsed quad is DEGENERATE. */
+    const geomlib_vec3 dz[4] = {geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(0, 0, 0),
+                                geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(0, 0, 0)};
+    q.vertices = const_cast<geomlib_vec3 *>(dz);
+    q.vertex_count = 4;
+    q.quads = const_cast<uint32_t *>(q1);
+    q.quad_count = 1;
+    vr = geomlib_quadmesh_validate(&q, &st);
+    check(vr == GEOMLIB_MESH_ERROR_DEGENERATE && st.min_scaled_jacobian <= 1e-6f,
+          "validate: a collapsed quad is DEGENERATE");
+
+    /* The Moebius strip's output: INVALID, manifold, unoriented, Jacobian over 0.2. */
+    const float pi = 3.14159265358979f;
+    const int nu = 48, nv = 6;
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, 16, 16);
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j <= nv; ++j) {
+            float a = 2.0f * pi * (float)i / nu, w = 0.6f * ((float)j / nv - 0.5f),
+                  r = 1.0f + w * std::cos(0.5f * a);
+            geomlib_trimesh_add_vertex(&m, geomlib_vec3_create(r * std::cos(a), r * std::sin(a),
+                                                               w * std::sin(0.5f * a)), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            auto at = [&](int x, int y) { return (uint32_t)(x == nu ? nv - y : x * (nv + 1) + y); };
+            geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j), at(i + 1, j + 1));
+            geomlib_trimesh_add_triangle(&m, at(i, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+    geomlib_quadmesh out = {};
+    const int rc = geomlib_quadrangulate_field(&m, NULL, &out);
+    vr = geomlib_quadmesh_validate(&out, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && vr == GEOMLIB_MESH_ERROR_INVALID && st.is_manifold &&
+          !st.is_oriented && out.triangle_count == 0 && st.min_scaled_jacobian > 0.2f,
+          "validate: Moebius output is INVALID, manifold, unoriented, Jacobian over 0.2");
+    check(direct_accepts(vr, st.is_manifold != 0, out.triangle_count, st.min_scaled_jacobian),
+          "validate: Moebius output passes the direct pairing gate");
+    check(allquad_accepts(vr, true, st.is_manifold != 0, false, st.boundary_edges,
+                          out.triangle_count, st.min_scaled_jacobian),
+          "validate: Moebius output also passes the one-sided ALL_QUAD override");
+
+    /* The old ALL_QUAD attempt (target 2 * quad): Jacobian 0.0625, over 1e-6 but
+     * under the 0.2 direct gate. */
+    double elen = 0.0;
+    for (size_t t = 0; t < m.triangle_count; ++t)
+        for (int e = 0; e < 3; ++e)
+            elen += (double)geomlib_vec3_length(geomlib_vec3_sub(
+                m.vertices[m.indices[3 * t + e]], m.vertices[m.indices[3 * t + (e + 1) % 3]]));
+    const double quad = elen / (3.0 * (double)m.triangle_count);
+    geomlib_quadremesh_params p2 = geomlib_quadremesh_params_default();
+    p2.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+    p2.target_edge_length = (float)(2.0 * quad);
+    geomlib_quadmesh all = {};
+    geomlib_quadmesh_stats st2 = {};
+    const int rc2 = geomlib_remesh_to_quads(&m, &p2, &all);
+    const int vr2 = geomlib_quadmesh_validate(&all, &st2);
+    check(rc2 == GEOMLIB_MESH_SUCCESS && vr2 == GEOMLIB_MESH_ERROR_INVALID && st2.is_manifold &&
+          all.triangle_count == 0 && st2.min_scaled_jacobian > 1e-6f &&
+          st2.min_scaled_jacobian <= 0.2f,
+          "validate: Moebius ALL_QUAD output is over 1e-6 but under 0.2");
+    check(!direct_accepts(vr2, st2.is_manifold != 0, all.triangle_count, st2.min_scaled_jacobian) &&
+          allquad_accepts(vr2, true, st2.is_manifold != 0, false, st2.boundary_edges,
+                          all.triangle_count, st2.min_scaled_jacobian),
+          "validate: ALL_QUAD override accepts it while the direct gate does not");
+    geomlib_quadmesh_free(&out);
+    geomlib_quadmesh_free(&all);
+    geomlib_trimesh_free(&m);
+
+    /* The closed octahedron's output validates and passes the closed ALL_QUAD rule. */
+    const geomlib_vec3 ov[6] = {geomlib_vec3_create(1, 0, 0), geomlib_vec3_create(0, 1, 0),
+                                geomlib_vec3_create(-1, 0, 0), geomlib_vec3_create(0, -1, 0),
+                                geomlib_vec3_create(0, 0, 1), geomlib_vec3_create(0, 0, -1)};
+    const uint32_t of[24] = {0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4,
+                             1, 0, 5, 2, 1, 5, 3, 2, 5, 0, 3, 5};
+    geomlib_trimesh om = {};
+    om.vertices = const_cast<geomlib_vec3 *>(ov);
+    om.vertex_count = 6;
+    om.indices = const_cast<uint32_t *>(of);
+    om.triangle_count = 8;
+    geomlib_quadremesh_params p3 = geomlib_quadremesh_params_default();
+    geomlib_quadmesh oq = {};
+    geomlib_quadmesh_stats st3 = {};
+    const int rc3 = geomlib_quadrangulate_field(&om, &p3, &oq);
+    const int vr3 = geomlib_quadmesh_validate(&oq, &st3);
+    check(rc3 == GEOMLIB_MESH_SUCCESS && vr3 == GEOMLIB_MESH_SUCCESS && st3.is_manifold &&
+          st3.is_oriented && st3.min_scaled_jacobian > 1e-6f,
+          "validate: octahedron output validates");
+    check(allquad_accepts(vr3, false, st3.is_manifold != 0, true, st3.boundary_edges,
+                          oq.triangle_count, st3.min_scaled_jacobian),
+          "validate: octahedron output passes the closed ALL_QUAD rule");
+    geomlib_quadmesh_free(&oq);
+}
+
 static void test_rim_snap_rules(void)
 {
     const int nu = 40, nv = 20;
@@ -3084,6 +3319,8 @@ int main(int argc, char **argv)
         test_quad_counting();
         test_valence_identities();
         test_closed_size_gates();
+        test_refine_counts();
+        test_validate_accept();
         test_rim_snap_rules();
         test_odd_fan();
         test_cylinder_and_premesh();

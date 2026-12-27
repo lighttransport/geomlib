@@ -332,6 +332,35 @@ gates:
 minimum quad degree, `want` bounds, the failing size gate, the tetrahedron's angle
 multiset and its 15° mean deviation.
 
+`formal/GeomLibFormal/Refine.lean` models midpoint subdivision, the refine loop,
+`geomlib_quadmesh_validate` and the acceptance rules of `part_pairing`:
+
+- `midpoint_counts` — `T' = 4T`, `V' = V + E`, `E' = 2E + 3T`, `B' = 2B` keeps `χ`;
+  `after`, `after_pos`, `after_grows`, `refine_reaches`, `refine_stops_within_four` —
+  `T → 4T` grows strictly and four steps take any non-empty mesh past
+  `FQ_PART_MIN_TRIANGLES = 128`; measured `octagon_subdivide_level1/2`
+  (`17, 24, 40, 8 → 57, 96, 152, 16 → 209, 384, 592, 32`), `octagon_refine_steps` (2)
+  and `tetra_refine_steps` (3);
+- `validateVerdict` — SUCCESS (0) iff there are faces, the mesh is manifold and
+  oriented and the smallest scaled Jacobian exceeds `1e-6` (`validate_success_iff`,
+  `validate_success`, `validate_manifold_of_success`, `validate_oriented_of_success`);
+  empty, unoriented and collapsed meshes give INVALID (2) or DEGENERATE (3); measured
+  `validate_square`, `validate_unoriented`, `validate_degenerate`, `moebius_validate`,
+  `octahedron_validate`;
+- `directAccepts` and `allQuadAccepts` — the one-sided direct attempt needs all quads,
+  Jacobian above `0.2` and validation SUCCESS or INVALID on a manifold mesh; the
+  ALL_QUAD attempts accept the weak `1e-6` one-sided override, reject a boundary on a
+  closed part and reject triangles; `direct_requires_no_triangles`,
+  `direct_jacobian_above_override`, `allquad_closed_rejects_boundary`,
+  `direct_implies_allquad`; measured `moebius_direct_accepts` (verdict INVALID,
+  Jacobian 0.704), `moebius_allquad_weaker` (Jacobian 0.0625 passes `1e-6`, fails the
+  `0.2` direct gate) and `octahedron_allquad_accepts`.
+
+`test_refine_counts` checks the subdivision counts and the loop bound on the octagon
+and a tetrahedron; `test_validate_accept` checks the validate verdicts on a square, an
+unoriented seam, a collapsed quad, the Moebius strip and the octahedron, and the two
+acceptance rules.
+
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
 Moebius counts, the counting identities and octagon bound on real outputs (8 rim

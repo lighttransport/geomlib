@@ -494,6 +494,10 @@ checked specifications:
   six quads when every degree is ≥ 3, the `want` of the tetrahedron (√3) and
   octahedron (2√3) in integer squares, their size gates failing for any such
   quadrangulation, and the tetrahedron split's exact 15° mean angle deviation.
+- `GeomLibFormal/Refine.lean` — midpoint subdivision counts (`T' = 4T`, `V' = V + E`,
+  `E' = 2E + 3T`, `B' = 2B`, `χ` unchanged), the refine loop reaching 128 triangles
+  within four steps, the `geomlib_quadmesh_validate` verdict, and the `part_pairing`
+  direct and ALL_QUAD acceptance rules with the Moebius and octahedron witnesses.
 - `GeomLibFormal/TangentSpace.lean` — UV-gradient tangent algebra, cyclic/mirror
   determinants, Gram-Schmidt orthogonality, parallel characterization, fallback
   frame non-degeneracy, handedness fixtures and permutation-invariant sums.
