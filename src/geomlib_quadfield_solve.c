@@ -361,9 +361,10 @@ static int fq_unfold_pinned(const geomlib_trimesh *cut, const int *var, const in
 }
 
 /* Unfolding gives up after two rounds without fewer folds in which the worst triangle is
- * flat, or would need more than so many rounds to open. */
+ * flat, or when the progress is too slow to open in a few rounds. */
 #define FQ_UNFOLD_FLAT 0.01 /* area against that of the median triangle */
 #define FQ_UNFOLD_ROUNDS 12
+#define FQ_UNFOLD_MAX_ROUNDS 12 /* maps that open do so within a few rounds */
 
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
                       const int *dof, const double *off, double *uv, size_t *folds)
@@ -420,7 +421,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     }
     E = fq_unfold_eval(&c, z, NULL, 0.0, 0.0, scale, &mind, &flips);
     fewest = flips;
-    for (st = 0; st < 40 && flips > 0 && nvar > 0; ++st) {
+    for (st = 0; st < FQ_UNFOLD_MAX_ROUNDS && flips > 0 && nvar > 0; ++st) {
         double dn = mind / scale, C = fmax(-dn + margin * fmax(0.01, fabs(dn)), 1e-4);
         double e0 = E, m0 = mind;
         fq_unfold_lbfgs(&c, z, 1.0, C, scale, 600, 1e-9, verbose, &E, &mind, &flips);

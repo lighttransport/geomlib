@@ -1639,6 +1639,71 @@ static void flip_diagonals(geomlib_trimesh *m, int nu, int nv)
         }
 }
 
+/* The sweep's torus: double precision angles, triangles (a, b, c) and (a, c, d). */
+static geomlib_trimesh make_sweep_torus(int nu, int nv, double r)
+{
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, (size_t)nu * nv, (size_t)nu * nv * 2);
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            double u = 2.0 * 3.14159265358979323846 * i / nu, v = 2.0 * 3.14159265358979323846 * j / nv;
+            geomlib_trimesh_add_vertex(&m,
+                geomlib_vec3_create((float)((1.0 + r * std::cos(v)) * std::cos(u)),
+                                    (float)(r * std::sin(v)),
+                                    (float)((1.0 + r * std::cos(v)) * std::sin(u))), NULL, NULL);
+        }
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nv; ++j) {
+            uint32_t a = (uint32_t)(i * nv + j), b = (uint32_t)(i * nv + (j + 1) % nv);
+            uint32_t c = (uint32_t)(((i + 1) % nu) * nv + (j + 1) % nv), d = (uint32_t)(((i + 1) % nu) * nv + j);
+            geomlib_trimesh_add_triangle(&m, a, b, c);
+            geomlib_trimesh_add_triangle(&m, a, c, d);
+        }
+    return m;
+}
+
+static double jagged_rand(uint64_t *s)
+{
+    *s = *s * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (double)(*s >> 11) * (1.0 / 9007199254740992.0);
+}
+
+/* One hole from the seeded sweep over 80 random jagged holes on the 40x20 torus. */
+static geomlib_trimesh make_random_jagged_torus(int which, geomlib_vec3 *centre, float *radius)
+{
+    geomlib_trimesh m = make_sweep_torus(40, 20, 0.4);
+    uint64_t s = 1234567;
+    double u = 0.0, v = 0.0;
+    float rad = 0.0f;
+    for (int t = 0; t <= which; ++t) {
+        u = 2.0 * 3.14159265358979323846 * jagged_rand(&s);
+        v = 2.0 * 3.14159265358979323846 * jagged_rand(&s);
+        rad = (float)(0.25 + 0.20 * jagged_rand(&s));
+    }
+    *centre = geomlib_vec3_create((float)((1.0 + 0.4 * std::cos(v)) * std::cos(u)),
+                                  (float)(0.4 * std::sin(v)),
+                                  (float)((1.0 + 0.4 * std::cos(v)) * std::sin(u)));
+    *radius = rad;
+    return m;
+}
+
+/* Two seeded random jagged holes from a sweep over 80. Before cone-to-cone sides were
+ * walked to the next cone, both fell back to pairing with a quad under the 0.2
+ * Jacobian gate. */
+static void test_open_random_jagged(void)
+{
+    geomlib_vec3 c;
+    float r;
+    geomlib_trimesh m = make_random_jagged_torus(48, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole one", &m);
+    geomlib_trimesh_free(&m);
+    m = make_random_jagged_torus(49, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole two", &m);
+    geomlib_trimesh_free(&m);
+}
+
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
  * quarter turn, and the quads cut across the teeth. */
 static void test_open_jagged(void)
@@ -3429,6 +3494,7 @@ int main(int argc, char **argv)
     if (test_group("open")) {
         test_open_boundary();
         test_open_jagged();
+        test_open_random_jagged();
     test_open_unfold_limit();
         test_open_fallback();
     }

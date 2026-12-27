@@ -158,6 +158,10 @@ for large inputs.
 - odd triangle count (3-triangle fan): mixed element conservation and all-quad
   mode output;
 - welded cylinder: valid, no non-manifold edges;
+- open parts: a torus with a jagged hole (and its turned copy and the other
+  diagonal) and a sphere with two jagged holes pass the boundary gates; two
+  seeded random jagged holes from the 80-hole sweep do as well (Jacobian > 0.2,
+  gap <= 0.15, cover >= 0.97, no corners lost);
 - field pipeline at 16x8: valid manifold all-quad patch;
 - field pipeline at 64x32: valid, manifold, one boundary loop and `chi = 1`
   (a single disk patch, cleared of the LSCM folds);
@@ -425,8 +429,15 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   fold in two triangles at the cones around the hole and were dropped; unfolded with
   the boundary loop held still they open without losing rim corners, with 24 boundary
   edges instead of 16, gap 0.07 instead of 0.22, angles 30..158 and Jacobian 0.380.
-  Of random jagged holes, one in six still gets a quad with a scaled Jacobian of
-  0.2 or less.
+  A seeded sweep of 80 random jagged holes on the 40x20 torus (centre uniform, radius
+  0.25..0.45) now leaves no quad under a scaled Jacobian of 0.2 (worst 0.214, mean
+  angle deviation at most 8.5 degrees); 12 of the 80 did before (worst 0.024). Cone-to-
+  cone sides along the jagged rim that had not reached the next cone left a tree-arc side
+  at length zero, so the lattice returned no map and pairing took over. On the same 80
+  holes the output boundary still misses the rim polyline by more than 0.15 of a quad on
+  34 and covers less than 0.98 of the surface on 20, as jagged rim corners are traced by
+  chords in places; the two regression fixtures in the suite are from the passing ones
+  (`gap` 0.08 and 0.14, `cover` 0.981 and 0.982).
 - In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
   also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
   have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no
@@ -488,7 +499,11 @@ The same lattice of integer maps, with the boundary as part of the grid
    the loops aligned.
 3. **Maps.** The stretch between two corners, or a smooth loop, is one side without a
    partner: its length is an integer of at least 1 (3 for a loop) and its points slide
-   along one grid line. That fixes the rotation, so there is one best direction, and
+   along one grid line. A cone-to-cone side walks the boundary arcs up to the next cone,
+   across any corners in between, so the whole stretch gets the minimum of one quad even
+   when one of its arcs is a tree arc with no length of its own (a side that stopped at
+   the first arc gave such a side a length of zero and the search found no map at all).
+   That fixes the rotation, so there is one best direction, and
    only 41 scales are scanned. Free points are nudged by 1e-4 quads, because flat
    symmetric input puts many mesh edges exactly on grid lines.
    The first attempt adds a small cost for sides with more or fewer quads than they are
@@ -521,8 +536,10 @@ The same lattice of integer maps, with the boundary as part of the grid
    Attempts with unfolding start from the maps already found. Unfolding skips maps with a
    triangle that stays flat wherever its corners move: all three lie on one straight side,
    or two share one point, such as neighbouring cones on the same grid point. It ends after two rounds without
-   fewer folds in which the worst triangle is flat (under 1% of the median one), or would
-   need more than 12 further rounds. Closed parts use the same limits.
+   fewer folds in which the worst triangle is flat (under 1% of the median one), after 12
+   rounds in all (maps that open do so within a few, and a map with 45 folds could
+   otherwise drop its folds by one for 25 rounds or more before stalling), or would need
+   more than 12 further rounds. Closed parts use the same limits.
 
 Directions come from the boundary, so `use_miq` has no effect here. Counting every
 sweep flag as a failure, 44 of the 46 open sweep shapes pass (`quad_sweep --tori 0

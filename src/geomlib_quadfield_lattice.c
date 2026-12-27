@@ -1234,7 +1234,7 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
                     if (c->arcvar[at] >= 0)
                         c->len[c->nlen * c->n + j] += (double)c->basis[j * c->nside + (size_t)c->arcvar[at]];
                 c->lengeo[c->nlen] += lattice_arc_length(c, at);
-                if (cones[LAST(at)] != 0 || at == i) break;
+                if (cones[LAST(at)] != 0 || next[at] == i) break;
             }
             if (!(c->lengeo[c->nlen] > 1.0 && c->lengeo[c->nlen] < 3.0)) c->lenbent[c->nlen] = 0;
             ++c->nlen;
