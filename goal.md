@@ -527,3 +527,13 @@ Interior corner moves (`part_open_corners` with boundary fixed) then lift seeds
 168 and 266 above the gate (0.142 -> 0.387, 0.188 -> 0.364): the 408 corpus has 1
 low-Jacobian input left (seed 383, 0.049, collapsed rim corner) and 20 dented, with
 gap/cover/ratio unchanged; max mean deviation 13.1 degrees.
+
+- Negative: guarding boundary corner moves against piling onto another vertex (min
+  spacing 0.125/0.2/0.25 quad) raises seed 383 from jac 0.049 to 0.154/0.238/0.238;
+  0.2-0.25 also raise seed 49 gap 0.14 -> 0.16 (above its 0.15 test gate) and add
+  gap/cover flags on the 408 corpus (187/104 -> 190/108); 0.125 keeps seed 383 under
+  0.2 (gap 186, cover 105, 1 low-jac, 18 dented). A guarded rerun compared after the
+  boundary-locked Laplacian still picks guarded maps for seeds 139 and 367 whose
+  unguarded results improve more (seed 139: 0.304 and gap 0.13 vs 0.269 and gap 1.29;
+  seed 367: cover 0.975 vs gap 0.76). Reverted; seed 383 stays the one low-Jacobian
+  residual.

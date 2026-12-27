@@ -460,7 +460,18 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully dent-free
   result to end the plan search (as `part_try_maps` already does per map) reduced the
   dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14 to 0.16,
-  above its 0.15 test gate; it was reverted.
+  above its 0.15 test gate; it was reverted. Guards against boundary vertices moving
+  onto each other during the corner moves (minimum boundary spacing 0.125, 0.2 or 0.25
+  of a quad) lift seed 383's Jacobian from 0.049 to 0.154, 0.238 or 0.238, but at
+  0.2-0.25 they also raise seed 49's gap from 0.14 to 0.16 (above its test gate) and
+  add gap/cover flags on the 408 corpus (gap 187 -> 190, cover 104 -> 108), while at
+  0.125 seed 383 stays under the Jacobian gate and the corpus has gap 186, cover 105,
+  1 low-Jacobian and 18 dented inputs. Tried next: keeping only the guarded pass when
+  it raises Jacobian over the boundary-locked Laplacian result; that still chose a
+  guarded map for seeds 139 and 367 whose unguarded result the fallback polish lifted
+  higher (seed 139: unguarded 0.304 with gap 0.13 vs guarded 0.269 with gap 1.29;
+  seed 367: unguarded cover 0.975 vs guarded gap 0.76), so it was reverted too; seed
+  383's collapsed rim corner is left as a documented residual.
 - In the closed sweep, `tetrahedron` and `octahedron` fail only SIZE (`tetrahedron`
   also SKEWED by float rounding of its exact 15° mean deviation). Both coarse shapes
   have `want = area / size² = √3` and `2√3`, and any closed all-quad sphere with no
