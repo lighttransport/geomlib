@@ -1751,6 +1751,20 @@ static void test_open_random_jagged(void)
           "open random jagged hole: a collapsed rim edge is separated");
     geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
+    /* Quad edges of several quads cut across these rims by 0.75, 1.47 and 1.25 quads
+     * before the search with a step for every quad on a long side. */
+    m = make_random_jagged_torus(4, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, long sides one", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    m = make_random_jagged_torus(354, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, long sides two", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    m = make_random_jagged_torus(372, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, long sides three", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
@@ -2819,7 +2833,7 @@ static void test_lattice_select(void)
     fq_lattice lat;
     std::memset(&lat, 0, sizeof lat);
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = geomlib_fq_lattice_maps(&work, &cut, orig, cones.data(), pairs, np, &bd, NULL, want, 1, 8, &lat);
+        rc = geomlib_fq_lattice_maps(&work, &cut, orig, cones.data(), pairs, np, &bd, NULL, want, 1, 0, 8, &lat);
     check(rc == GEOMLIB_MESH_SUCCESS && np == nseam && lat.count >= 1 && lat.count <= 8,
           "lattice: torus-hole gives 1..8 maps");
     check(lat.conformal > 0.0 && lat.dim > 0, "lattice: maps exist only with a conformal plane");

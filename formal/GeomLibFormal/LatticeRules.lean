@@ -236,4 +236,80 @@ theorem sqSum_eq_zero_iff (ds : List Int) : sqSum ds = 0 ↔ ∀ d ∈ ds, d = 0
       rw [hd0, hr0]
       simp
 
+/-! ### Floor of long sides and the gap retry
+
+Lengths and measures are integers in thousandths (1500 is 1.5 quads). -/
+
+/-- `lattice_lengths` with `floor_sides`: a side longer than 1.5 quads needs its length
+    rounded up in steps, any other side one step. -/
+def sideFloor (geo : Nat) : Nat :=
+  if 1500 < geo then (geo + 999) / 1000 else 1
+
+theorem sideFloor_pos (geo : Nat) : 1 ≤ sideFloor geo := by
+  unfold sideFloor
+  split <;> omega
+
+/-- A long side that meets its floor has steps of at most one quad on average. -/
+theorem sideFloor_covers (geo : Nat) (h : 1500 < geo) : geo ≤ 1000 * sideFloor geo := by
+  unfold sideFloor
+  rw [ite_eq_left h]
+  omega
+
+/-- The floor asks for less than one step more than the length. -/
+theorem sideFloor_tight (geo : Nat) (h : 1500 < geo) : 1000 * sideFloor geo < geo + 1000 := by
+  unfold sideFloor
+  rw [ite_eq_left h]
+  omega
+
+/-- A side of 2 to 3 quads gets the floor 3 of a whole loop, so loops need a marker of
+    their own (`lenloop`). -/
+theorem sideFloor_meets_loopMin : (sideFloor 2500 : Int) = loopMin := by decide
+
+/-- `part_keeps`: above the gate, or no lower than before. -/
+def keeps (now was gate : Int) : Prop := gate < now ∨ was ≤ now
+
+/-- A measure that passed its gate still passes it. -/
+theorem keeps_gate (now was gate : Int) (h : keeps now was gate) (hw : gate < was) : gate < now := by
+  unfold keeps at h
+  omega
+
+/-- A measure that failed its gate does not get worse. -/
+theorem keeps_not_worse (now was gate : Int) (h : keeps now was gate) (hw : was ≤ gate) : was ≤ now := by
+  unfold keeps at h
+  omega
+
+structure Quality where
+  gap : Int
+  cover : Int
+  ratio : Int
+  jac : Int
+  corner : Int
+  loops : Nat
+  chi : Int
+
+/-- `part_closer`: when a retry replaces the result. -/
+def closer (now was : Quality) : Prop :=
+  now.gap < was.gap ∧ now.loops = was.loops ∧ now.chi = was.chi ∧
+  keeps now.jac was.jac 200 ∧ keeps now.corner was.corner 200 ∧ keeps now.cover was.cover 980 ∧
+  keeps (-now.ratio) (-was.ratio) (-1330) ∧ keeps now.ratio was.ratio 750
+
+theorem closer_gap (now was : Quality) (h : closer now was) : now.gap < was.gap := h.1
+
+theorem closer_topology (now was : Quality) (h : closer now was) :
+    now.loops = was.loops ∧ now.chi = was.chi := ⟨h.2.1, h.2.2.1⟩
+
+/-- A result inside every gate is only replaced by one inside every gate. -/
+theorem closer_keeps_gates (now was : Quality) (h : closer now was)
+    (hj : 200 < was.jac) (hk : 200 < was.corner) (hc : 980 < was.cover)
+    (hr : was.ratio < 1330) (hl : 750 < was.ratio) :
+    200 < now.jac ∧ 200 < now.corner ∧ 980 < now.cover ∧ now.ratio < 1330 ∧ 750 < now.ratio := by
+  rcases h with ⟨_, _, _, h1, h2, h3, h4, h5⟩
+  unfold keeps at h1 h2 h3 h4 h5
+  omega
+
+/-- No result is replaced by itself, and replacing cannot go round in circles. -/
+theorem closer_irrefl (q : Quality) : ¬ closer q q := fun h => by
+  have := h.1
+  omega
+
 end GeomLibFormal.LatticeRules

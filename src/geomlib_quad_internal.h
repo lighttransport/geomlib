@@ -242,11 +242,12 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv);
 /* Best integer maps with about `want` quads. `alpha` holds the field angle of
  * every triangle. Sets the turn k of all pairs. Fails when the cut has no nodes
  * or misses a cone. For an open surface `cones` holds the corners too, and `alpha`
- * is not used; `even` then prefers sides with as many quads as they are long. */
+ * is not used; `even` then prefers sides with as many quads as they are long,
+ * and `floor_sides` asks for at least that many on long sides. */
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const fq_boundary *bd, const float *alpha, double want, int even, size_t max_maps,
-                            fq_lattice *out);
+                            const fq_boundary *bd, const float *alpha, double want, int even, int floor_sides,
+                            size_t max_maps, fq_lattice *out);
 void geomlib_fq_lattice_free(fq_lattice *lat);
 
 /* Points inside the cut mesh that the map wraps more than once. All triangles around

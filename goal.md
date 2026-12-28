@@ -584,3 +584,55 @@ Open and closed sweep rows are unchanged. Seed 17 (previously gap 0.48, cover 0.
 is added as a regression case; with the smaller retry it has gap 0.10, cover 0.984.
 - Factor 0.92 gives cover 0 on 80 seeds (gap 33, dent 4); factor 0.88 gives the same
   80-seed counts as 0.90 but pushes some retries to ratio 1.33, so 0.90 is kept.
+- Gap retry (10% smaller quad when a boundary edge > 1.5 quads): gap 170 -> 134 and
+  dented 19 -> 17, but regressed 3 clean seeds to GAP and broke genus2-hole
+  (cover 0.988 -> 0.989, gap 0.11 -> 0.16). Reverted; a retry that ignores gap
+  cannot be kept without per-result gap measurement.
+- Fan-triangulation of long boundary edges (split quad into 3 triangles via
+  midpoint): produced degenerate quads (jac 0.000, cover 0.974, gap 1.33).
+  Reverted. Non-conforming triangulation is not viable.
+- Conforming red-green refinement of long boundary edges (new function
+  `geomlib_quadmesh_refine_long_boundary`): runs but does not reduce gap
+  (seed 2 gap 0.32/1.33, cover 0.979; with rim projection of midpoints
+  still gap 362, cover 167, dent 25). The red-green split creates triangles
+  that don't resolve the chord and harm coverage. Both functions were removed.
+
+## Gap residual attempts (2026-12-28, negatives)
+
+Two lattice-side nudges were tried on the 408-seed corpus and reverted because
+they did not improve the gap count without regressions:
+
+- Raising the cone-to-cone side floor to `ceil(lengeo)` for bent sides with
+  geometric length > 2.0 (hard floor in `lattice_lengths`): gap 170 -> 164 but
+  dented 19 -> 20, cover 2 -> 5, and 17 previously clean seeds became GAP.
+- Soft version: apply the same floor only as an effective minimum in the
+  second (bent) search's `small` term, plus a matching bent penalty:
+  gap 170 -> 176, cover 2 -> 1, dent unchanged.
+
+Both changed map selection enough to regress clean seeds. The gap residual
+likely needs a different mechanism (local boundary-edge refinement with quad
+conformity, or per-seed instrumentation) rather than a global lattice nudge.
+
+## Measured gap retry (2026-12-28)
+
+The floor on side lengths works when only results with a measured gap get it.
+`geomlib_fq_open_part` now measures the distance of the boundaries like the sweep does.
+Above 0.15 quads it searches again with at least `ceil(length)` steps on every side
+longer than 1.5 quads, then once more with a quad 10% smaller. A retry replaces the
+result only when its gap is smaller, the topology is the same, and no other measure
+(both Jacobians, cover, count ratio) falls below its gate or gets worse below it.
+
+| 408 random jagged holes | Before | After |
+|---|---|---|
+| Gap over 0.15 | 170 | 29 |
+| Dented | 19 | 14 |
+| Cover / ratio / low Jacobian | 2 / 2 / 0 | 2 / 2 / 0 |
+| Inputs with any flag | 177 | 39 |
+| Wall time on 8 threads | 25 s | 48 s |
+
+No input gained a flag and no gap grew. Seeds 4, 354 and 372 (gaps 0.75, 1.47 and 1.25)
+are test cases.
+- Rounding the floor to nearest instead of up leaves 33 gaps (40 s); not used.
+- Loops were recognized by a smallest length of exactly 3, which a side of 2 to 3 quads
+  also gets with the floor. They now have their own marker (`lenloop`), which alone
+  changes no output.

@@ -39,6 +39,7 @@
 #define FQ_LATTICE_MAX_DIM 400
 
 /* Weight of the side lengths. From 0.1 on, some shapes get far from the wanted count. */
+#define FQ_LATTICE_LONG_SIDE 1.5 /* quads; shorter sides keep a floor of one step */
 #define FQ_LATTICE_UNEVEN 0.05
 
 /* A short side with a bend inside it gets an interior grid vertex: a single quad
@@ -77,9 +78,11 @@ typedef struct fq_lattice_ctx {
     int slide;            /* a tube slides along x (0) or y (1); -1 otherwise */
     double *len;          /* nlen x n: lengths of arcs between corners and of loops */
     double *lenmin;
+    uint8_t *lenloop;     /* whether the length is that of a whole loop */
     double *lengeo;       /* the same lengths on the surface, in quads */
     uint8_t *lenbent;     /* whether a short side has a visible bend inside it */
     size_t *loopmin;      /* fewest steps a loop needs to put a vertex at each of its bends */
+    int floor_sides;      /* whether long sides need as many steps as they are long */
     int bend_search;      /* whether the search penalizes cutting such a bend */
     size_t nlen;
     double *walk;         /* 2 * n + 2 * nlen numbers of scratch space */
@@ -1199,12 +1202,13 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
     if (!c->bd) return GEOMLIB_MESH_SUCCESS;
     c->len = (double *)calloc((2 * cap + 1) * c->n, sizeof(double));
     c->lenmin = (double *)malloc((2 * cap + 1) * sizeof(double));
+    c->lenloop = (uint8_t *)calloc(2 * cap + 1, 1);
     c->lengeo = (double *)calloc(2 * cap + 1, sizeof(double));
     c->lenbent = (uint8_t *)calloc(2 * cap + 1, 1);
     c->loopmin = (size_t *)calloc(2 * cap + 1, sizeof(size_t));
     next = (size_t *)malloc((c->narc + 1) * sizeof(size_t));
     used = (uint8_t *)calloc(c->narc + 1, 1);
-    if (!c->len || !c->lenmin || !c->lengeo || !c->lenbent || !c->loopmin || !next || !used) {
+    if (!c->len || !c->lenmin || !c->lenloop || !c->lengeo || !c->lenbent || !c->loopmin || !next || !used) {
         free(next); free(used); return GEOMLIB_MESH_ERROR_MEMORY;
     }
 #define FIRST(a) c->orig[c->loop[c->runs[c->arcrun[a]].first]]
@@ -1215,6 +1219,7 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
         size_t loop = c->nlen++, at;
         size_t nb = lattice_loop_bends(c, next, l);
         c->lenmin[loop] = 3.0;
+        c->lenloop[loop] = 1;
         /* A loop with b bends needs at least b steps, or polygon sides get merged
          * into chords that cut whole corners off (an octagon rim with 7 steps). */
         if (nb > 3 && nb < 250) c->loopmin[loop] = nb;
@@ -1237,6 +1242,9 @@ static int lattice_lengths(fq_lattice_ctx *c, const int32_t *cones)
                 if (cones[LAST(at)] != 0 || next[at] == i) break;
             }
             if (!(c->lengeo[c->nlen] > 1.0 && c->lengeo[c->nlen] < 3.0)) c->lenbent[c->nlen] = 0;
+            /* A long side with fewer steps than quads fit on it cuts across the rim. */
+            if (c->floor_sides && c->lengeo[c->nlen] > FQ_LATTICE_LONG_SIDE)
+                c->lenmin[c->nlen] = ceil(c->lengeo[c->nlen] - 1e-6);
             ++c->nlen;
         }
     }
@@ -1252,7 +1260,7 @@ static double lattice_short(const fq_lattice_ctx *c, const double *z)
     size_t l, j;
     double sum = 0.0, all = 0.0, sign;
     for (l = 0; l < c->nlen; ++l)
-        if (c->lenmin[l] == 3.0) for (j = 0; j < c->n; ++j) all += c->len[l * c->n + j] * z[j];
+        if (c->lenloop[l]) for (j = 0; j < c->n; ++j) all += c->len[l * c->n + j] * z[j];
     sign = all < 0.0 ? -1.0 : 1.0; /* z and -z are the same grid */
     for (l = 0; l < c->nlen; ++l) {
         double x = 0.0;
@@ -1271,7 +1279,7 @@ static double lattice_open_cost(const fq_lattice_ctx *c, double energy, double a
     size_t l;
     if (!(area > 0.5)) return 1e300;
     lg = log(area / want);
-    for (l = 0; l < c->nlen; ++l) if (c->lenmin[l] == 3.0) all += x[l];
+    for (l = 0; l < c->nlen; ++l) if (c->lenloop[l]) all += x[l];
     sign = all < 0.0 ? -1.0 : 1.0;
     for (l = 0; l < c->nlen; ++l) {
         if (sign * x[l] < c->lenmin[l]) small += c->lenmin[l] - sign * x[l];
@@ -1629,8 +1637,8 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv)
 
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
-                            const fq_boundary *bd, const float *alpha, double want, int even, size_t max_maps,
-                            fq_lattice *out)
+                            const fq_boundary *bd, const float *alpha, double want, int even, int floor_sides,
+                            size_t max_maps, fq_lattice *out)
 {
     fq_lattice_ctx c;
     fq_lattice_point *pts = NULL;
@@ -1643,6 +1651,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     if ((np == 0 && !bd) || max_maps == 0 || !(want > 0.0)) return GEOMLIB_MESH_ERROR_INVALID;
     c.bd = bd;
     c.even = even ? FQ_LATTICE_UNEVEN : 0.0;
+    c.floor_sides = floor_sides;
     c.slide = -1;
     c.cut = cut;
     c.orig = orig;
@@ -1730,7 +1739,7 @@ done:
                 c.nchain, c.narc, c.n, conformal, count);
     free(pts); free(zs);
     free(c.runs); free(c.loop); free(c.arun); free(c.brun); free(c.ck); free(c.side);
-    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin); free(c.lengeo);
+    free(c.arcrun); free(c.ak); free(c.arcvar); free(c.dof); free(c.len); free(c.lenmin); free(c.lenloop); free(c.lengeo);
     free(c.lenbent); free(c.loopmin); free(c.walk);
     free(c.pchain); free(c.pside);
     free(c.var); free(c.rot); free(c.w); free(c.basis); free(c.offs); free(c.maps);
