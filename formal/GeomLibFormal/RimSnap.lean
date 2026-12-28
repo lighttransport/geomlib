@@ -154,4 +154,49 @@ theorem torus_hole_bends : isBend 26 false = true ∧ isCorner 24 false = false 
 /-- The half-quad reach boundary: `0.5²` (25 hundredths) is already out of reach. -/
 theorem half_quad_boundary : snapReach 24 = true ∧ snapReach 25 = false := by decide
 
+/-! ### Vertices of a side given to its bends in order (`rim_shift`) -/
+
+/-- Walk along the vertices of a side; each choice either skips a vertex or gives it to
+    the next bend. The result pairs bends and vertices, both counted from the start. -/
+def shiftWalk : List Bool → Nat → Nat → List (Nat × Nat)
+  | [], _, _ => []
+  | true :: rest, bend, v => (bend, v) :: shiftWalk rest (bend + 1) (v + 1)
+  | false :: rest, bend, v => shiftWalk rest bend (v + 1)
+
+/-- Later pairs have later bends and later vertices. -/
+theorem shiftWalk_after (choices : List Bool) :
+    ∀ (bend v : Nat) (p : Nat × Nat), p ∈ shiftWalk choices bend v → bend ≤ p.1 ∧ v ≤ p.2 := by
+  induction choices with
+  | nil => intro bend v p h; simp [shiftWalk] at h
+  | cons c rest ih =>
+    intro bend v p h
+    cases c with
+    | true =>
+      simp only [shiftWalk, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+      · have := ih (bend + 1) (v + 1) p h
+        omega
+    | false =>
+      simp only [shiftWalk] at h
+      have := ih bend (v + 1) p h
+      omega
+
+/-- The order along the side is kept: no two bends share a vertex or swap theirs. -/
+theorem shiftWalk_ordered (choices : List Bool) :
+    ∀ (bend v : Nat), (shiftWalk choices bend v).Pairwise (fun p q => p.1 < q.1 ∧ p.2 < q.2) := by
+  induction choices with
+  | nil => intro bend v; simp [shiftWalk]
+  | cons c rest ih =>
+    intro bend v
+    cases c with
+    | true =>
+      simp only [shiftWalk, List.pairwise_cons]
+      refine ⟨fun p h => ?_, ih (bend + 1) (v + 1)⟩
+      have := shiftWalk_after rest (bend + 1) (v + 1) p h
+      omega
+    | false =>
+      simp only [shiftWalk]
+      exact ih bend (v + 1)
+
 end GeomLibFormal.RimSnap

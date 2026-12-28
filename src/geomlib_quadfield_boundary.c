@@ -353,6 +353,104 @@ done:
     return rc;
 }
 
+typedef struct fq_side_vertex { double pos; uint32_t v; } fq_side_vertex;
+
+static int side_vertex_compare(const void *pa, const void *pb)
+{
+    const fq_side_vertex *a = (const fq_side_vertex *)pa, *b = (const fq_side_vertex *)pb;
+    if (a->pos != b->pos) return a->pos < b->pos ? -1 : 1;
+    return a->v < b->v ? -1 : a->v > b->v;
+}
+
+/* Give the vertices of every side between two corners to the bends of that side, in
+ * order and with the least movement. Taking the nearest vertex for one bend after the
+ * other can leave none for the last. Vertices without a bend stay between their
+ * neighbours. Sides with fewer vertices than bends are left alone. */
+static int rim_shift(fq_rim *r, geomlib_quadmesh *q)
+{
+    const fq_boundary *b = r->b;
+    const geomlib_vec3 *x = r->m->vertices;
+    size_t V = q->vertex_count, first, i, j, k;
+    double *pos = (double *)malloc((b->nb + 2) * sizeof(double));
+    size_t *edge = (size_t *)malloc((b->nb + 2) * sizeof(size_t));
+    size_t *bend = (size_t *)malloc((b->nb + 2) * sizeof(size_t));
+    size_t *slot = (size_t *)malloc((b->nb + 1) * sizeof(size_t));
+    fq_side_vertex *s = (fq_side_vertex *)malloc((V + 2) * sizeof(fq_side_vertex));
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    if (!pos || !edge || !bend || !slot || !s) goto done;
+    for (first = 0; first < b->nb; ++first) {
+        size_t n = 0, nb = 0, ns = 0, w;
+        double *cost;
+        uint8_t *took;
+        if (b->corner[b->vert[first]] == 0) continue;
+        for (i = 0; i < b->nb; ++i) slot[i] = SIZE_MAX;
+        pos[0] = 0.0;
+        for (k = first; n < b->nb; k = i) {
+            i = geomlib_fq_rim_next(b, k);
+            edge[n] = k;
+            slot[k] = n;
+            pos[n + 1] = pos[n] + (double)geomlib_vec3_length(geomlib_vec3_sub(x[b->vert[i]], x[b->vert[k]]));
+            ++n;
+            if (b->corner[b->vert[i]] != 0) break;
+            if (b->bend[b->vert[i]]) bend[nb++] = n; /* bend at the start of edge n */
+        }
+        for (j = 0; j < V; ++j) {
+            if (r->at[j] == SIZE_MAX || r->fixed[j] || slot[r->at[j]] == SIZE_MAX) continue;
+            i = slot[r->at[j]];
+            s[ns].pos = pos[i] + (double)geomlib_vec3_length(geomlib_vec3_sub(q->vertices[j], x[b->vert[r->at[j]]]));
+            s[ns++].v = (uint32_t)j;
+        }
+        if (nb == 0 || ns < nb) continue;
+        qsort(s, ns, sizeof(*s), side_vertex_compare);
+        /* cost[i][j]: the first i bends have vertices among the first j */
+        w = ns + 1;
+        cost = (double *)malloc((nb + 1) * w * sizeof(double));
+        took = (uint8_t *)calloc((nb + 1) * w, 1);
+        if (!cost || !took) { free(cost); free(took); goto done; }
+        for (j = 0; j < w; ++j) cost[j] = 0.0;
+        for (i = 1; i <= nb; ++i) {
+            cost[i * w] = 1e300;
+            for (j = 1; j < w; ++j) {
+                double d = s[j - 1].pos - pos[bend[i - 1]], with = cost[(i - 1) * w + j - 1] + d * d;
+                took[i * w + j] = with < cost[i * w + j - 1];
+                cost[i * w + j] = took[i * w + j] ? with : cost[i * w + j - 1];
+            }
+        }
+        for (i = nb, j = ns; i > 0 && j > 0; --j) {
+            if (!took[i * w + j]) continue;
+            s[j - 1].pos = pos[bend[--i]];
+            r->fixed[s[j - 1].v] = 1;
+        }
+        free(cost);
+        free(took);
+        /* Spread the vertices between two kept ones when they are no longer between them. */
+        for (i = 0; i < ns; i = j + 1) {
+            double lo = i ? s[i - 1].pos : 0.0, hi;
+            int out = 0;
+            for (j = i; j < ns && !r->fixed[s[j].v]; ++j) {}
+            hi = j < ns ? s[j].pos : pos[n];
+            for (k = i; k < j; ++k) out |= !(s[k].pos > lo && s[k].pos < hi);
+            for (k = i; out && k < j; ++k)
+                s[k].pos = lo + (hi - lo) * (double)(k - i + 1) / (double)(j - i + 1);
+        }
+        for (i = 0, k = 0; i < ns; ++i) {
+            double len;
+            geomlib_vec3 p;
+            while (k + 1 < n && pos[k + 1] <= s[i].pos) ++k;
+            p = x[b->vert[edge[k]]];
+            len = pos[k + 1] - pos[k];
+            r->at[s[i].v] = edge[k];
+            q->vertices[s[i].v] = geomlib_vec3_add(p, geomlib_vec3_mul(
+                geomlib_vec3_sub(x[b->vert[geomlib_fq_rim_next(b, edge[k])]], p),
+                len > 0.0 ? qm_clampf((float)((s[i].pos - pos[k]) / len), 0.0f, 1.0f) : 0.0f));
+        }
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(pos); free(edge); free(bend); free(slot); free(s);
+    return rc;
+}
+
 int geomlib_fq_rim_init(fq_rim *r, const geomlib_trimesh *m, const fq_boundary *b, int snap, geomlib_quadmesh *q)
 {
     size_t n = 4 * q->quad_count, i, j;
@@ -393,6 +491,11 @@ int geomlib_fq_rim_init(fq_rim *r, const geomlib_trimesh *m, const fq_boundary *
                                                                      m->vertices[b->vert[geomlib_fq_rim_next(b, k)]])))
                     r->fixed[v] = 1;
         }
+    }
+    if (snap > 1 && rim_shift(r, q) != GEOMLIB_MESH_SUCCESS) {
+        free(c);
+        geomlib_fq_rim_free(r);
+        return GEOMLIB_MESH_ERROR_MEMORY;
     }
     for (i = 0; snap && i < b->nb; ++i) {
         geomlib_vec3 x = m->vertices[b->vert[i]];

@@ -1765,6 +1765,16 @@ static void test_open_random_jagged(void)
     punch(&m, c, r);
     run_open_case("torus, random jagged hole, long sides three", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
+    /* A bend next to a corner had no vertex left: those before it had taken them. */
+    m = make_random_jagged_torus(236, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, last bend of a side", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    /* The gap closes at once, but only a quad 5% smaller also covers enough. */
+    m = make_random_jagged_torus(157, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, other size", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a

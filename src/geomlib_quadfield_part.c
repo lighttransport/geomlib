@@ -296,7 +296,7 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
     int rc = GEOMLIB_MESH_SUCCESS, snap;
     if (!raw) return GEOMLIB_MESH_ERROR_MEMORY;
     memcpy(raw, q->vertices, bytes);
-    for (snap = 1; snap >= 0 && rc == GEOMLIB_MESH_SUCCESS; --snap) {
+    for (snap = bd->shift ? 2 : 1; snap >= 0 && rc == GEOMLIB_MESH_SUCCESS; --snap) {
         fq_rim rim;
         geomlib_quadmesh_stats st;
         int sep = 0;
@@ -637,9 +637,10 @@ static void open_setup_free(fq_open_setup *s)
     s->rc = GEOMLIB_MESH_ERROR_INVALID;
 }
 
-/* Refine the mesh, find its corners, place the cones and search the maps. */
+/* Refine the mesh, find its corners, place the cones and search the maps. `close_rim`
+ * asks for enough steps on long sides and lets their vertices shift to meet all bends. */
 static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners corners, int level,
-                             double want, int even, int floor_sides, fq_open_setup *s)
+                             double want, int even, int close_rim, fq_open_setup *s)
 {
     geomlib_trimesh fine = {0}, next = {0};
     int32_t *cones = NULL;
@@ -656,6 +657,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_split_bridges(&fine, &s->work);
     geomlib_trimesh_free(&fine);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&s->work, quad, corners, &s->bd);
+    s->bd.shift = close_rim;
     /* Skip the ways that find the corners of an earlier one. */
     for (mode = 0; mode < (int)corners && rc == GEOMLIB_MESH_SUCCESS; ++mode) {
         fq_boundary other = {0};
@@ -680,7 +682,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
         rc = geomlib_fq_build_seam_pairs(&s->cut, orig, seams, s->nseam, &s->pairs, &s->np);
     if (rc == GEOMLIB_MESH_SUCCESS && s->np != s->nseam) rc = GEOMLIB_MESH_ERROR_INVALID;
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = geomlib_fq_lattice_maps(&s->work, &s->cut, orig, cones, s->pairs, s->np, &s->bd, NULL, want, even, floor_sides,
+        rc = geomlib_fq_lattice_maps(&s->work, &s->cut, orig, cones, s->pairs, s->np, &s->bd, NULL, want, even, close_rim,
                                      FQ_PART_MAX_MAPS, &s->lat);
     free(cones); free(seams); free(orig);
     s->rc = rc;
@@ -886,7 +888,7 @@ static int part_refine(const geomlib_trimesh *part, geomlib_trimesh *fine, const
     return rc;
 }
 
-static int part_open_once(const geomlib_trimesh *part, double quad, int floor_sides,
+static int part_open_once(const geomlib_trimesh *part, double quad, int close_rim,
                           const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
     /* Which corners count, how often the mesh is refined first, and whether sides with an
@@ -925,7 +927,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, int floor_si
         if (!unfold) {
             s->rc = GEOMLIB_MESH_ERROR_INVALID;
             if (plan[k].level && (w->triangle_count << (2 * plan[k].level)) > FQ_OPEN_MAX_REFINED) continue;
-            open_setup_build(w, quad, plan[k].corners, plan[k].level, want, plan[k].even, floor_sides, s);
+            open_setup_build(w, quad, plan[k].corners, plan[k].level, want, plan[k].even, close_rim, s);
         }
         rc = s->rc;
         if (rc == GEOMLIB_MESH_SUCCESS) {
@@ -1092,12 +1094,13 @@ static int part_closer(const fq_open_quality *now, const fq_open_quality *was)
 }
 
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
- * far apart, search again with a step for every quad that fits on a long side, then
- * once more with a quad 10% smaller. */
+ * far apart, search again with a step for every quad that fits on a long side and a
+ * vertex on every bend, then with quads of a slightly different size: often the side
+ * lengths fit, but the cover or the number of quads just does not. */
 static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
                           const geomlib_quadremesh_params *p, geomlib_quadmesh *best)
 {
-    static const double sizes[] = {1.0, 0.90};
+    static const double sizes[] = {1.0, 0.90, 0.95, 1.05};
     fq_open_quality was, now;
     size_t i;
     int rc;
@@ -1113,6 +1116,11 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
         }
         if (q.quad_count && !q.triangle_count) {
             rc = part_open_quality(part, quad, area, &q, &now);
+            if (rc == GEOMLIB_MESH_SUCCESS && getenv("FQ_DEBUG"))
+                fprintf(stderr, "fq: gap retry %.2f %s gap=%.3f->%.3f jac=%.3f->%.3f corner=%.3f->%.3f cover=%.4f->%.4f "
+                        "ratio=%.3f->%.3f loops=%zu->%zu chi=%d->%d\n", sizes[i], part_closer(&now, &was) ? "kept" : "dropped",
+                        was.gap, now.gap, was.jac, now.jac, was.corner, now.corner, was.cover, now.cover,
+                        was.ratio, now.ratio, was.loops, now.loops, was.chi, now.chi);
             if (rc == GEOMLIB_MESH_SUCCESS && part_closer(&now, &was)) {
                 geomlib_quadmesh_free(best);
                 *best = q;

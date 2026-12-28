@@ -107,6 +107,7 @@ typedef struct fq_boundary {
     uint8_t *bend;   /* 1 where it turns too little for a corner, but visibly */
     double quad;     /* wanted size of the quads */
     int64_t turns;   /* sum of the corners */
+    int shift;       /* whether polishing may shift the vertices of a side to meet all its bends */
 } fq_boundary;
 
 /* How the corners of the boundary are chosen. */
@@ -137,7 +138,8 @@ typedef struct fq_rim {
     uint8_t *fixed; /* 1 for the corners */
 } fq_rim;
 
-/* With `snap` the nearest boundary vertex of q moves to each bend. */
+/* With `snap` the nearest boundary vertex of q moves to each bend. With 2 the vertices
+ * of a side are first given to its bends in order, so that no bend is left over. */
 int geomlib_fq_rim_init(fq_rim *r, const geomlib_trimesh *m, const fq_boundary *b, int snap, geomlib_quadmesh *q);
 void geomlib_fq_rim_free(fq_rim *r);
 size_t geomlib_fq_rim_next(const fq_boundary *b, size_t k);

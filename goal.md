@@ -636,3 +636,34 @@ are test cases.
 - Loops were recognized by a smallest length of exactly 3, which a side of 2 to 3 quads
   also gets with the floor. They now have their own marker (`lenloop`), which alone
   changes no output.
+
+## Bends in order and more sizes (2026-12-28)
+
+The 29 gaps left by the measured retry had three causes:
+- 11 had a retry that closed the gap but just missed another gate: cover of 0.975 to
+  0.9797, or too many quads (ratio 1.34 to 1.89).
+- About 10 had a 40 to 60 degree bend next to a corner without a vertex, with the same gap
+  at every size. The side had enough vertices, but each bend took the nearest one within
+  half a quad, and none was left for the last bend.
+- The rest had no map that is both close and good.
+
+The retry now also tries 0.95 and 1.05 times the size, and `rim_shift` gives the vertices
+of a side to its bends in order with the least movement.
+
+| 408 random jagged holes | First retry | Now |
+|---|---|---|
+| Gap over 0.15 | 29 | 11 |
+| Dented | 14 | 13 |
+| Cover / ratio / low Jacobian | 2 / 2 / 0 | 2 / 2 / 0 |
+| Inputs with any flag | 39 | 21 |
+| Wall time on 8 threads | 48 s | 58 s |
+
+No input gained a flag and no gap grew. Seeds 236 and 157 are test cases.
+- The new sizes alone leave 21 gaps.
+- Trying the four sizes without `rim_shift` first and then with it leaves the same 11
+  inputs and doubles the searches; only the second half is kept.
+- Size 1.10 only helped seed 383, with a Jacobian of 0.201; `rim_shift` fixes it better.
+- Left: 57, 102, 111, 133, 176, 202, 252, 288, 324, 367, 391. In 288 and 367 the gap closes
+  but the cover stays at 0.9797 and 0.9767 at best among the closed ones. In 57, 102, 111,
+  176, 202, 252 and 324 closer maps have flat or folded corners, or there are none.
+  133 is no closer than 0.82, and 391 stays at 0.16.
