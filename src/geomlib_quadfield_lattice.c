@@ -1731,7 +1731,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     if (bd)
         for (k = 0; k < c.V; ++k) {
             uint32_t ov = orig[k];
-            if (ov < norig && bd->loop[ov] >= 0) out->rim[k] = 1;
+            if (ov < norig && bd->loop[ov] >= 0) out->rim[k] = cones[ov] != 0 ? 2 : 1;
         }
 done:
     if (getenv("FQ_DEBUG"))

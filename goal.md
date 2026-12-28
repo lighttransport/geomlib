@@ -667,3 +667,30 @@ No input gained a flag and no gap grew. Seeds 236 and 157 are test cases.
   but the cover stays at 0.9797 and 0.9767 at best among the closed ones. In 57, 102, 111,
   176, 202, 252 and 324 closer maps have flat or folded corners, or there are none.
   133 is no closer than 0.82, and 391 stays at 0.16.
+
+## Sides that run past their corner (2026-12-29)
+
+Seven of the 11 gaps left had one cause, which no size or polish could repair. In every
+result with a folded corner, one rim corner that asks for 3 quads had 1, and the rim
+vertex next to it had 4 instead of 2. The map is at fault: a side runs past its corner and
+comes back. All triangles stay positive, so it does not count as a fold, and the
+extraction is faithful to it. `part_straighten` now spreads the vertices of such sides by
+their distance on the surface, also across seams, and the unfold with the rim held still
+repairs the triangles next to them (1 or 2 each, all opened).
+
+| 408 random jagged holes | Before | Now |
+|---|---|---|
+| Gap over 0.15 | 11 | 4 |
+| Dented | 13 | 5 |
+| Cover / ratio / low Jacobian | 2 / 2 / 0 | 1 / 2 / 0 |
+| Inputs with any flag | 21 | 12 |
+
+No input gained a flag and no gap grew. Seeds 252 and 102 (with a seam) are test cases.
+- Walking sides only up to the seams fixes 4 of the 7 (111, 176, 202, 252).
+- Going on to every map of every plan until one closes the gap fixes only seed 391 and
+  takes 8 to 37 s per input; not used.
+- Sizes 0.85, 0.925, 0.975 and 1.025 fix none of the 11; not used.
+- Left: 133 (no map closer than 0.82), 288 and 367 (closed, but cover 0.9797 and 0.9767),
+  and 391 (0.16).
+- Only the gap retry straightens. The first search can have such sides too, which may
+  explain some of the dents left on results without a gap.

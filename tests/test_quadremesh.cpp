@@ -1775,6 +1775,26 @@ static void test_open_random_jagged(void)
     punch(&m, c, r);
     run_open_case("torus, random jagged hole, other size", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
+    /* A side ran past its corner in the map and came back without a fold, which left the
+     * corner one quad instead of three and folded it. In the second a seam ends there. */
+    m = make_random_jagged_torus(252, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_corner_jacobian > 0.2f,
+          "open random jagged hole: side past its corner");
+    geomlib_quadmesh_free(&q);
+    run_open_case("torus, random jagged hole, side past its corner", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    m = make_random_jagged_torus(102, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_corner_jacobian > 0.2f,
+          "open random jagged hole: side with a seam past its corner");
+    geomlib_quadmesh_free(&q);
+    run_open_case("torus, random jagged hole, side with a seam past its corner", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a

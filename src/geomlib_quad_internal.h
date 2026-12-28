@@ -107,7 +107,8 @@ typedef struct fq_boundary {
     uint8_t *bend;   /* 1 where it turns too little for a corner, but visibly */
     double quad;     /* wanted size of the quads */
     int64_t turns;   /* sum of the corners */
-    int shift;       /* whether polishing may shift the vertices of a side to meet all its bends */
+    int shift;       /* whether to straighten the sides in the map and to shift their
+                      * vertices to meet all bends */
 } fq_boundary;
 
 /* How the corners of the boundary are chosen. */
@@ -217,7 +218,7 @@ typedef struct fq_lattice {
     double conformal;     /* 1 when the cones admit a conformal map */
     int *var, *rot;       /* per cut vertex; var is -1 for fixed vertices */
     int *dof;             /* per part of each unknown; -1 where it stays 0 */
-    uint8_t *rim;         /* per cut vertex: on the loop of the input boundary */
+    uint8_t *rim;         /* per cut vertex: 1 on the boundary of the input, 2 at its corners */
     double *fixed;
 } fq_lattice;
 

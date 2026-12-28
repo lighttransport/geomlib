@@ -474,10 +474,11 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   the result and the input are then more than 0.15 quads apart, the search runs again
   with at least as many steps as quads fit on every side longer than 1.5 quads, and the
   vertices of a side are given to its bends in order, so that no bend is left without
-  one. Sizes of 1, 0.90, 0.95 and 1.05 times the wanted one are tried until the gap is
+  one. A side that runs past its corner in the map and comes back is straightened first:
+  it has no fold, but leaves the corner two quads short. Sizes of 1, 0.90, 0.95 and 1.05 times the wanted one are tried until the gap is
   closed. A retry is kept only when it is closer, has the same topology, and takes no
   other measure (both Jacobians, cover, count ratio) below its gate. On the 408 seeds gap
-  failures go from 170 to 11 and dented inputs from 19 to 13, and no input gains a flag;
+  failures go from 170 to 4, dented inputs from 19 to 5 and cover failures from 2 to 1, and no input gains a flag;
   such inputs take up to four more searches. Letting the boundary move
   in the Laplacian choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
   seed 383 cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully

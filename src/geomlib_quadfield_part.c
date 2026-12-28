@@ -367,6 +367,119 @@ static int part_unfold(const geomlib_trimesh *cut, const fq_lattice *lat, const 
     return rc;
 }
 
+/* Turn d by k quarter turns. */
+static void part_turn(int k, const double d[2], double out[2])
+{
+    switch (k & 3) {
+        case 0: out[0] = d[0]; out[1] = d[1]; break;
+        case 1: out[0] = -d[1]; out[1] = d[0]; break;
+        case 2: out[0] = -d[0]; out[1] = -d[1]; break;
+        default: out[0] = d[1]; out[1] = -d[0]; break;
+    }
+}
+
+/* Whether two vertices of the cut mesh are copies of one vertex on a seam. */
+static int part_same_vertex(const geomlib_trimesh *cut, const fq_lattice *lat, size_t a, size_t b)
+{
+    return lat->var[a] >= 0 && lat->var[a] == lat->var[b] &&
+           memcmp(&cut->vertices[a], &cut->vertices[b], sizeof(geomlib_vec3)) == 0;
+}
+
+typedef struct fq_side_point {
+    uint32_t v;     /* cut vertex */
+    double dir[2];  /* direction of the side in the map there */
+    double at, arc; /* distance from the first corner in the map and on the surface */
+} fq_side_point;
+
+/* A side between two corners can run past one of them in the map and come back without
+ * a fold. That corner then gets two quads too few and a vertex next to it two too many.
+ * Spread the vertices of such sides by their distance on the surface. */
+static int part_straighten(const geomlib_trimesh *cut, const fq_lattice *lat, double *uv, size_t *changed)
+{
+    size_t V = cut->vertex_count, n = 3 * cut->triangle_count, i, j, k;
+    uint32_t *opp = (uint32_t *)malloc((n + 1) * sizeof(uint32_t));
+    uint32_t *next = (uint32_t *)malloc((V + 1) * sizeof(uint32_t));
+    fq_side_point *s = (fq_side_point *)malloc((V + 1) * sizeof(fq_side_point));
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    *changed = 0;
+    if (!opp || !next || !s) goto done;
+    rc = geomlib_fq_half_edges(cut, opp);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (i = 0; i < V; ++i) next[i] = UINT32_MAX;
+    /* No edge inside the surface joins two boundary vertices, so none of these is a seam. */
+    for (i = 0; i < n; ++i) {
+        uint32_t a = cut->indices[i], b = cut->indices[i % 3 == 2 ? i - 2 : i + 1];
+        if (opp[i] == UINT32_MAX && lat->rim[a] && lat->rim[b]) next[a] = b;
+    }
+    for (i = 0; i < V; ++i) {
+        size_t m = 1;
+        double far = 0.0, all;
+        int back = 0;
+        if (lat->rim[i] != 2 || next[i] == UINT32_MAX) continue;
+        s[0].v = (uint32_t)i;
+        s[0].at = s[0].arc = s[0].dir[0] = s[0].dir[1] = 0.0;
+        /* The side is a straight line. Its first part shows along which axis. */
+        for (j = i; next[j] != UINT32_MAX;) {
+            double d[2], len;
+            j = next[j];
+            d[0] = uv[2 * j] - uv[2 * i];
+            d[1] = uv[2 * j + 1] - uv[2 * i + 1];
+            len = sqrt(d[0] * d[0] + d[1] * d[1]);
+            if (len > far) { far = len; s[0].dir[0] = d[0] / len; s[0].dir[1] = d[1] / len; }
+            if (lat->rim[j] == 2) break;
+        }
+        if (!(far > 1e-6)) continue;
+        while (m < V) {
+            const fq_side_point *a = &s[m - 1];
+            fq_side_point *b = &s[m];
+            uint32_t w = next[a->v];
+            if (w != UINT32_MAX) {
+                b->v = w;
+                b->dir[0] = a->dir[0];
+                b->dir[1] = a->dir[1];
+                b->at = a->at + (uv[2 * w] - uv[2 * a->v]) * a->dir[0] + (uv[2 * w + 1] - uv[2 * a->v + 1]) * a->dir[1];
+                b->arc = a->arc + (double)geomlib_vec3_length(geomlib_vec3_sub(cut->vertices[w], cut->vertices[a->v]));
+                ++m;
+                if (lat->rim[w] == 2) break;
+            } else {
+                /* A seam ends here. The side goes on at the other copy of the vertex. */
+                for (k = 0; k < V && (k == a->v || next[k] == UINT32_MAX || !part_same_vertex(cut, lat, k, a->v)); ++k) {}
+                if (k == V) break;
+                *b = *a;
+                b->v = (uint32_t)k;
+                part_turn(lat->rot[k] - lat->rot[a->v], a->dir, b->dir);
+                ++m;
+            }
+        }
+        if (lat->rim[s[m - 1].v] != 2) continue;
+        all = s[m - 1].at;
+        if (!(fabs(all) > 1e-6) || !(s[m - 1].arc > 0.0)) continue;
+        for (j = 1; j < m; ++j)
+            back |= next[s[j - 1].v] == s[j].v && !((s[j].at - s[j - 1].at) * all > 0.0);
+        if (!back) continue;
+        for (j = 1; j + 1 < m; ++j) {
+            double move = all * s[j].arc / s[m - 1].arc - s[j].at;
+            if (next[s[j].v] != UINT32_MAX && next[s[j - 1].v] == s[j].v) {
+                uv[2 * s[j].v] += move * s[j].dir[0];
+                uv[2 * s[j].v + 1] += move * s[j].dir[1];
+            } else if (next[s[j].v] == UINT32_MAX) {
+                /* All copies of a vertex on a seam move together. */
+                for (k = 0; k < V; ++k) {
+                    double d[2];
+                    if (!part_same_vertex(cut, lat, k, s[j].v)) continue;
+                    part_turn(lat->rot[k] - lat->rot[s[j].v], s[j].dir, d);
+                    uv[2 * k] += move * d[0];
+                    uv[2 * k + 1] += move * d[1];
+                }
+            }
+        }
+        ++*changed;
+    }
+done:
+    free(opp); free(next); free(s);
+    return rc;
+}
+
 /* Two vertices of a coarse boundary edge can project onto the same rim corner, leaving
  * one sliver quad. Move the free one along its rim edge until the pair is apart. */
 static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad, int *moved)
@@ -513,6 +626,24 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
                 memcpy(uv, m->uv, 2 * cut->vertex_count * sizeof(double));
                 prc = part_unfold(cut, lat, m->off, uv, &folds, pin);
                 if (prc == GEOMLIB_MESH_SUCCESS && !folds) prc = geomlib_fq_wrapped(cut, uv, &wrapped);
+                if (prc == GEOMLIB_MESH_ERROR_MEMORY) { free(moved); return prc; }
+            }
+            /* Moving the sides can fold triangles next to them. */
+            if (bd && bd->shift && prc == GEOMLIB_MESH_SUCCESS && !folds && !wrapped) {
+                size_t sides = 0;
+                if (!moved) {
+                    moved = (double *)malloc(2 * cut->vertex_count * sizeof(double));
+                    if (!moved) return GEOMLIB_MESH_ERROR_MEMORY;
+                    memcpy(moved, uv, 2 * cut->vertex_count * sizeof(double));
+                    uv = moved;
+                }
+                prc = part_straighten(cut, lat, uv, &sides);
+                if (prc == GEOMLIB_MESH_SUCCESS && sides) {
+                    size_t was = folds = geomlib_fq_count_folds(cut, uv);
+                    if (folds) prc = part_unfold(cut, lat, m->off, uv, &folds, 1);
+                    if (prc == GEOMLIB_MESH_SUCCESS && !folds) prc = geomlib_fq_wrapped(cut, uv, &wrapped);
+                    if (debug) fprintf(stderr, "fq: straightened %zu sides folds=%zu->%zu wrapped=%zu\n", sides, was, folds, wrapped);
+                }
                 if (prc == GEOMLIB_MESH_ERROR_MEMORY) { free(moved); return prc; }
             }
             if (prc == GEOMLIB_MESH_SUCCESS && (folds || wrapped)) prc = GEOMLIB_MESH_ERROR_INVALID;

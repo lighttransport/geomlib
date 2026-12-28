@@ -199,4 +199,29 @@ theorem shiftWalk_ordered (choices : List Bool) :
       simp only [shiftWalk]
       exact ih bend (v + 1)
 
+/-! ### Sides that run past their corner (`part_straighten`)
+
+A vertex at surface distance `a` of a side with surface length `len` and `steps` grid
+steps goes to `steps * a / len`; the positions are compared after multiplying by `len`. -/
+
+/-- Quads at a rim vertex that takes `turn` quarter turns. -/
+def quadsAt (turn : Int) : Int := 2 - turn
+
+/-- Turning back is half a circle: two quads leave the corner and join the vertex where
+    the side turns, so the sum over the rim, and with it the topology, does not show it. -/
+theorem reversal_keeps_sum (corner other : Int) :
+    (quadsAt corner - 2) + (quadsAt other + 2) = quadsAt corner + quadsAt other := by omega
+
+/-- The measured case: 3 and 2 quads wanted, 1 and 4 found. -/
+theorem reversal_measured : quadsAt (-1) - 2 = 1 ∧ quadsAt 0 + 2 = 4 := by decide
+
+/-- Spread vertices keep the order they have on the surface, so the side never turns. -/
+theorem spread_increasing (steps a b : Nat) (hs : 0 < steps) (h : a < b) :
+    steps * a < steps * b := Nat.mul_lt_mul_of_pos_left h hs
+
+/-- Spread vertices stay strictly between the two corners. -/
+theorem spread_inside (steps a len : Nat) (hs : 0 < steps) (h0 : 0 < a) (h1 : a < len) :
+    0 < steps * a ∧ steps * a < steps * len :=
+  ⟨Nat.mul_pos hs h0, Nat.mul_lt_mul_of_pos_left h1 hs⟩
+
 end GeomLibFormal.RimSnap
