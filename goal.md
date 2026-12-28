@@ -692,5 +692,23 @@ No input gained a flag and no gap grew. Seeds 252 and 102 (with a seam) are test
 - Sizes 0.85, 0.925, 0.975 and 1.025 fix none of the 11; not used.
 - Left: 133 (no map closer than 0.82), 288 and 367 (closed, but cover 0.9797 and 0.9767),
   and 391 (0.16).
-- Only the gap retry straightens. The first search can have such sides too, which may
-  explain some of the dents left on results without a gap.
+
+### Dents without a gap
+
+The last five dented inputs (49, 59, 155, 270, 376) have the same defect: the map each took
+has one side that runs past its corner. Their gap is below 0.15, so they were never searched
+again. A dented result (corner Jacobian at most 0.2) now enters the same retry, and with the
+gap closed a retry counts when its worst corner is better and the gap stays closed.
+
+| 408 random jagged holes | Before | Now |
+|---|---|---|
+| Gap over 0.15 | 4 | 4 |
+| Dented | 5 | 0 |
+| Cover / ratio / low Jacobian | 1 / 2 / 0 | 1 / 2 / 0 |
+| Inputs with any flag | 12 | 7 |
+
+No input gained a flag and no gap over 0.15 grew. The worst corners go from about 0 to
+0.35-0.38. Four take the first retry; 49 takes the one with quads 10% smaller, because the
+first covers only 0.9795. Seed 59 is a test case.
+- Such a side does not always dent a quad: seed 5 has one and is clean. The first search
+  therefore still does not straighten.

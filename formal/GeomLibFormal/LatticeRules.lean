@@ -287,13 +287,31 @@ structure Quality where
   loops : Nat
   chi : Int
 
+/-- What a retry has to gain: a smaller gap, or a better worst corner once the gap is
+    inside its gate. -/
+def gains (now was : Quality) : Prop :=
+  (150 < was.gap ∧ now.gap < was.gap) ∨
+  (was.gap ≤ 150 ∧ now.gap ≤ 150 ∧ was.corner < now.corner)
+
 /-- `part_closer`: when a retry replaces the result. -/
 def closer (now was : Quality) : Prop :=
-  now.gap < was.gap ∧ now.loops = was.loops ∧ now.chi = was.chi ∧
+  gains now was ∧ now.loops = was.loops ∧ now.chi = was.chi ∧
   keeps now.jac was.jac 200 ∧ keeps now.corner was.corner 200 ∧ keeps now.cover was.cover 980 ∧
   keeps (-now.ratio) (-was.ratio) (-1330) ∧ keeps now.ratio was.ratio 750
 
-theorem closer_gap (now was : Quality) (h : closer now was) : now.gap < was.gap := h.1
+/-- The gap gets smaller or is inside its gate. -/
+theorem closer_gap (now was : Quality) (h : closer now was) :
+    now.gap < was.gap ∨ now.gap ≤ 150 := by
+  have := h.1
+  unfold gains at this
+  omega
+
+/-- A closed gap is never given up for a better corner. -/
+theorem closer_gap_gate (now was : Quality) (h : closer now was) (hg : was.gap ≤ 150) :
+    now.gap ≤ 150 := by
+  have := h.1
+  unfold gains at this
+  omega
 
 theorem closer_topology (now was : Quality) (h : closer now was) :
     now.loops = was.loops ∧ now.chi = was.chi := ⟨h.2.1, h.2.2.1⟩
@@ -307,9 +325,15 @@ theorem closer_keeps_gates (now was : Quality) (h : closer now was)
   unfold keeps at h1 h2 h3 h4 h5
   omega
 
-/-- No result is replaced by itself, and replacing cannot go round in circles. -/
+/-- No result is replaced by itself. -/
 theorem closer_irrefl (q : Quality) : ¬ closer q q := fun h => by
   have := h.1
+  unfold gains at this
+  omega
+
+/-- Gains add up, so replacing cannot go round in circles. -/
+theorem gains_trans (a b c : Quality) (h1 : gains a b) (h2 : gains b c) : gains a c := by
+  unfold gains at *
   omega
 
 end GeomLibFormal.LatticeRules

@@ -29,6 +29,7 @@
 /* Largest mesh that is refined for another try. */
 #define FQ_OPEN_MAX_REFINED 30000
 /* Boundaries further apart than this many quads get another search. */
+#define FQ_OPEN_GOOD_CORNER 0.2 /* corner Jacobian at or below this is a dented quad */
 #define FQ_OPEN_MAX_GAP 0.15
 /* Open maps that are stretched more than this are not worth unfolding. */
 #define FQ_OPEN_MAX_EXCESS 0.3
@@ -1215,11 +1216,20 @@ static int part_keeps(double now, double was, double gate)
     return now > gate || now >= was;
 }
 
-/* A smaller gap counts only when nothing else that was good is lost. */
+/* Whether the boundaries are too far apart or a quad is dented. */
+static int part_wants_retry(const fq_open_quality *q)
+{
+    return q->gap > FQ_OPEN_MAX_GAP || q->corner <= FQ_OPEN_GOOD_CORNER;
+}
+
+/* A smaller gap, or a better worst corner once the gap is small, counts only when
+ * nothing else that was good is lost. */
 static int part_closer(const fq_open_quality *now, const fq_open_quality *was)
 {
-    return now->gap < was->gap && now->loops == was->loops && now->chi == was->chi &&
-           part_keeps(now->jac, was->jac, 0.2) && part_keeps(now->corner, was->corner, 0.2) &&
+    int gain = was->gap > FQ_OPEN_MAX_GAP ? now->gap < was->gap
+                                          : now->gap <= FQ_OPEN_MAX_GAP && now->corner > was->corner;
+    return gain && now->loops == was->loops && now->chi == was->chi &&
+           part_keeps(now->jac, was->jac, 0.2) && part_keeps(now->corner, was->corner, FQ_OPEN_GOOD_CORNER) &&
            part_keeps(now->cover, was->cover, 0.98) && part_keeps(-now->ratio, -was->ratio, -1.33) &&
            part_keeps(now->ratio, was->ratio, 0.75);
 }
@@ -1227,7 +1237,8 @@ static int part_closer(const fq_open_quality *now, const fq_open_quality *was)
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
  * far apart, search again with a step for every quad that fits on a long side and a
  * vertex on every bend, then with quads of a slightly different size: often the side
- * lengths fit, but the cover or the number of quads just does not. */
+ * lengths fit, but the cover or the number of quads just does not. A dented quad on the
+ * rim often comes from a side that runs past its corner, which this search straightens. */
 static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
                           const geomlib_quadremesh_params *p, geomlib_quadmesh *best)
 {
@@ -1237,7 +1248,7 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
     int rc;
     if (best->quad_count == 0 || best->triangle_count) return GEOMLIB_MESH_SUCCESS;
     rc = part_open_quality(part, quad, area, best, &was);
-    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && rc == GEOMLIB_MESH_SUCCESS && was.gap > FQ_OPEN_MAX_GAP; ++i) {
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && rc == GEOMLIB_MESH_SUCCESS && part_wants_retry(&was); ++i) {
         geomlib_quadmesh q = {0};
         rc = part_open_once(part, sizes[i] * quad, 1, p, &q);
         /* A search that finds nothing leaves the result as it is. */

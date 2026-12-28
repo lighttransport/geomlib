@@ -1795,6 +1795,17 @@ static void test_open_random_jagged(void)
     geomlib_quadmesh_free(&q);
     run_open_case("torus, random jagged hole, side with a seam past its corner", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
+    /* The same, but the boundaries were close enough: only the dented quad asks for the
+     * second search. */
+    m = make_random_jagged_torus(59, &c, &r);
+    punch(&m, c, r);
+    rc = geomlib_quadrangulate_field(&m, NULL, &q);
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_corner_jacobian > 0.2f,
+          "open random jagged hole: dented without a gap");
+    geomlib_quadmesh_free(&q);
+    run_open_case("torus, random jagged hole, dented without a gap", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
