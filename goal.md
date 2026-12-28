@@ -543,6 +543,30 @@ A boundary edge under 0.05 quad is treated as collapsed onto a rim corner: the f
 endpoint is moved along its rim edge to 0.2 quad, then interior corner moves run with
 the rim fixed; the move is kept only when the minimum scaled Jacobian clears 0.2 and
 the corner measure does not fall. Seed 383 goes from Jacobian 0.049, corner -0.050 to
-0.208, 0.022. Over 408 seeds: 0 low-Jacobian inputs (worst 0.208), 20 dented (worst
-corner -0.327), gap/cover/ratio still 187/104/2, max mean deviation 13.1 degrees;
-open/closed sweeps still have 0 changed rows and seed 49 is unchanged.
+ 0.208, 0.022. Over 408 seeds: 0 low-Jacobian inputs (worst 0.208), 20 dented (worst
+ corner -0.327), gap/cover/ratio still 187/104/2, max mean deviation 13.1 degrees;
+ open/closed sweeps still have 0 changed rows and seed 49 is unchanged.
+
+## Open cover retry (2026-12-28)
+
+An open result covering less than 0.98 of the input area, with room under the 1.33
+count ratio, retries once with a quad 5% smaller. The retry is kept when it covers
+more, stays above a scaled Jacobian of 0.2 and stays under the ratio limit. Over 408
+seeded jagged holes, flagged inputs drop from 236 to 204: cover failures 104 -> 31,
+gap failures 187 -> 182 (worst gap 2.22 -> 1.47), dented inputs 20 -> 24, with 0
+low-Jacobian and 2 ratio flags. Seed 6 goes from cover 0.978 to 0.980 (gap 0.12,
+Jacobian 0.399) and is a test case. Open and closed sweep rows are unchanged (0 diffs).
+
+- Negative: a global 10% larger `want` drops the first 80 holes' flagged inputs
+  44 -> 39 and cover failures 20 -> 8, but pushes seed 49's gap from 0.14 to 0.16
+  (above its 0.15 test gate) and `genus2-hole` gap from 0.11 to 0.19; reverted.
+- Negative: raising `FQ_LATTICE_UNEVEN` from 0.05 to 0.2 makes the first 80 holes
+  worse (gap 34 -> 39, cover 20 -> 21); reverted.
+- Negative: snapping every rim vertex instead of only bends moves the first 80 holes
+  to gap 36 / cover 18 (was 34 / 20); reverted.
+- Negative: a corner-preservation gate on open map acceptance did not change seed 64
+  (the lost-corner case), because the boundary-classification corners all matched;
+  reverted.
+- Negative: collapsing one interior edge of the Moebius input before pairing gives
+  ratio 1.326 with all quads, but boundary-locked relaxation reaches only Jacobian
+  0.220 and deviation 11.9 degrees, below the quality test (>0.5, <5); reverted.

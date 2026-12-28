@@ -462,9 +462,15 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   to a separation of 0.2 quad, and interior corner moves run once more with the rim
   held fixed (the move is kept only when the resulting minimum scaled Jacobian clears
   0.2 and the corner measure does not drop). Seed 383 goes from Jacobian 0.049 and
-  corner -0.050 to 0.208 and 0.022; the corpus now has 0 low-Jacobian inputs, 20 dented,
-  and unchanged gap/cover/ratio counts. Letting the boundary move in the Laplacian
-  choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
+  corner -0.050 to 0.208 and 0.022; the corpus then had 0 low-Jacobian inputs, 20
+  dented, and unchanged gap/cover/ratio counts. An open result that covers less than
+  0.98 of the input area and still has room in the count ratio retries once with a
+  quad 5% smaller; the retry is kept when it covers more, keeps the minimum scaled
+  Jacobian above 0.2 and stays within a count ratio of 1.33. On the 408 seeds this
+  takes flagged inputs from 236 to 204, cover failures from 104 to 31, gap failures
+  from 187 to 182 (worst gap 2.22 -> 1.47) and dented inputs from 20 to 24, with 0
+  low-Jacobian and 2 ratio flags and no sweep row changed. Letting the boundary move
+  in the Laplacian choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
   seed 383 cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully
   dent-free result to end the plan search (as `part_try_maps` already does per map)
   reduced the dented inputs to 11 of 408 but moved random-jagged seed 49 from gap 0.14

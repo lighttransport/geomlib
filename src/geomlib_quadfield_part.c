@@ -884,8 +884,8 @@ static int part_refine(const geomlib_trimesh *part, geomlib_trimesh *fine, const
     return rc;
 }
 
-int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
-                         const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+static int part_open_once(const geomlib_trimesh *part, double quad,
+                          const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
     /* Which corners count, how often the mesh is refined first, and whether sides with an
      * uneven number of quads cost extra. Small holes need room for the cones around them,
@@ -961,6 +961,48 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);
+    return rc;
+}
+
+/* Area of the quads as planar pieces, the same way the coverage measure counts it. */
+static double part_quad_area(const geomlib_quadmesh *q)
+{
+    double sum = 0.0;
+    size_t i;
+    for (i = 0; i < q->quad_count; ++i) {
+        const uint32_t *f = &q->quads[4 * i];
+        geomlib_vec3 a = geomlib_vec3_sub(q->vertices[f[2]], q->vertices[f[0]]);
+        geomlib_vec3 b = geomlib_vec3_sub(q->vertices[f[3]], q->vertices[f[1]]);
+        sum += 0.5 * (double)geomlib_vec3_length(geomlib_vec3_cross(a, b));
+    }
+    return sum;
+}
+
+int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
+                         const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+{
+    geomlib_quadmesh first = {0}, retry = {0};
+    geomlib_quadmesh_stats st;
+    double area = part_area(part), cover;
+    int rc = part_open_once(part, quad, p, &first);
+    if (rc != GEOMLIB_MESH_SUCCESS || !(area > 0.0)) return rc;
+    cover = part_quad_area(&first) / area;
+    /* A coarse planar cover can miss more than the requested size; retry once with a
+     * slightly smaller quad so the surface is covered, unless the count would leave
+     * the size gate or the retry is not better. */
+    if (cover < 0.98 && (double)first.quad_count * quad * quad <= 1.33 * area) {
+        double q2 = 0.95 * quad;
+        if (part_open_once(part, q2, p, &retry) == GEOMLIB_MESH_SUCCESS &&
+            geomlib_quadmesh_compute_stats(&retry, &st) == GEOMLIB_MESH_SUCCESS &&
+            st.min_scaled_jacobian > 0.2f && (double)retry.quad_count * quad * quad <= 1.33 * area &&
+            part_quad_area(&retry) / area > cover) {
+            geomlib_quadmesh_free(&first);
+            first = retry;
+            memset(&retry, 0, sizeof(retry));
+        }
+        geomlib_quadmesh_free(&retry);
+    }
+    *out = first;
     return rc;
 }
 
