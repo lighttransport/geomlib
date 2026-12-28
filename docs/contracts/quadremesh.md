@@ -419,7 +419,12 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   ratio, 1.331 against the 1.33 gate). One-sided parts first try pairing without
   pre-remeshing or splitting (`part_pairing`); the Moebius strip pairs into one quad
   per input cell, 288 all-quad with angles 84..96 and Jacobian 0.705, where
-  pre-remeshing and splitting gave 414 with angles 18..161. `disk-coarse` is an
+  pre-remeshing and splitting gave 414 with angles 18..161. Collapsing one interior
+  edge of the input before pairing removes one pair and brings the ratio to 1.326,
+  with all quads and boundary at 96, but the best Laplacian relaxation with the
+  boundary held still reaches only Jacobian 0.220 and mean deviation 11.9 degrees
+  after 2 steps (0.294 and 10.4 after 50), below the strip's quality gate
+  (Jacobian > 0.5, deviation < 5), so the 288-quad pairing stays. `disk-coarse` is an
   octagon with 45-degree turns at every rim vertex and about 9 quads wanted: at 12
   quads its bend angles force a mean deviation of at least 15 degrees, and the lattice
   map reaches 17.9, while the finer maps that stay under 15 degrees use 16 to 21 quads
