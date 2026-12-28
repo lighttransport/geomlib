@@ -1704,9 +1704,14 @@ static void test_open_random_jagged(void)
     geomlib_trimesh_free(&m);
     /* A cover below 0.98 retries with a slightly smaller quad, keeping the count
      * within the size gate and the quads above the Jacobian gate. */
-    m = make_random_jagged_torus(6, &c, &r);
+     m = make_random_jagged_torus(6, &c, &r);
+     punch(&m, c, r);
+     run_open_case("torus, random jagged hole covered", &m, 0.15, 0.98);
+     geomlib_trimesh_free(&m);
+    /* The 10% smaller retry also keeps a jagged rim's gap under the gate. */
+    m = make_random_jagged_torus(17, &c, &r);
     punch(&m, c, r);
-    run_open_case("torus, random jagged hole covered", &m, 0.15, 0.98);
+    run_open_case("torus, random jagged hole retried", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
     /* A clear folded corner at the rim sends the search on to the other plans. */
     m = make_random_jagged_torus(41, &c, &r);

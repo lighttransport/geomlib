@@ -567,6 +567,20 @@ Jacobian 0.399) and is a test case. Open and closed sweep rows are unchanged (0 
 - Negative: a corner-preservation gate on open map acceptance did not change seed 64
   (the lost-corner case), because the boundary-classification corners all matched;
   reverted.
-- Negative: collapsing one interior edge of the Moebius input before pairing gives
-  ratio 1.326 with all quads, but boundary-locked relaxation reaches only Jacobian
+ - Negative: collapsing one interior edge of the Moebius input before pairing gives
+ ratio 1.326 with all quads, but boundary-locked relaxation reaches only Jacobian
   0.220 and deviation 11.9 degrees, below the quality test (>0.5, <5); reverted.
+
+## Cover retry strengthened (2026-12-28)
+
+The first cover retry used a quad 5% smaller (0.95). With the exact rim distance
+used by `quad_sweep` (both endpoints and the midpoint of every boundary edge), it
+left 31 cover flags of 408. Retrying with a quad 10% smaller (0.90) instead gives,
+on the 408-seed corpus: 2 cover flags (was 31), 170 gap flags (was 184), 19 dented
+inputs (was 24), 0 low-Jacobian and 2 ratio flags; worst cover 0.977 -> 0.979,
+worst gap 1.97 unchanged, max mean deviation 13.1 unchanged. On the first 80 seeds:
+cover 6 -> 0, gap 36 -> 32, dented 4 -> 3, max mean deviation 8.9 -> 8.5 degrees.
+Open and closed sweep rows are unchanged. Seed 17 (previously gap 0.48, cover 0.980)
+is added as a regression case; with the smaller retry it has gap 0.10, cover 0.984.
+- Factor 0.92 gives cover 0 on 80 seeds (gap 33, dent 4); factor 0.88 gives the same
+  80-seed counts as 0.90 but pushes some retries to ratio 1.33, so 0.90 is kept.

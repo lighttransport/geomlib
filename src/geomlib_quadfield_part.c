@@ -991,7 +991,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
      * slightly smaller quad so the surface is covered, unless the count would leave
      * the size gate or the retry is not better. */
     if (cover < 0.98 && (double)first.quad_count * quad * quad <= 1.33 * area) {
-        double q2 = 0.95 * quad;
+        double q2 = 0.90 * quad;
         if (part_open_once(part, q2, p, &retry) == GEOMLIB_MESH_SUCCESS &&
             geomlib_quadmesh_compute_stats(&retry, &st) == GEOMLIB_MESH_SUCCESS &&
             st.min_scaled_jacobian > 0.2f && (double)retry.quad_count * quad * quad <= 1.33 * area &&
