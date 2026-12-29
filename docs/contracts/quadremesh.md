@@ -1786,3 +1786,26 @@ warning and raises mean angle deviation by at most one degree. The
 connectivity stays fixed apart from choosing the triangulation diagonal.
 This is a local quality check. It does not guarantee source crease
 alignment or a bound on the distance between surfaces.
+
+## Grid disk model in Lean
+
+`formal/GeomLibFormal/GridDisk.lean` models discrete checks as follows.
+
+- For `disk_paths`, a unit-step return cannot be rejected by the
+  remaining-distance test. A point passing that test at zero remaining
+  steps is the origin. Other heuristic pruning may still discard a fit.
+- For `disk_fill`, crossing bits uniquely determine filled cells in
+  each row. Recovering the vertical boundary from the cells returns the
+  original bits. The parity and signed-area theorems assume the vertical
+  edges of a simple counterclockwise orthogonal polygon, with alternating
+  entering and exiting crossings and even count per row. The C count
+  check and manifold incidence identity imply Euler characteristic one.
+- Splitting an odd perimeter up to 64 gives an even perimeter within
+  the bound. For the final selection after `disk_trial`, a passing
+  incumbent remains passing with a nonincreasing deviation rank across
+  any sequence of comparisons.
+
+The model assumes correct crossing extraction, incidence counts, pass
+flags and an order-preserving rank for finite angle deviations. It
+does not verify the C implementation, continuous surface geometry,
+floating-point projection or absence of self-intersections.

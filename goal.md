@@ -1,6 +1,6 @@
 # Goal: improve quad remeshing on scans and CAD parts
 
-## Active goal prompt (started 2026-12-30)
+## Goal prompt (five items evaluated 2026-12-30)
 
 Continue GeomLib from local baseline `6d3bd99`. Work through these five
 items in order. Record a reproducible baseline, changes, negative trials
@@ -1251,3 +1251,11 @@ construction CPU time from 119 to 17 ms. Output hashes matched.
 Total user time changed from 32.56 to 33.57 seconds under concurrent
 load. Index construction was under 0.4% of the original total. Dropped
 the cache experiment.
+
+### Item 5 result — Lean grid disk invariants
+
+`formal/GeomLibFormal/GridDisk.lean` checked with Lean 4.36.0. The
+full `formal/check.sh` passed including the generated table comparisons.
+See the quadremesh contract for assumptions and limits. All five items
+have results. Open problems include large-patch timeouts, oversized CAD
+pairings and the remaining 65 small-patch gaps.
