@@ -185,3 +185,42 @@ relation. Singletons count as families of size 1.
 Existing JSON fields and CSV columns keep their names and order; the fields
 above are appended (JSON: before the unchanged trailing
 `valence_histogram`; CSV: after `hausdorff_upper`).
+
+## External scan and CAD survey
+
+Build `quad_sweep` as above. For a single trusted triangulated OFF mesh,
+run `quad_sweep --off-stdin < input.off`. This runs the field method with
+P5 enabled. Open meshes use the holdout thresholds. Closed meshes check
+validation, closure, Euler characteristic, all-quad output, size and both
+Jacobian minima. These checks do not measure surface distance on closed
+inputs.
+
+The Python standard-library driver reads the PLY ZIP from
+[The Open Aurignacian Project, Volume 1, Fumane Cave](https://zenodo.org/records/6362150)
+by Armando Falcucci and Marco Peresani, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Keep the archive outside Git. The driver checks the publisher's MD5 for
+this specific archive and reads members without extracting paths.
+It retains triangle winding and vertex indices up to compact renumbering.
+Each patch starts at triangle floor(F/2) and grows breadth first across
+shared edges. The artificial boundary need not form a simple loop.
+
+For CAD, point the same script at a directory of trusted triangle STL
+parts. The recorded sample uses the twelve smallest STL files by byte size
+in [Prusa MK3 printed parts](https://github.com/prusa3d/Original-Prusa-i3/tree/902885a41340eea19c19c10d36dfc4af8e209d47/Printed-Parts/stl).
+The driver welds identical STL positions and tests each complete part.
+
+```sh
+tool=tools/quad_compare/build/quad_sweep
+scan=tools/quad_compare/scan_sweep.py
+zip=../geomlib-scans/Fumane_Blades_Bladelets_ply.zip
+python3 "$scan" "$tool" "$zip" --faces 128 > patches.tsv
+python3 "$scan" "$tool" "$zip" --whole-max 12000 --timeout 120 > whole.tsv
+python3 "$scan" "$tool" ../geomlib-scans/cad --timeout 120 > cad.tsv
+```
+
+Columns give the zero-based index, member name, original triangle count
+and sweep output. The output field `tri` counts the triangles actually
+remeshed. Use `--part I --parts N` to select indices congruent to I modulo
+N. Timeouts apply to each remesher process and are reported as TIMEOUT.
+Check ERROR and FAILED rows before interpreting the quality flags.

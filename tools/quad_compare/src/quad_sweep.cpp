@@ -4,6 +4,7 @@
  *
  * Usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [group ...]
  *        quad_sweep --holdout N [--part I N] [--only TEXT] [--no-time]
+ *        quad_sweep --off-stdin < triangles.off
  *   groups: tori turned closed parts open (default: all)
  *   --part I N   run only every Nth case, starting with case I (0-based)
  *   --tori N     number of random tori (default 300)
@@ -19,6 +20,7 @@
  * boundary loops of the output and of the input; `lost`, the input corners (under 135 or
  * over 225 degrees) without an output vertex. PAIRED marks the result of the pairing method.
  */
+#include <geomlib/geomlib_io.h>
 #include <geomlib/geomlib_mesh.h>
 #include <geomlib/geomlib_quadremesh.h>
 #include <geomlib/geomlib_random.h>
@@ -555,6 +557,11 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
             if (c.around > 0.0 && fit < 3.5) { sum.narrow++; notes += " NARROW"; }
             else { sum.skewed++; notes += " SKEWED"; }
         }
+        if (closed && c.group == "holdout") {
+            if (q.triangle_count) notes += " MIXED";
+            if (!(st.min_scaled_jacobian > 0.2f)) notes += " JACOBIAN";
+            if (!(st.min_corner_jacobian > 0.2f)) notes += " DENT";
+        }
         if (!closed) {
             if (paired) { sum.paired++; notes += " PAIRED"; }
             if (loops_in != loops_out && st.euler_characteristic == chi) { sum.wrong_topology++; notes += " LOOPS"; }
@@ -743,6 +750,24 @@ std::vector<Case> make_cases(int tori) {
 } /* namespace */
 
 int main(int argc, char **argv) {
+    std::map<std::string, Totals> totals;
+    if (argc == 2 && std::string(argv[1]) == "--off-stdin") {
+        std::vector<char> bytes;
+        char buf[8192];
+        while (size_t n = std::fread(buf, 1, sizeof(buf), stdin)) {
+            if (bytes.size() + n > 64 * 1024 * 1024) return 2;
+            bytes.insert(bytes.end(), buf, buf + n);
+        }
+        geomlib_trimesh mesh{};
+        if (bytes.empty() || std::ferror(stdin) ||
+            geomlib_mesh_load_mem(&mesh, "off", bytes.data(), bytes.size()) != GEOMLIB_IO_SUCCESS) return 2;
+        Mesh m = from_trimesh(&mesh);
+        if (m.f.empty()) return 2;
+        for (const auto &v : m.v)
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return 2;
+        run({"holdout", "external", {}}, m, 0, 1, true, totals);
+        return 0;
+    }
     int part = 0, parts = 1, tori = 300, holdout = 0;
     bool timing = true;
     std::string only;
@@ -765,7 +790,6 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [--holdout N | tori|turned|closed|parts|open ...]\n");
         return 2;
     }
-    std::map<std::string, Totals> totals;
     if (holdout) {
         const char *family[] = {"torus", "disk", "one", "two"};
         for (int64_t i = part; i < holdout; i += parts) {

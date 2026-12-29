@@ -926,3 +926,30 @@ Euler characteristic and loop count imply equal genus conditional on the
 connected orientable surface formula. See the contract for assumptions
 about the C data structures. All 20 files and both generated tables passed
 `formal/check.sh` with Lean 4.37.1.
+
+### External field remeshing survey
+
+The pinned Fumane Cave archive and Prusa MK3 sources and commands are
+in `tools/quad_compare/README.md`. The archive passed its published MD5
+and all 732 ZIP members were read (92,029,530 source triangles). Data
+and per-case TSVs stay outside Git.
+
+- All 732 edge-connected 128-triangle patches validated. Only 127 passed
+  all quality gates. Overlapping misses comprised 483 GAP, 176 SIZE,
+  92 COVER, 23 DENT and 7 JACOBIAN. The cuts introduce artificial
+  boundaries. These results cannot be extrapolated to intact scans.
+- All 28 intact scans up to 12,000 triangles passed the closed checks.
+  Two larger whole scans also passed at 55,230 and 100,088 triangles.
+  Reproduce with `--whole-max 101000 --parts 732` and `--part 165` or
+  `--part 279`. Those two runs took 6.48 and 14.71 seconds. The closed
+  checks omit surface distance. No full-resolution claim for the rest.
+- Nine of twelve whole CAD parts validated and three passed the quality
+  gates. Six missed both Jacobian minima and four also missed size.
+  In sorted filename order, indices 5 and 9 returned DEGENERATE despite
+  paired oriented input edges. Index 5 (1,412 triangles, Euler -20)
+  timed out at 120 seconds and returned DEGENERATE after 124.49 seconds
+  on an isolated 300-second retry. Index 11 returned INVALID and had
+  three edges with four incidences after exact STL welding.
+
+Prioritize the patch boundary gap and a bounded failure path for the
+slow CAD case. Retain both the coverage and quality gates.
