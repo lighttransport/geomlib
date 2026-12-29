@@ -1831,3 +1831,64 @@ The model assumes correct crossing extraction, incidence counts, pass
 flags and an order-preserving rank for finite angle deviations. It
 does not verify the C implementation, continuous surface geometry,
 floating-point projection or absence of self-intersections.
+
+## Surface fitting and fallback limits
+
+On an accepted jagged patch, `part_fit_diagonals` samples the distance
+to the source at the two triangle centroids for each possible split.
+Rotate the cyclic order of the quad only when both the sum and maximum
+decrease and the new split meets the mesh's previous minimum scaled
+Jacobian. This leaves positions, winding and edges intact. Consumers
+must split on indices 0 and 2 to see the chosen triangles. A centroid
+test cannot certify a Hausdorff bound.
+
+For a small disk with 24–64 boundary edges, if the earlier searches have
+no passing disk and the field still misses the rim, try a wider beam at
+eight starts. Then try eight starts with a chart normal adjusted toward
+the least aligned triangle. Every triangle must still face forward. On
+even rims with room for two more sites, bisect adjacent edges or a pair
+further apart. Insert the later midpoint first to keep indices stable.
+Up to 128 adjacent and 64 spaced trials use the adjusted chart search.
+Stop on the first passing disk. This can increase runtime and skew on
+previously failing cuts.
+
+## Closed mechanical parts
+
+A closed part with handles, substantial axis-aligned face area and a
+poor, oversized result may try a projected grid boundary. The search
+requires projection and smoothing, at most 4096 triangles, 32–512
+requested quads and the default memory budget. Each grid has fewer
+than 20,000 cells. Classify centers by the first ray crossing and
+emit oriented faces between occupied and empty cells. Try 240 cubic
+grids and, if needed, up to 2700 elongated grids.
+
+Validate the closed boundary, the Euler characteristic, connectivity
+and a single cyclic link per vertex before projection. After projection
+and corner fitting require validation, both Jacobians above 0.2, mean
+angle deviation at most 15 degrees and the usual size gate. Require
+positive signed volume within 30% of the input and an output vertex
+within 2.5 requested edge lengths of every input vertex. Prefer small
+changes in volume, sample positions and projection distances.
+
+These checks do not establish isotopy, absence of self-intersections
+or preservation of individual holes at their original locations. The
+grid is axis-dependent and can round off features or miss thin walls.
+Applications requiring close dimensional tolerances should check the
+result against the source.
+
+## Boundary edits in Lean
+
+`formal/GeomLibFormal/BoundaryEdit.lean` models an edge bisection and
+its inverse on one loop cut at a retained vertex. Under the local
+manifold incidence assumptions, a legal collapse removes one vertex,
+two edges, one triangle and one boundary site. A chain preserves Euler
+characteristic, triangular incidence, loop length accounting, a minimum
+of three sites and the ordered list of protected labels. Two splits
+preserve parity. The handle-count theorem assumes connected closed
+orientable surfaces satisfying the genus formula.
+
+The edit assumptions correspond to the link checks in premeshing and
+the rim splits in `part_disk`. The C pairing path independently tests
+sharp positions with `part_retains_corners`. Membership alone does not
+prove their order. The model does not verify the C implementation,
+floating-point classification, projections or arbitrary mesh topology.
