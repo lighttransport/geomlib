@@ -150,6 +150,18 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
  * nothing, in every iteration up to the limit. */
 #define FQ_UNFOLD_ROUNDING 1e-15
 
+/* x += a * y, followed by dot(next, x) when another history pair follows. */
+static double fq_update_dot(size_t n, double *x, double a, const double *y, const double *next)
+{
+    size_t i;
+    double dot = 0.0;
+    for (i = 0; i < n; ++i) {
+        x[i] += a * y[i];
+        if (next) dot += next[i] * x[i];
+    }
+    return dot;
+}
+
 static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
                             double mu, double C, double scale,
                             int maxit, double tol, int verbose,
@@ -158,7 +170,7 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
     size_t N = 2 * c->nvar, i;
     int hist_m = 15, head = 0, hist = 0, it = 0;
     double *g, *gn, *zn, *qv, *S, *Y, *rho, *al;
-    double E, mind = 1e300;
+    double gamma = 1.0, E, mind = 1e300;
     size_t flips = 0;
     E = fq_unfold_eval(c, z, NULL, mu, C, scale, &mind, &flips);
     if (E_out) *E_out = E;
@@ -189,42 +201,42 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
                     it, E, flips, mind, gnorm);
         if (gnorm < tol) break;
         if (c->T > 512 && flips == 0 && gnorm < 0.1) break;
-        memcpy(qv, g, N * sizeof(double));
-        for (j = hist - 1; j >= 0; --j) {
-            int idx = (head - hist + j + hist_m) % hist_m;
-            double dot = 0.0;
-            for (i = 0; i < N; ++i) dot += S[(size_t)idx * N + i] * qv[i];
-            al[j] = rho[idx] * dot;
-            for (i = 0; i < N; ++i) qv[i] -= al[j] * Y[(size_t)idx * N + i];
-        }
+        /* Each history update also computes the next dot product, in the
+         * same coordinate order as a separate pass. The backward sweep ends
+         * at the oldest pair, where the forward sweep starts. */
         {
-            double gamma = 1.0;
-            if (hist > 0) {
-                int last = (head - 1 + hist_m) % hist_m;
-                double sy = 0.0, yy = 0.0;
-                for (i = 0; i < N; ++i) {
-                    sy += S[(size_t)last * N + i] * Y[(size_t)last * N + i];
-                    yy += Y[(size_t)last * N + i] * Y[(size_t)last * N + i];
-                }
-                if (sy > 0.0 && yy > 1e-30) gamma = sy / yy;
+            int idx = (head + hist_m - 1) % hist_m;
+            double dot = 0.0;
+            for (i = 0; i < N; ++i) {
+                qv[i] = g[i];
+                if (hist) dot += S[(size_t)idx * N + i] * g[i];
             }
-            for (i = 0; i < N; ++i) gn[i] = gamma * qv[i];
+            for (j = hist - 1; j >= 0; --j) {
+                int prev = (idx + hist_m - 1) % hist_m;
+                al[j] = rho[idx] * dot;
+                dot = fq_update_dot(N, qv, -al[j], Y + (size_t)idx * N, j ? S + (size_t)prev * N : NULL);
+                if (j) idx = prev;
+            }
+            for (i = 0; i < N; ++i) {
+                gn[i] = gamma * qv[i];
+                if (hist) dot += Y[(size_t)idx * N + i] * gn[i];
+            }
+            for (j = 0; j < hist; ++j) {
+                int next = (idx + 1) % hist_m;
+                double factor = al[j] - rho[idx] * dot;
+                dot = fq_update_dot(N, gn, factor, S + (size_t)idx * N, j + 1 < hist ? Y + (size_t)next * N : NULL);
+                idx = next;
+            }
         }
-        for (j = 0; j < hist; ++j) {
-            int idx = (head - hist + j + hist_m) % hist_m;
-            double dot = 0.0, bcoef;
-            for (i = 0; i < N; ++i) dot += Y[(size_t)idx * N + i] * gn[i];
-            bcoef = rho[idx] * dot;
-            for (i = 0; i < N; ++i)
-                gn[i] += S[(size_t)idx * N + i] * (al[j] - bcoef);
+        for (i = 0; i < N; ++i) {
+            gn[i] = -gn[i];
+            gd += g[i] * gn[i];
         }
-        for (i = 0; i < N; ++i) gn[i] = -gn[i];
-        for (i = 0; i < N; ++i) gd += g[i] * gn[i];
         if (!(gd < 0.0)) {
             double g2 = 0.0;
             for (i = 0; i < N; ++i) { gn[i] = -g[i]; g2 += g[i] * g[i]; }
             gd = -g2;
-            head = 0; hist = 0;
+            head = 0; hist = 0; gamma = 1.0;
         }
         if (-gd <= FQ_UNFOLD_ROUNDING * ((double)c->T + fabs(E))) break;
         for (i = 0; i < N; ++i) {
@@ -272,11 +284,12 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
                 En = fq_unfold_eval(c, zn, gn, mu, C, scale, &mind, &flips);
             }
             {
-                double sy = 0.0;
+                double sy = 0.0, yy = 0.0;
                 for (i = 0; i < N; ++i) {
                     double ds = zn[i] - z[i];
                     double dy = gn[i] - g[i];
                     sy += ds * dy;
+                    yy += dy * dy;
                     qv[i] = dy;
                 }
                 if (sy > 1e-16 * (1.0 + fabs(sy))) {
@@ -286,6 +299,7 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
                         Y[(size_t)idx * N + i] = qv[i];
                     }
                     rho[idx] = 1.0 / sy;
+                    gamma = yy > 1e-30 ? sy / yy : 1.0;
                     head = (head + 1) % hist_m;
                     if (hist < hist_m) ++hist;
                 }

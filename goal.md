@@ -836,3 +836,26 @@ Seed 133 is now a regression case. All 408 seeds pass, the other 407 rows
 were unchanged and all 960 sweep rows matched. WebAssembly matched the
 native row for 133 and passed all 231 smoke checks. All three release suites
 passed 268 tests each and all 25 sanitizer groups passed.
+
+### Fewer passes over the unfold history (2026-12-29)
+
+Energy and gradient evaluations accounted for 30–41% of CPU time on three
+slow holes. Each L-BFGS history update now accumulates the next dot product
+while the updated coordinate is in hand. The initial scaling is saved when
+the history pair is accepted and reset when the history is cleared. The
+summation order, history length and stopping tests stay the same.
+
+| Seed | Before (CPU s) | After (CPU s) | Reduction |
+|---|---:|---:|---:|
+| 26 | 8.21 | 7.62 | 7.2% |
+| 256 | 4.81 | 4.44 | 7.6% |
+| 266 | 9.00 | 8.41 | 6.5% |
+
+These are mean user CPU seconds for four paired runs, one version on each
+hardware thread of a single core, swapping threads after each run. Alternating
+unpinned wall times were noisy, with a slower median on 26 and 266. The
+paired figures measure CPU time under contention.
+All 408 seed reports and 960 sweep rows matched. WebAssembly passed 231
+smoke checks and matched native on 26, 256, 266, 133, 288 and 367.
+All four native builds were warning-free. Each release suite passed 268 tests
+and all 25 sanitizer groups passed.
