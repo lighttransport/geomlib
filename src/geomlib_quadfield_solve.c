@@ -145,6 +145,11 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
     return E;
 }
 
+/* The energy adds one term of about 1 per triangle. A step that promises less than this
+ * share of it is lost in rounding: the line search then halves it dozens of times for
+ * nothing, in every iteration up to the limit. */
+#define FQ_UNFOLD_ROUNDING 1e-15
+
 static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
                             double mu, double C, double scale,
                             int maxit, double tol, int verbose,
@@ -221,6 +226,7 @@ static void fq_unfold_lbfgs(const fq_unfold_ctx *c, double *z,
             gd = -g2;
             head = 0; hist = 0;
         }
+        if (-gd <= FQ_UNFOLD_ROUNDING * ((double)c->T + fabs(E))) break;
         for (i = 0; i < N; ++i) {
             double ax = fabs(gn[i]);
             if (ax > maxp) maxp = ax;

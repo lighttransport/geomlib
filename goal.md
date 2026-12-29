@@ -735,3 +735,27 @@ off has to get better.
 - 168 no longer ends on the fallback, so seed 188 with quads 6% larger now covers its interior
   corner moves (worst quad 0.190 without them, 0.360 with them).
 - The size still matters: 168 asked for quads 2% or 4% smaller keeps too many quads.
+
+### Unfolding stops at rounding level (2026-12-29)
+
+Unfolding maps took two thirds of the time on the 408 holes. On seed 266 the solver took
+46,000 steps but 495,000 energy evaluations: 432,000 were line search steps rejected after it
+had converged, when the best step left promised about 1e-13 on an energy of 185. Each
+iteration then halved the step some 30 times, up to the limit of 600 iterations. It now stops
+when a step promises less than 1e-15 of the energy terms (`FQ_UNFOLD_ROUNDING`).
+
+| Alone, 8 threads for the corpus | Before | Now |
+|---|---|---|
+| 408 random jagged holes | 63 s | 34 s |
+| Seed 266 | 16.6 s | 5.7 s |
+| Seed 26 | 10.6 s | 5.1 s |
+| Seed 256 | 7.8 s | 3.0 s |
+
+Flags and quad counts are the same on all 408. Seven inputs (64, 207, 232, 274, 314, 362, 372)
+differ by up to 0.003 in a Jacobian: rounding already decided them.
+- Factors of 5e-16, 3e-16 and 1.5e-16 are slower (39, 45 and 53 s) and still move 6, 5 and 7
+  inputs, some more (218 gets other quad counts); not used.
+- Rejecting steps outside the barrier before the full evaluation saves nothing: only 257 of
+  the rejected steps are outside.
+- Giving up on a map sooner is not safe: maps that open need up to 10 rounds, and look like
+  those that never do until the last ones.
