@@ -1004,3 +1004,30 @@ the isolated retry. Nine validated and three passed all quality gates.
 The expensive case still returns DEGENERATE. Disabling smoothing did
 not fix its extremely thin fallback quads. The other two rejected parts
 also remain unresolved.
+
+### Small disk retries on scan patches
+
+Shifting vertices to bends without forcing extra steps along every long
+side recovered 96 of 432 gap misses. A coarser constrained retry recovered
+another 20. Compare against the original request and accept only a full
+pass. The new jittered grid test drops the gap from 0.28 to 0.13.
+Direct triangle pairing left unmatched faces in most cases. A trial
+that split a boundary quad at a missing bend on its two incident source
+edges recovered only seven single-step cases. Neither alternative shipped.
+
+All 732 scan patches validated. Passes rose from 181 to 297 with 116
+changed hashes and no regressions on the gates. Of those changes, 57
+changed quad count and 45 kept more corners. None lost extra corners.
+Skew warnings appeared on 18 and cleared on two. Remaining overlapping
+misses were 316 GAP, 175 SIZE, 71 COVER, 20 DENT and 7 JACOBIAN.
+The local report is `patches-shift.tsv`.
+
+On every sixth original gap miss in index order (72 patches), alternating
+the execution order of the two binaries, total user CPU time increased
+from 10.98 to 15.26 seconds. Median per-process user time rose from 0.110
+to 0.158 seconds. The extra retries are limited to unresolved small disks.
+
+With both the CAD and disk changes, all 408 original hole cases and
+960 untimed sweep rows matched. Four builds compiled without warnings.
+Strict, BE and no-BE passed 268/268 tests each. ASan passed 25 quadremesh
+groups and WebAssembly passed 231 checks.

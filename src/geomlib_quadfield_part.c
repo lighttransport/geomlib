@@ -772,7 +772,7 @@ static void open_setup_free(fq_open_setup *s)
     s->rc = GEOMLIB_MESH_ERROR_INVALID;
 }
 
-typedef enum { PART_FIRST, PART_CLOSE_RIM, PART_BALANCE_RIM } part_search;
+typedef enum { PART_FIRST, PART_CLOSE_RIM, PART_BALANCE_RIM, PART_SHIFT_RIM } part_search;
 
 /* A tooth rounded to a half turn can require a cone inside the surface. If
  * there is just one such corner and a quarter turn there balances the whole
@@ -792,11 +792,12 @@ static int part_balance_rim(fq_boundary *bd, long long chi)
     return 1;
 }
 
-/* Both retries ask for enough steps on long sides and let their vertices shift to meet bends. */
+/* Shift-only retries let vertices meet bends without forcing extra steps
+ * along every long side. */
 static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners corners, int level,
                              double want, int even, part_search search, fq_open_setup *s)
 {
-    int close_rim = search != PART_FIRST;
+    int floor_sides = search == PART_CLOSE_RIM || search == PART_BALANCE_RIM;
     geomlib_trimesh fine = {0}, next = {0};
     int32_t *cones = NULL;
     uint32_t *seams = NULL, *orig = NULL;
@@ -812,7 +813,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_split_bridges(&fine, &s->work);
     geomlib_trimesh_free(&fine);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_boundary_build(&s->work, quad, corners, &s->bd);
-    s->bd.shift = close_rim;
+    s->bd.shift = search != PART_FIRST;
     /* Skip the ways that find the corners of an earlier one. */
     for (mode = 0; mode < (int)corners && rc == GEOMLIB_MESH_SUCCESS; ++mode) {
         fq_boundary other = {0};
@@ -838,7 +839,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
         rc = geomlib_fq_build_seam_pairs(&s->cut, orig, seams, s->nseam, &s->pairs, &s->np);
     if (rc == GEOMLIB_MESH_SUCCESS && s->np != s->nseam) rc = GEOMLIB_MESH_ERROR_INVALID;
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = geomlib_fq_lattice_maps(&s->work, &s->cut, orig, cones, s->pairs, s->np, &s->bd, NULL, want, even, close_rim,
+        rc = geomlib_fq_lattice_maps(&s->work, &s->cut, orig, cones, s->pairs, s->np, &s->bd, NULL, want, even, floor_sides,
                                      FQ_PART_MAX_MAPS, &s->lat);
     free(cones); free(seams); free(orig);
     s->rc = rc;
@@ -1371,7 +1372,7 @@ static geomlib_vec3 part_diagonal_normal(const geomlib_vec3 *v, const uint32_t *
 /* Try to repair a missed rim or area gate without changing the connectivity.
  * Roll back all coordinates unless the finished mesh passes every gate. */
 static int part_refit(const geomlib_trimesh *part, double quad, double area, geomlib_quadmesh *q,
-                      const fq_open_quality *was)
+                      fq_open_quality *was)
 {
     size_t i, bytes = q->vertex_count * sizeof(geomlib_vec3);
     geomlib_vec3 *original;
@@ -1410,6 +1411,7 @@ static int part_refit(const geomlib_trimesh *part, double quad, double area, geo
                 break;
         }
         if (i == q->quad_count) {
+            *was = now;
             free(original);
             return rc;
         }
@@ -1493,6 +1495,31 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
     }
     if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
         rc = part_refit(part, quad, area, best, &was);
+    /* On a small disk the extra steps can consume much of the face
+     * budget. Try shifting alone, then a coarser grid with the step
+     * constraint. Compare every candidate at the original size. */
+    if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && was.gap > FQ_OPEN_MAX_GAP &&
+        was.loops == 1 && was.chi == 1 && part->triangle_count <= 512) {
+        static const double scale[] = {1.0, 0.95, 1.25};
+        for (i = 0; i < sizeof(scale) / sizeof(scale[0]); ++i) {
+            geomlib_quadmesh_free(&saved);
+            rc = part_open_once(part, quad * scale[i], i < 2 ? PART_SHIFT_RIM : PART_CLOSE_RIM, p, &saved);
+            if (rc == GEOMLIB_MESH_ERROR_MEMORY) break;
+            if (rc != GEOMLIB_MESH_SUCCESS || !saved.quad_count || saved.triangle_count) {
+                rc = GEOMLIB_MESH_SUCCESS;
+                continue;
+            }
+            rc = part_open_quality(part, quad, area, &saved, &now);
+            if (rc == GEOMLIB_MESH_SUCCESS) rc = part_refit(part, quad, area, &saved, &now);
+            if (rc != GEOMLIB_MESH_SUCCESS) break;
+            if (!part_wants_retry(&now) && now.jac > 0.2 && now.cover <= 1.03 && part_closer(&now, &was)) {
+                geomlib_quadmesh_free(best);
+                *best = saved;
+                memset(&saved, 0, sizeof(saved));
+                break;
+            }
+        }
+    }
     geomlib_quadmesh_free(&saved);
     return rc;
 }

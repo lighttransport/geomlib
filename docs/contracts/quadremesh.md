@@ -1714,3 +1714,14 @@ can be skipped. Near ties, sensitive area or field-angle cases, and all
 potential improvements use the original summation order for the decision.
 The screening tolerance is numerical and does not guarantee identical
 decisions on arbitrary ill-conditioned data.
+
+## Small disk retries
+
+On projected disk outputs (one loop, Euler characteristic one) from at
+most 512 triangles, a remaining gap above 0.15 triggers up to three more
+searches. The first two permit rim shifts at 1.0 and 0.95 of the requested
+edge length without imposing a minimum step count on long sides. The last
+uses the long-side constraint at 1.25. Refit each candidate if needed and
+evaluate it at the original requested size. Replacement requires an
+all-quad result, unchanged loop count and Euler characteristic, and all
+the gap, coverage, count and Jacobian gates. Skew remains a diagnostic.
