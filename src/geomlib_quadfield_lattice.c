@@ -1302,11 +1302,24 @@ static double lattice_open_cost(const fq_lattice_ctx *c, double energy, double a
     return 0.5 * energy / area - 1.0 + lg * lg + 10.0 * small + (geo > 0.0 ? c->even * (uneven / geo) : 0.0);
 }
 
+static double lattice_closed_cost(const fq_lattice_ctx *c, const double *z, double want,
+                                  double area, double energy, double x, double y,
+                                  const double fsum[2], double sense, double *area_out, double *excess_out)
+{
+    double th, turn, lg;
+    th = 4.0 * sense * atan2(y, x);
+    turn = 0.5 * (1.0 - (fsum[0] * cos(th) - fsum[1] * sin(th)));
+    lg = log(area / want);
+    if (area_out) *area_out = area;
+    if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
+    return 0.5 * energy / area - 1.0 + lg * lg + 0.25 * turn + 10.0 * lattice_narrow(c, z);
+}
+
 static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want, const double *e1,
                            const double *e2, const double fsum[2], double sense,
                            double *area_out, double *excess_out)
 {
-    double area = lattice_form(c->s, c->n, z, z), energy, th, turn, lg;
+    double area = lattice_form(c->s, c->n, z, z), energy;
     if (!(area > 0.5)) return 1e300;
     energy = lattice_form(c->m, c->n, z, z);
     if (c->bd) {
@@ -1319,12 +1332,8 @@ static double lattice_cost(const fq_lattice_ctx *c, const double *z, double want
         if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
         return lattice_open_cost(c, energy, area, want, c->walk);
     }
-    th = 4.0 * sense * atan2(lattice_form(c->m, c->n, e2, z), lattice_form(c->m, c->n, e1, z));
-    turn = 0.5 * (1.0 - (fsum[0] * cos(th) - fsum[1] * sin(th)));
-    lg = log(area / want);
-    if (area_out) *area_out = area;
-    if (excess_out) *excess_out = 0.5 * energy / area - 1.0;
-    return 0.5 * energy / area - 1.0 + lg * lg + 0.25 * turn + 10.0 * lattice_narrow(c, z);
+    return lattice_closed_cost(c, z, want, area, energy, lattice_form(c->m, c->n, e1, z),
+                               lattice_form(c->m, c->n, e2, z), fsum, sense, area_out, excess_out);
 }
 
 /* Penalty for candidates that give a short bent side only one quad. Candidates from
@@ -1424,6 +1433,42 @@ static void lattice_walk(const fq_lattice_ctx *c, double want, double *z)
     }
 }
 
+/* A closed map trial changes one coordinate. Cache the two matrix products
+ * of the current map, then evaluate the trial by adding one signed column.
+ * Refresh after an accepted step so rounding errors do not accumulate. */
+static void lattice_map_products(const fq_lattice_ctx *c, const double *z)
+{
+    size_t i, j, n = c->n;
+    for (i = 0; i < n; ++i) {
+        double m = 0.0, s = 0.0;
+        for (j = 0; j < n; ++j) {
+            m += c->m[i * n + j] * z[j];
+            s += c->s[i * n + j] * z[j];
+        }
+        c->walk[i] = m;
+        c->walk[n + i] = s;
+    }
+}
+
+static double lattice_trial(const fq_lattice_ctx *c, const double *z, size_t i, int d, double want,
+                             const double *e1, const double *e2, const double fsum[2], double sense)
+{
+    size_t j, n = c->n;
+    double area = 0.0, energy = 0.0, x = 0.0, y = 0.0;
+    for (j = 0; j < n; ++j) {
+        double m = c->walk[j] + d * c->m[j * n + i];
+        area += z[j] * (c->walk[n + j] + d * c->s[j * n + i]);
+        energy += z[j] * m;
+        x += e1[j] * m;
+        y += e2[j] * m;
+    }
+    /* Use the full calculation if either the area cutoff or field angle
+     * is sensitive to cancellation. A zero score disables screening. */
+    if (fabs(area - 0.5) < 1e-8 || fabs(x) + fabs(y) < 1e-8) return 0.0;
+    if (!(area > 0.5)) return 1e300;
+    return lattice_closed_cost(c, z, want, area, energy, x, y, fsum, sense, NULL, NULL);
+}
+
 /* Round tz to a lattice point in the metric with the Cholesky factor l, and improve it
  * by single steps. */
 static double lattice_round(const fq_lattice_ctx *c, const double *l, const double *tz, double want,
@@ -1432,6 +1477,9 @@ static double lattice_round(const fq_lattice_ctx *c, const double *l, const doub
 {
     size_t n = c->n, i, j;
     double best;
+    /* Small maps are cheaper to score directly. Only closed maps use
+     * single-coordinate trials here, leaving both halves of walk free. */
+    const int cache = !c->bd && n >= 64;
     int moved, guard, d;
     for (i = n; i-- > 0;) {
         double x = tz[i];
@@ -1440,15 +1488,25 @@ static double lattice_round(const fq_lattice_ctx *c, const double *l, const doub
     }
     if (c->bd) lattice_walk(c, want, z);
     best = lattice_cost(c, z, want, e1, e2, fsum, sense, area, ex);
+    if (cache) lattice_map_products(c, z);
     for (guard = 0, moved = !c->bd; moved && guard < 20; ++guard) {
         moved = 0;
         for (i = 0; i < n; ++i)
             for (d = -1; d <= 1; d += 2) {
                 double a2 = 0.0, x2 = 0.0, cost;
                 z[i] += d;
+                /* Only screen clear losses. Recompute close calls and all
+                 * prospective improvements in the original summation order. */
+                if (cache && lattice_trial(c, z, i, d, want, e1, e2, fsum, sense) >
+                               best + 1e-8 * (1.0 + fabs(best))) {
+                    z[i] -= d;
+                    continue;
+                }
                 cost = lattice_cost(c, z, want, e1, e2, fsum, sense, &a2, &x2);
-                if (cost < best - 1e-12) { best = cost; *area = a2; *ex = x2; moved = 1; }
-                else z[i] -= d;
+                if (cost < best - 1e-12) {
+                    best = cost; *area = a2; *ex = x2; moved = 1;
+                    if (cache) lattice_map_products(c, z);
+                } else z[i] -= d;
             }
     }
     for (i = 0; i < n; ++i) z[i] += 0.0; /* no negative zero */

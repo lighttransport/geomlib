@@ -985,3 +985,22 @@ loops, size, coverage, boundary gap, corner retention and validation.
 Strict, BE and no-BE each passed 268/268 tests, ASan passed 25/25
 quadremesh groups and WebAssembly passed 231 checks. All 408 original
 hole measurements and all 960 untimed sweep rows matched the baseline.
+
+### Closed CAD search cost
+
+On a closed CAD part with 1,412 triangles and Euler characteristic -20,
+both field choices scored integer maps with 200 variables. Caching the
+two matrix products for each accepted map reduces the cost of rejecting
+a trial. The solver still verifies promising moves with the original
+cost function. The full 254-line debug trace matched in the before and
+after runs. Elapsed time dropped from 123.66 to 3.34 seconds. This is one
+case, not a worst-case time bound.
+
+A five-hole plate now exercises the fast path. Five- and six-hole plates
+kept the same output hashes in local comparisons. Timings changed from
+3.48 to 0.18 and 6.71 to 0.30 seconds in exploratory runs. All twelve
+CAD results in `cad-fast.tsv` matched the prior untimed results including
+the isolated retry. Nine validated and three passed all quality gates.
+The expensive case still returns DEGENERATE. Disabling smoothing did
+not fix its extremely thin fallback quads. The other two rejected parts
+also remain unresolved.

@@ -1703,3 +1703,14 @@ minima exceed 0.2, loop count and Euler characteristic are unchanged and
 each face's diagonal cross product has positive dot product with the
 original one. Otherwise restore the original positions. Orientation is
 checked face by face. This does not rule out global self-intersections.
+
+## Closed maps with many cones
+
+For closed maps with at least 64 variables the search caches the energy
+and area matrix products in existing scratch space. A trial changes one
+coordinate, so adding the corresponding signed column gives a linear-time
+estimate. Rebuild the products after each accepted move. Clear losses
+can be skipped. Near ties, sensitive area or field-angle cases, and all
+potential improvements use the original summation order for the decision.
+The screening tolerance is numerical and does not guarantee identical
+decisions on arbitrary ill-conditioned data.

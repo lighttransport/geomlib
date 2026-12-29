@@ -1177,6 +1177,38 @@ static void transform_fixture(geomlib_trimesh *m, float scale, float angle)
     }
 }
 
+/* Extrude a strip with five square holes. Its 32 cones give a closed
+ * map with 80 variables, large enough to exercise cached trial scores. */
+static geomlib_trimesh make_perforated_plate()
+{
+    constexpr int width = 11, stride = width + 1, layer = 4 * stride;
+    geomlib_trimesh m;
+    geomlib_trimesh_init(&m, 2 * layer, 208);
+    for (int z = 0; z <= 1; ++z)
+        for (int y = 0; y <= 3; ++y)
+            for (int x = 0; x <= width; ++x)
+                geomlib_trimesh_add_vertex(&m, geomlib_vec3_create((float)x, (float)y, (float)z), NULL, NULL);
+    auto solid = [](int x, int y) {
+        return x >= 0 && x < width && y >= 0 && y < 3 && !(y == 1 && x % 2);
+    };
+    auto face = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+        geomlib_trimesh_add_triangle(&m, a, b, c);
+        geomlib_trimesh_add_triangle(&m, a, c, d);
+    };
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < width; ++x) {
+            if (!solid(x, y)) continue;
+            uint32_t a = y * stride + x, b = a + 1, c = b + stride, d = a + stride;
+            face(d, c, b, a);
+            face(a + layer, b + layer, c + layer, d + layer);
+            if (!solid(x, y - 1)) face(a, b, b + layer, a + layer);
+            if (!solid(x + 1, y)) face(b, c, c + layer, b + layer);
+            if (!solid(x, y + 1)) face(c, d, d + layer, c + layer);
+            if (!solid(x - 1, y)) face(d, a, a + layer, d + layer);
+        }
+    return m;
+}
+
 static void test_hard_seam_p5(void)
 {
     setenv("FQ_DEBUG", "1", 1);
@@ -1246,6 +1278,11 @@ static void test_hard_seam_p5(void)
         geomlib_trimesh_free(&genus2_xf);
     }
 
+    if (test_group("p5_field")) {
+        geomlib_trimesh plate = make_perforated_plate();
+        run_p5_fixture("five-hole plate", &plate, 0, -8, 32);
+        geomlib_trimesh_free(&plate);
+    }
     unsetenv("FQ_DEBUG");
 
     geomlib_trimesh_free(&sphere16);
