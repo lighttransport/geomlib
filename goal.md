@@ -1,5 +1,84 @@
 # Goal: improve quad remeshing on scans and CAD parts
 
+## Follow-up results from baseline f1e6b71 (2026-12-30)
+
+### 1. Sampled surface fit
+
+On the same 15 Fumane cuts, compare `patches-scaled.tsv` with
+`patches-diagonals.tsv` using equal weight per patch. All 15 passed
+again with the same six skew warnings. Mean sampled input-to-output
+distance fell from 0.013759 to 0.011335 requested edge lengths (17.6%).
+Reverse distance fell from 0.007803 to 0.005942 (23.9%). Both means
+improved on every cut. The worst maxima remained 0.504 and 0.381.
+Choosing splits on centroid error alone broke quality gates in the
+first trial. Keeping the previous minimum scaled Jacobian fixed that.
+
+### 2. Small cuts
+
+Replaying the 732 inputs from `patches-turns.tsv` gave 612 passes, up
+from 574. All 38 changes recovered previous misses. Gaps fell from 65
+to 27, corner-loss cases from 41 to 21, coverage failures from 32 to 17,
+size failures from 101 to 95, dents from 14 to 13 and Jacobian failures
+from six to five. Skew warnings rose from 165 to 182. The external
+report is `patches-tilt.tsv`.
+
+A wider search alone recovered 11 of 65. The combined retry adjusts the
+chart normal and bisects pairs of rim edges without deleting sharp turns.
+It can take up to 208 extra trials on unresolved disks. The two generated
+curved regressions had gaps 0.30 and 0.36. Both now have exact rims.
+
+### 3. Mechanical parts
+
+Comparing `sample-original.tsv` to `cad-grid.tsv`, all 11 valid results
+remain valid and all five passes remain passes. Rows 0, 2 and 7 now pass
+for 8/12 total. Their count ratios are 1.11, 0.92 and 1.12. Rows 3, 5
+and 9 remain oversized with weak Jacobians. Row 11 remains invalid.
+A first grid candidate had matching Euler characteristic and a pinched
+vertex. Added explicit checks of every vertex link and connectivity.
+
+Independently replayed the three changes with a temporary build checking
+directed edges, vertex fans and signed volume per component. All retained
+positive winding and the same handle counts. The new grid components
+lost about 14%, 22% and 14% of volume respectively. The second component
+of row 0 kept its old fit, already 43% below source volume. On row 2,
+maximum sampled source distance rose from 0.267 to 2.134 edge lengths.
+The quality gates measure mesh quality and topology. They cannot certify
+dimensional accuracy or the location of individual features.
+
+### 4. Scaling to a million triangles
+
+Use the same pinned Fumane archive, supplied to `scan_sweep.py` at
+indices 12, 0 and 488. Index 12 has 1,035,026 faces. Extract its cuts
+with `scan(data, n)` and use the full face count to extract each intact
+surface. Run each resulting OFF payload through
+`quad_sweep --off-stdin --distance` under GNU time with a 120-second
+timeout. Wall seconds and peak KiB include I/O and the measurement
+pass. Some tests overlapped. Timeouts are censored observations.
+The external report is `scale-million.tsv`.
+
+| Input | Index | Triangles | Seconds | Peak KiB | Result |
+|---|---:|---:|---:|---:|---|
+| Cut | 12 | 16,384 | 29.66 | 11,676 | Size and scaled Jacobian |
+| Cut | 12 | 65,536 | 108.53 | 30,820 | Dent and scaled Jacobian |
+| Cut | 12 | 262,144 | 120.01 | 109,372 | Timeout |
+| Whole | 0 | 16,264 | 3.77 | 37,720 | Pass |
+| Whole | 488 | 59,276 | 18.86 | 130,112 | Pass |
+| Whole | 12 | 1,035,026 | 120.26 | 2,120,912 | Timeout |
+
+A first trial with the optimized library also timed out at both larger
+sizes. The 16K and 65K cuts had identical hashes in that trial, with
+7.44 and 44.68 seconds wall time. These are separate builds and loads.
+Scaling beyond the original 15 cuts remains a runtime and quality issue.
+
+### 5. Boundary edits in Lean and validation
+
+The 22 modules checked by `formal/check.sh` passed with Lean 4.36.0,
+including both generated table comparisons. See the quadremesh contract
+for the local incidence and sharp-label assumptions in `BoundaryEdit`.
+Strict, BE and no-BE each passed 268 tests, ASan passed 25 quadremesh
+groups and wasm32 passed 231 smoke checks. The 408 hole cases and 960
+untimed sweep rows matched the prior pinned results byte for byte.
+
 ## Goal prompt (five items completed 2026-12-30)
 
 Verified through `6bfc6b9`. The 732 small cuts retained all 475 baseline
