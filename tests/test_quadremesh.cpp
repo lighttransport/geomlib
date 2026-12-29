@@ -1281,6 +1281,18 @@ static void test_hard_seam_p5(void)
     if (test_group("p5_field")) {
         geomlib_trimesh plate = make_perforated_plate();
         run_p5_fixture("five-hole plate", &plate, 0, -8, 32);
+
+        /* A very narrow strip leaves collapsed quads in the closed pairing. */
+        for (size_t i = 0; i < plate.vertex_count; ++i)
+            if (plate.vertices[i].x == 1.0f) plate.vertices[i].x = 1e-7f;
+        geomlib_quadremesh_params params = geomlib_quadremesh_params_default();
+        geomlib_quadmesh repaired = {};
+        geomlib_quadmesh_stats stats = {};
+        check(geomlib_quadrangulate_field(&plate, &params, &repaired) == GEOMLIB_MESH_SUCCESS &&
+              geomlib_quadmesh_validate(&repaired, &stats) == GEOMLIB_MESH_SUCCESS &&
+              !repaired.triangle_count && !stats.boundary_edges && stats.euler_characteristic == -8 &&
+              stats.min_corner_jacobian > 0, "five-hole plate with slivers keeps all handles");
+        geomlib_quadmesh_free(&repaired);
         geomlib_trimesh_free(&plate);
     }
     unsetenv("FQ_DEBUG");

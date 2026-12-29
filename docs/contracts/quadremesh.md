@@ -1725,3 +1725,14 @@ uses the long-side constraint at 1.25. Refit each candidate if needed and
 evaluate it at the original requested size. Replacement requires an
 all-quad result, unchanged loop count and Euler characteristic, and all
 the gap, coverage, count and Jacobian gates. Skew remains a diagnostic.
+
+## Degenerate closed pairings
+
+If a closed all-quad fallback fails validation with DEGENERATE and
+projection and smoothing are enabled, try moving vertices with poor
+incident corners. Project each trial onto the source and reject moves
+over 0.1 requested edge lengths from the original position or moves
+that reverse an incident diagonal normal. Keep only improvements to
+the worst local corner score. Revalidate the result and require zero
+boundary edges and zero triangles. This can recover a valid mesh with
+thin faces. The size and Jacobian quality targets remain independent.

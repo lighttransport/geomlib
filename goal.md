@@ -1031,3 +1031,19 @@ With both the CAD and disk changes, all 408 original hole cases and
 960 untimed sweep rows matched. Four builds compiled without warnings.
 Strict, BE and no-BE passed 268/268 tests each. ASan passed 25 quadremesh
 groups and WebAssembly passed 231 checks.
+
+### Degenerate closed CAD fallback
+
+Two of the twelve CAD inputs failed validation on thin paired quads.
+Disabling smoothing and changing target length did not reliably repair
+both. Small projected moves with a displacement cap and a local winding
+check recover both without changing connectivity. A generated five-hole
+plate with a strip of width 1e-7 reproduces the failure and now validates
+with Euler characteristic -8.
+
+The local comparison of `cad-fast.tsv` and `cad-repaired.tsv` changed
+only those two rows. Both are closed and all-quad, with Euler
+characteristics -20 and -12 and minimum scaled Jacobians 0.009 and
+0.024. Both still miss size, skew and Jacobian targets. Eleven inputs
+validate and three pass the quality gates. The remaining rejected input
+has three nonmanifold edges incident to four faces each.
