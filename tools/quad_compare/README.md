@@ -78,6 +78,36 @@ Input with a boundary has more columns and flags: `COVER` (the area is off by mo
 changed), `CORNERS` (a sharp corner of the input has no vertex), `JACOBIAN` (minimum
 scaled Jacobian of 0.2 or less) and `PAIRED` (the result of the pairing method).
 
+## Independent open-surface benchmark
+
+Run from the repository root with a Release build. The count is the total
+across all shards. Each seed runs once with the field method and P5 enabled.
+
+```sh
+cmake -S tools/quad_compare -B tools/quad_compare/build -DCMAKE_BUILD_TYPE=Release
+cmake --build tools/quad_compare/build --target quad_sweep -j8
+out=$(mktemp -d)
+seq 0 62 | xargs -P8 -I{} sh -c \
+  'tools/quad_compare/build/quad_sweep --holdout 10000 --part {} 63 > "$1/part-{}"' sh "$out"
+python3 tools/quad_compare/summarize_holdout.py 10000 "$out"/part-*
+```
+
+PCG stream 83 uses seed 1000000 + ID. IDs modulo four select a punched
+torus, a disk, a square with one hole, or a square with two holes. Each
+input is rotated independently. For n from 14 through 21 the torus has a
+2n by n grid before cutting triangles, and sheets use n by n cells with
+a sinusoidal warp. The cutter radii and positions vary with the seed.
+Replay a single case with `--holdout 10000 --part ID 10000`.
+
+The summary checks that every ID occurs once. It reports nearest-rank wall
+times for the remesher alone. Compare runs with the same CPU load and worker
+count. The pass count requires a valid all-quad result, matching Euler
+characteristic and loop count, ratio in [0.75, 1.33], coverage in [0.98, 1.03],
+gap at most 0.15 and both minimum Jacobians above 0.2. Flags use unrounded
+measurements. CORNERS, SKEWED and PAIRED are additional diagnostics. Each
+row may have several flags. The original sweep retains its 0.97 coverage
+threshold and output format.
+
 ## Semantics of each baseline
 
 | Baseline | Output | Comparison class |

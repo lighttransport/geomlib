@@ -870,3 +870,21 @@ vector and sum for identical scalar operations in the same order.
 The contract records the assumptions, including exact lattice arithmetic
 and spanning trees for the cut. All 19 files and both generated tables
 passed `formal/check.sh` with Lean 4.37.1.
+
+### Independent open meshes (2026-12-30)
+
+`quad_sweep --holdout 10000` runs one rotated mesh per PCG stream seed with
+14–21 grid divisions. All 10,000 outputs validated and kept their topology.
+The three sheet families (disk, one hole and two holes) passed all checks
+on 2,500 inputs each. Of 2,500 punched tori, 1,147 passed the principal gates.
+The flags overlap. There were 1,322 cover failures, 209 gaps, 30 count
+failures, 17 dents and one low Jacobian. Additional diagnostics found 43
+cases with missing corners, 4 with mean deviation above 15° and 29 matching
+the pairing counts. No gate changed on the original 960 sweep rows and all
+their hashes matched.
+
+Cover failed on 812 of 826 tori with fewer than 1,000 triangles and 10 of
+769 with at least 1,400. The median, P95, P99 and maximum remeshing times
+were 0.142, 3.675, 10.948 and 55.338 seconds with eight workers sharing a
+busy host. The slowest was torus 120. Timings exclude measurement of the
+output. Check the per-family distributions with `summarize_holdout.py`.

@@ -3,6 +3,7 @@
  * per run, so that two versions of the library can be compared row by row.
  *
  * Usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [group ...]
+ *        quad_sweep --holdout N [--part I N] [--only TEXT] [--no-time]
  *   groups: tori turned closed parts open (default: all)
  *   --part I N   run only every Nth case, starting with case I (0-based)
  *   --tori N     number of random tori (default 300)
@@ -444,6 +445,32 @@ int euler(const Mesh &m, bool *closed) {
     return (int)std::count(used.begin(), used.end(), (uint8_t)1) - (int)edges + (int)(m.f.size() / 3);
 }
 
+/* Independent streams keep the inputs identical across different shard counts. */
+Mesh holdout_mesh(int id) {
+    geomlib_pcg32 rng;
+    geomlib_pcg32_init(&rng, 1000000u + (uint64_t)id, 83u);
+    auto draw = [&](double a, double b) { return a + (b - a) * geomlib_pcg32_nextd(&rng); };
+    int n = (int)draw(14, 22);
+    Mesh m;
+    if (id % 4 == 0) {
+        double u = draw(0, 2*kPi), v = draw(0, 2*kPi), r = draw(0.34, 0.46);
+        geomlib_vec3 center = geomlib_vec3_create((float)((1 + r*std::cos(v))*std::cos(u)),
+            (float)(r*std::sin(v)), (float)((1 + r*std::cos(v))*std::sin(u)));
+        m = punched(plain_torus(2*n, n, r), {center}, (float)draw(0.26, 0.44));
+    } else {
+        double x = draw(0.44, 0.56), y = draw(0.44, 0.56), r = draw(0.105, 0.16);
+        double warp = draw(-0.12, 0.12);
+        m = cut_out(flat_grid(n, 1.0), [&](geomlib_vec3 c) {
+            if (id % 4 == 1) return std::hypot(c.x - x, c.y - y) < 0.25 + r;
+            if (id % 4 == 2) return std::hypot(c.x - x, c.y - y) > r;
+            return std::hypot(std::fabs(c.x - x) - 0.217, c.y - y) > r;
+        });
+        for (auto &p : m.v) p.z = (float)(warp * std::sin(kPi*p.x) * std::sin(kPi*p.y));
+    }
+    double a = draw(0, 2*kPi), b = draw(0, 2*kPi), c = draw(0, 2*kPi);
+    return placed(m, a, b, c, 1.0, geomlib_vec3_create(0, 0, 0));
+}
+
 void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<std::string, Totals> &totals) {
     geomlib_trimesh in;
     std::memset(&in, 0, sizeof(in));
@@ -531,7 +558,9 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
         if (!closed) {
             if (paired) { sum.paired++; notes += " PAIRED"; }
             if (loops_in != loops_out && st.euler_characteristic == chi) { sum.wrong_topology++; notes += " LOOPS"; }
-            if (cover < 0.97 || cover > 1.03) { sum.uncovered++; notes += " COVER"; }
+            if (cover < (c.group == "holdout" ? 0.98 : 0.97) || cover > 1.03) { sum.uncovered++; notes += " COVER"; }
+            if (c.group == "holdout" && st.min_corner_jacobian <= 0.2f) notes += " DENT";
+            if (c.group == "holdout" && q.triangle_count) notes += " MIXED";
             if (gap > 0.15) { sum.gap++; notes += " GAP"; }
             if (lost) { sum.corners++; notes += " CORNERS"; }
             if (!(st.min_scaled_jacobian > 0.2f)) { sum.flat++; notes += " JACOBIAN"; }
@@ -545,7 +574,7 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
                 st.mean_scaled_jacobian, (unsigned long long)h);
     if (c.around > 0.0) std::printf(" fit=%.1f", fit);
     if (!closed) std::printf(" corner=%.2f cover=%.3f gap=%.2f loops=%d/%d lost=%d", st.min_corner_jacobian, cover, gap, loops_out, loops_in, lost);
-    if (timing) std::printf(" time=%.3f", sec);
+    if (timing) std::printf(c.group == "holdout" ? " time=%.6f" : " time=%.3f", sec);
     std::printf("%s\n", notes.c_str());
     std::fflush(stdout);
     geomlib_quadmesh_free(&q);
@@ -714,7 +743,7 @@ std::vector<Case> make_cases(int tori) {
 } /* namespace */
 
 int main(int argc, char **argv) {
-    int part = 0, parts = 1, tori = 300;
+    int part = 0, parts = 1, tori = 300, holdout = 0;
     bool timing = true;
     std::string only;
     std::vector<std::string> groups;
@@ -724,16 +753,29 @@ int main(int argc, char **argv) {
             part = std::atoi(argv[++i]);
             parts = std::atoi(argv[++i]);
         } else if (a == "--tori" && i + 1 < argc) tori = std::atoi(argv[++i]);
-        else if (a == "--only" && i + 1 < argc) only = argv[++i];
+        else if (a == "--holdout" && i + 1 < argc) {
+            holdout = std::atoi(argv[++i]);
+            if (holdout <= 0) return 2;
+        } else if (a == "--only" && i + 1 < argc) only = argv[++i];
         else if (a == "--no-time") timing = false;
         else if (a[0] != '-') groups.push_back(a);
         else parts = 0;
     }
-    if (parts < 1 || part < 0 || part >= parts) {
-        std::fprintf(stderr, "usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [tori|turned|closed|parts|open ...]\n");
+    if (parts < 1 || part < 0 || part >= parts || (holdout && !groups.empty())) {
+        std::fprintf(stderr, "usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [--holdout N | tori|turned|closed|parts|open ...]\n");
         return 2;
     }
     std::map<std::string, Totals> totals;
+    if (holdout) {
+        const char *family[] = {"torus", "disk", "one", "two"};
+        for (int64_t i = part; i < holdout; i += parts) {
+            std::string name = std::string(family[i % 4]) + "-" + std::to_string(i);
+            if (name.find(only) == std::string::npos)
+                continue;
+            run({"holdout", name, {}}, holdout_mesh((int)i), 0, 1, timing, totals);
+        }
+        return 0;
+    }
     int index = 0;
     for (const Case &c : make_cases(tori)) {
         if (!groups.empty() && std::find(groups.begin(), groups.end(), c.group) == groups.end()) continue;
