@@ -111,13 +111,18 @@ def main():
     size.add_argument('--whole-max', type=int, help='only whole scans up to this triangle count')
     parser.add_argument('--part', type=int, default=0)
     parser.add_argument('--parts', type=int, default=1)
+    parser.add_argument('--distance', action='store_true',
+                        help='sample bidirectional surface and crease errors, report peak RSS on Linux')
     parser.add_argument('--timeout', type=int, default=60)
     args = parser.parse_args()
     if not 0 <= args.part < args.parts or min(args.faces, args.timeout) < 1 or (args.whole_max is not None and args.whole_max < 1):
         parser.error("invalid shard, patch size or timeout")
+    command = [args.binary.resolve(), '--off-stdin']
+    if args.distance:
+        command.append('--distance')
     for i, name, (nf, payload) in cases(args):
         try:
-            p = subprocess.run([args.binary.resolve(), '--off-stdin'], input=payload,
+            p = subprocess.run(command, input=payload,
                                stdout=subprocess.PIPE, timeout=args.timeout)
             result = p.stdout.decode().strip() if not p.returncode else f'ERROR {p.returncode}'
         except subprocess.TimeoutExpired:

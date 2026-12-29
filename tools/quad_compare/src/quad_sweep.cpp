@@ -4,7 +4,7 @@
  *
  * Usage: quad_sweep [--part I N] [--tori N] [--only TEXT] [--no-time] [group ...]
  *        quad_sweep --holdout N [--part I N] [--only TEXT] [--no-time]
- *        quad_sweep --off-stdin < triangles.off
+ *        quad_sweep --off-stdin [--distance] < triangles.off
  *   groups: tori turned closed parts open (default: all)
  *   --part I N   run only every Nth case, starting with case I (0-based)
  *   --tori N     number of random tori (default 300)
@@ -25,6 +25,7 @@
 #include <geomlib/geomlib_quadremesh.h>
 #include <geomlib/geomlib_random.h>
 #include <geomlib/geomlib_sdf.h>
+#include <geomlib/geomlib_accel.h>
 
 #include <algorithm>
 #include <chrono>
@@ -473,7 +474,78 @@ Mesh holdout_mesh(int id) {
     return placed(m, a, b, c, 1.0, geomlib_vec3_create(0, 0, 0));
 }
 
-void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<std::string, Totals> &totals) {
+// Sample vertices and triangle centroids in each direction. Report the
+// largest distance in requested edge lengths. Crease samples also include
+// the endpoints and midpoint of every source edge with a >=45 degree fold.
+struct Samples {
+    double peak = 0, sum = 0;
+    size_t count = 0;
+    bool add(const geomlib_accel *acc, geomlib_vec3 p, double size) {
+        float distance;
+        geomlib_vec3 closest;
+        if (!geomlib_accel_closest_point(acc, p, &closest, &distance, nullptr) || !std::isfinite(distance))
+            return false;
+        peak = std::max(peak, distance / size);
+        sum += distance / size;
+        ++count;
+        return true;
+    }
+};
+
+bool sample_surface(const geomlib_trimesh &mesh, const geomlib_accel *acc, double size,
+                    Samples &surface, Samples *creases) {
+    std::map<std::pair<uint32_t, uint32_t>, geomlib_vec3> normals;
+    for (size_t i = 0; i < mesh.vertex_count; ++i)
+        if (!surface.add(acc, mesh.vertices[i], size)) return false;
+    for (size_t i = 0; i < mesh.triangle_count; ++i) {
+        const uint32_t *f = mesh.indices + 3 * i;
+        geomlib_vec3 a = mesh.vertices[f[0]], b = mesh.vertices[f[1]], c = mesh.vertices[f[2]];
+        auto center = geomlib_vec3_mul(geomlib_vec3_add(a, geomlib_vec3_add(b, c)), 1.0f / 3);
+        if (!surface.add(acc, center, size)) return false;
+        if (!creases) continue;
+        auto n = geomlib_vec3_normalize(geomlib_vec3_cross(geomlib_vec3_sub(b, a), geomlib_vec3_sub(c, a)));
+        for (int k = 0; k < 3; ++k) {
+            auto edge = std::minmax(f[k], f[(k + 1) % 3]);
+            auto entry = normals.emplace(edge, n);
+            if (entry.second || geomlib_vec3_dot(entry.first->second, n) > std::cos(kPi / 4)) continue;
+            auto u = mesh.vertices[edge.first], v = mesh.vertices[edge.second];
+            if (!creases->add(acc, u, size) || !creases->add(acc, v, size) ||
+                !creases->add(acc, geomlib_vec3_mul(geomlib_vec3_add(u, v), 0.5f), size)) return false;
+        }
+    }
+    return true;
+}
+
+void report_distance(const geomlib_trimesh &in, const geomlib_quadmesh &q, double size) {
+    std::vector<uint32_t> faces;
+    for (size_t i = 0; i < q.quad_count; ++i) {
+        const uint32_t *f = q.quads + 4 * i;
+        faces.insert(faces.end(), {f[0], f[1], f[2], f[0], f[2], f[3]});
+    }
+    if (q.triangle_count) faces.insert(faces.end(), q.triangles, q.triangles + 3 * q.triangle_count);
+    geomlib_trimesh out = {};
+    out.vertices = q.vertices;
+    out.vertex_count = q.vertex_count;
+    out.indices = faces.data();
+    out.triangle_count = faces.size() / 3;
+    Samples forward, reverse, sharp;
+    auto *source = geomlib_accel_create(&in, GEOMLIB_ACCEL_BUILTIN);
+    auto *target = geomlib_accel_create(&out, GEOMLIB_ACCEL_BUILTIN);
+    bool ok = source && target && size > 0 &&
+              sample_surface(in, target, size, forward, &sharp) &&
+              sample_surface(out, source, size, reverse, nullptr);
+    geomlib_accel_free(source);
+    geomlib_accel_free(target);
+    if (!ok || !forward.count || !reverse.count) {
+        std::printf(" DISTANCE_ERROR");
+        return;
+    }
+    std::printf(" in_max=%.6f out_max=%.6f in_mean=%.6f out_mean=%.6f", forward.peak, reverse.peak,
+                forward.sum / forward.count, reverse.sum / reverse.count);
+    if (sharp.count) std::printf(" crease_max=%.6f crease_mean=%.6f", sharp.peak, sharp.sum / sharp.count);
+}
+
+void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<std::string, Totals> &totals, bool distance = false) {
     geomlib_trimesh in;
     std::memset(&in, 0, sizeof(in));
     in.vertices = const_cast<geomlib_vec3 *>(m.v.data());
@@ -581,6 +653,23 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
                 st.mean_scaled_jacobian, (unsigned long long)h);
     if (c.around > 0.0) std::printf(" fit=%.1f", fit);
     if (!closed) std::printf(" corner=%.2f cover=%.3f gap=%.2f loops=%d/%d lost=%d", st.min_corner_jacobian, cover, gap, loops_out, loops_in, lost);
+    if (distance) {
+#ifdef __linux__
+        // ru_maxrss can include the Python archive reader's pre-exec
+        // footprint. VmHWM belongs to this process image.
+        if (auto *status = std::fopen("/proc/self/status", "r")) {
+            char line[256];
+            unsigned long peak;
+            while (std::fgets(line, sizeof(line), status)) {
+                if (std::sscanf(line, "VmHWM: %lu kB", &peak) != 1) continue;
+                std::printf(" rss_kib=%lu", peak);
+                break;
+            }
+            std::fclose(status);
+        }
+#endif
+        if (valid) report_distance(in, q, size);
+    }
     if (timing) std::printf(c.group == "holdout" ? " time=%.6f" : " time=%.3f", sec);
     std::printf("%s\n", notes.c_str());
     std::fflush(stdout);
@@ -751,7 +840,7 @@ std::vector<Case> make_cases(int tori) {
 
 int main(int argc, char **argv) {
     std::map<std::string, Totals> totals;
-    if (argc == 2 && std::string(argv[1]) == "--off-stdin") {
+    if ((argc == 2 || (argc == 3 && std::string(argv[2]) == "--distance")) && std::string(argv[1]) == "--off-stdin") {
         std::vector<char> bytes;
         char buf[8192];
         while (size_t n = std::fread(buf, 1, sizeof(buf), stdin)) {
@@ -765,7 +854,7 @@ int main(int argc, char **argv) {
         if (m.f.empty()) return 2;
         for (const auto &v : m.v)
             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return 2;
-        run({"holdout", "external", {}}, m, 0, 1, true, totals);
+        run({"holdout", "external", {}}, m, 0, 1, true, totals, argc == 3);
         return 0;
     }
     int part = 0, parts = 1, tori = 300, holdout = 0;

@@ -1191,3 +1191,45 @@ After both runtime changes, all 408 original hole measurements and
 960 untimed sweep rows matched byte for byte. All four builds were
 warning-free. Strict, BE and no-BE passed 268/268 tests each. ASan
 passed 25/25 quadremesh groups and WebAssembly passed all 231 checks.
+
+A separate direct pairing trial on the six oversized inputs used all
+combinations of 30°, 45° and 60° feature thresholds with 1.5, 2, 2.5,
+3 and 4 times the requested edge length before splitting. None of the
+90 trials validated within the size gate. The smallest valid ratio
+was 2.29. The default feature threshold and sizing remain unchanged.
+
+### Item 3 result — larger inputs and distance measurements
+
+Added opt-in `--distance` measurements to the external sweep. The
+known planar square reports zero error both ways. Linux memory figures
+use VmHWM before the distance pass. Discarded initial ru_maxrss figures
+that included the archive reader's footprint. See the quad_compare
+README for sampling and commands. The external `sample-*.tsv` files
+contain all individual results.
+
+The source is the same Fumane archive (Zenodo 6362150, CC BY 4.0).
+Test indices 0, 244 and 488 at each patch size, then the first three
+whole scans under 12,000 triangles in archive order (39, 57 and 93).
+Extra CAD inputs are Prusa STL ranks 13–18 by byte size, same revision
+and GPL v2 license file as the original sample. Verified the six files
+against upstream Git blob IDs. Each process had a 120-second timeout.
+These are small samples, with concurrent jobs. Time and memory ranges
+describe completed valid cases only. Distances are maxima of vertex
+and triangle-centroid samples in requested edge lengths.
+
+| Input | Valid / total | Quality passes | Timeouts | Seconds | Peak KiB | Input to output | Output to input |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 3/3 | 0 | 0 | 4.06–10.86 | 10764 | 0.404 | 0.187 |
+| 1024 | 3/3 | 0 | 0 | 0.99–30.42 | 16252 | 0.316 | 0.116 |
+| 2048 | 2/3 | 0 | 1 | 2.72–56.42 | 28252 | 0.244 | 0.217 |
+| 4096 | 2/3 | 0 | 1 | 6.83–105.81 | 50392 | 0.424 | 0.198 |
+| 8192 | 1/3 | 0 | 2 | 8.62 | 8328 | 0.506 | 0.291 |
+| Whole scans | 3/3 | 3 | 0 | 2.13–4.00 | 29252 | 0.698 | 0.451 |
+| Additional CAD | 6/6 | 0 | 0 | 3.33–37.43 | 12676 | 0.405 | 0.177 |
+
+Nine of the eleven completed artificial cuts missed size and the other
+two missed gap. All six extra CAD inputs missed size and both Jacobian
+minima. The 2048-face cut at index 0 completed once in 111.76 seconds
+during instrumentation and timed out on the final run. Keep the timeout
+in the comparison. A single completed 8192-face row cannot establish
+memory scaling.

@@ -224,3 +224,43 @@ and sweep output. The output field `tri` counts the triangles actually
 remeshed. Use `--part I --parts N` to select indices congruent to I modulo
 N. Timeouts apply to each remesher process and are reported as TIMEOUT.
 Check ERROR and FAILED rows before interpreting the quality flags.
+
+### Sampled surface distance
+
+Pass `--distance` to `scan_sweep.py` or run
+`quad_sweep --off-stdin --distance < mesh.off`. Successful meshes get
+`in_max` and `in_mean` for input samples measured against the output
+surface, and `out_max` and `out_mean` for the reverse direction.
+Samples are every vertex and triangle centroid with equal weights.
+Split quads along vertices 0 and 2. Distances use the mean input edge
+length as the unit. These finite samples can miss the true maximum.
+
+For adjacent input triangles whose normals differ by at least 45°,
+`crease_max` and `crease_mean` measure the two endpoints and midpoint
+of each shared edge against the output surface. Shared endpoints count
+once per incident crease. This measures proximity, not the output fold
+angle. Missing crease fields indicate no such edges. A failed sample
+query produces `DISTANCE_ERROR`.
+
+On Linux, `rss_kib` records the process peak resident memory in KiB
+before distance measurement. The `time` field covers just the remesher.
+The subprocess timeout includes measurement. Compare runs on the same
+machine with similar load and report timeouts separately.
+
+The expanded sample uses Fumane indices 0, 244 and 488 at each patch
+size, whole scans 39, 57 and 93, and the next six Prusa parts by byte
+size (ranks 13–18, same revision as above). Keep those STLs and the
+upstream license in a separate folder. For example, using the shell
+variables in the previous section, run the following from the repo root.
+
+```sh
+for faces in 512 1024 2048 4096 8192; do
+    python3 "$scan" "$tool" "$zip" --distance --timeout 120 \
+        --faces "$faces" --part 0 --parts 244
+done
+for index in 39 57 93; do
+    python3 "$scan" "$tool" "$zip" --distance --timeout 120 \
+        --whole-max 12000 --part "$index" --parts 732
+done
+python3 "$scan" "$tool" ../geomlib-scans/cad-extra --distance --timeout 120
+```
