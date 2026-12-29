@@ -2305,6 +2305,225 @@ static void part_closed_dents(geomlib_quadmesh *q, const geomlib_accel *acc, dou
     } else geomlib_quadmesh_free(&cand);
 }
 
+/* An edge-manifold voxel boundary can still touch itself at a vertex.
+ * Walk the link of each vertex and join adjacent vertices in the same
+ * pass to rule out both pinches and disconnected shells. */
+static int part_block_links(const geomlib_quadmesh *q)
+{
+    size_t n = q->vertex_count, m = q->quad_count * 4;
+    uint32_t *up = malloc(n * sizeof(*up));
+    if (!up) return 0;
+    for (size_t i = 0; i < n; i++) up[i] = (uint32_t)i;
+    size_t components = n;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t prev[8], next[8], v;
+        int count = 0;
+        for (size_t j = 0; j < m; j++)
+            if (q->quads[j] == i) {
+                if (count == 8) goto fail;
+                prev[count] = q->quads[j - j % 4 + (j + 3) % 4];
+                next[count++] = q->quads[j - j % 4 + (j + 1) % 4];
+                uint32_t a = (uint32_t)i, b = next[count - 1];
+                while (up[a] != a) a = up[a];
+                while (up[b] != b) b = up[b];
+                if (a != b) {
+                    up[a] = b;
+                    --components;
+                }
+            }
+        if (count < 3) goto fail;
+        v = prev[0];
+        for (int j = 0; j < count; j++) {
+            int k = 0;
+            while (k < count && prev[k] != v) ++k;
+            if (k == count) goto fail;
+            v = next[k];
+            if ((v == prev[0]) != (j == count - 1)) goto fail;
+        }
+    }
+    free(up);
+    return components == 1;
+fail:
+    free(up);
+    return 0;
+}
+
+/* Six times the signed volume. Subtract a common reference point so
+ * the estimate stays useful away from the coordinate origin. */
+static double part_signed_volume(const geomlib_vec3 *v, const uint32_t *faces, size_t count, int sides)
+{
+    double sum = 0;
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t *f = faces + i * sides;
+        geomlib_vec3 a = geomlib_vec3_sub(v[f[0]], v[0]);
+        for (int j = 2; j < sides; j++) {
+            geomlib_vec3 b = geomlib_vec3_sub(v[f[j - 1]], v[0]), c = geomlib_vec3_sub(v[f[j]], v[0]);
+            sum += geomlib_vec3_dot(a, geomlib_vec3_cross(b, c));
+        }
+    }
+    return sum;
+}
+
+/* A coarse lattice can miss a thin protrusion even when its genus is
+ * right. Bound the distance from each source vertex to a retained
+ * sample and prefer candidates with less shrinkage. */
+static double part_block_score(const geomlib_trimesh *part, const geomlib_quadmesh *q, double volume, double quad)
+{
+    double ratio = part_signed_volume(q->vertices, q->quads, q->quad_count, 4) / volume;
+    if (!(ratio >= .7 && ratio <= 1.3)) return 1e30;
+    double error = 0;
+    for (size_t i = 0; i < part->vertex_count; i++) {
+        double best = 1e30;
+        for (size_t j = 0; j < q->vertex_count; j++) {
+            geomlib_vec3 d = geomlib_vec3_sub(part->vertices[i], q->vertices[j]);
+            best = fmin(best, geomlib_vec3_dot(d, d));
+        }
+        if (!(best <= 6.25 * quad * quad)) return 1e30;
+        error += best;
+    }
+    return fabs(ratio - 1) + error / (part->vertex_count * quad * quad);
+}
+
+/* For an oversized closed pairing with poor corners, sample cubical
+ * boundaries on translated grids. Try isotropic cells first, then
+ * elongated cells for a thin cross-section. Keep the field solution
+ * until a projected, connected candidate passes every gate. */
+static int part_block(const geomlib_trimesh *part, const geomlib_accel *acc, double quad, double want,
+                      long long chi, geomlib_quadmesh *out)
+{
+    float lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+    int step[3], dim[3];
+    for (size_t i = 0; i < part->vertex_count; i++) {
+        geomlib_vec3 p = part->vertices[i];
+        float t[3] = {p.x, p.y, p.z};
+        for (int j = 0; j < 3; j++) {
+            lo[j] = fminf(lo[j], t[j]);
+            hi[j] = fmaxf(hi[j], t[j]);
+        }
+    }
+    double volume = part_signed_volume(part->vertices, part->indices, part->triangle_count, 3);
+    if (!(volume > 0)) return 0;
+    double best = 1e20;
+    /* 240 isotropic scale/phase pairs. The elongated grid enumerates
+     * three axes, twelve scales and 3 x 5 x 5 translations. */
+    enum { isotropic = 240, elongated = 3 * 12 * 3 * 5 * 5 };
+    for (int tr = 0; tr < isotropic + elongated; tr++) {
+        if (tr == isotropic && out->vertices) break;
+        int iso = tr < isotropic, t = iso ? tr : tr - isotropic;
+        float h = quad * (iso ? .78 + .035 * (t % 15) : 1.09 + .012 * ((t / 3) % 12)), origin[3], pitch[3];
+        int n = 1;
+        for (int j = 0; j < 3; j++) {
+            pitch[j] = h * (iso ? 1 : j == t % 3 ? 1.75 : .68);
+            step[j] = n;
+            double span = (hi[j] - lo[j]) / pitch[j];
+            if (!(span >= 0 && span < 20000 / n - 5)) return out->vertices != NULL;
+            dim[j] = 5 + (int)span;
+            n *= dim[j];
+            static const int stride[3] = {37, 59, 83};
+            double shift;
+            if (iso) shift = (t * stride[j]) % 101 / 101.0 - .5;
+            else if (j == t % 3) shift = .12 + .02 * ((t / 36) % 3);
+            else shift = ((t / (j == (t + 1) % 3 ? 108 : 540)) % 5 - 2) * .125;
+            origin[j] = (lo[j] + hi[j] - pitch[j] * dim[j]) * .5 + pitch[j] * shift;
+        }
+
+        unsigned char *inside = calloc(n, 1);
+        uint32_t *id = calloc(n, sizeof(*id));
+        geomlib_quadmesh q = {0};
+        q.vertices = calloc(n, sizeof(*q.vertices));
+        q.quads = calloc(n * 24, sizeof(*q.quads));
+        if (!inside || !id || !q.vertices || !q.quads) {
+            free(id);
+            free(inside);
+            geomlib_quadmesh_free(&q);
+            break;
+        }
+        /* A ray whose first crossing exits the solid starts inside.
+         * Keep one layer of empty cells on each side. */
+        for (int i = 0; i < n; i++) {
+            float t[3];
+            int ok = 1;
+            for (int j = 0; j < 3; j++) {
+                int idx = (i / step[j]) % dim[j];
+                t[j] = origin[j] + pitch[j] * (idx + .5);
+                if (idx == 0 || idx == dim[j] - 1 || t[j] < lo[j] || t[j] > hi[j]) ok = 0;
+            }
+            if (!ok) continue;
+            geomlib_ray ray = {{t[0], t[1], t[2]}, {.8f, .48f, .36f}, 0, 1e30f};
+            geomlib_ray_hit hit;
+            if (geomlib_accel_trace_ray(acc, &ray, &hit) &&
+                geomlib_vec3_dot(geomlib_trimesh_triangle_normal(part, hit.primitive_id), ray.direction) > 0)
+                inside[i] = 1;
+        }
+        for (int i = 0; i < n; i++)
+            if (inside[i])
+                for (int j = 0; j < 3; j++)
+                    for (int sign = -1; sign <= 1; sign += 2) {
+                        if (inside[i + sign * step[j]]) continue;
+                        int a = i + (sign > 0 ? step[j] : 0), b = step[(j + 1) % 3], c = step[(j + 2) % 3];
+                        int corners[4] = {a, a + b, a + b + c, a + c};
+                        for (int k = 0; k < 4; k++) {
+                            int v = corners[(4 + k * sign) % 4];
+                            if (!id[v]) {
+                                float t[3];
+                                for (int l = 0; l < 3; l++) t[l] = origin[l] + pitch[l] * ((v / step[l]) % dim[l]);
+                                q.vertices[q.vertex_count++] = geomlib_vec3_create(t[0], t[1], t[2]);
+                                id[v] = q.vertex_count;
+                            }
+                            q.quads[4 * q.quad_count + k] = id[v] - 1;
+                        }
+                        q.quad_count++;
+                    }
+        free(id);
+        free(inside);
+        geomlib_quadmesh_stats st;
+        if (q.quad_count >= .75 * want && q.quad_count <= 1.33 * want && geomlib_quadmesh_validate(&q, &st) == 0 &&
+            st.euler_characteristic == chi && !st.boundary_edges && part_block_links(&q)) {
+            double err = 0;
+
+            for (size_t i = 0; i < q.vertex_count; i++) {
+                geomlib_vec3 x = q.vertices[i];
+                geomlib_qm_project_vertex(q.vertices + i, acc);
+                err += geomlib_vec3_length(geomlib_vec3_sub(x, q.vertices[i]));
+            }
+            disk_choose_splits(&q);
+            part_fit_corners(&q, acc, NULL, quad, 0);
+            disk_choose_splits(&q);
+            if (!geomlib_quadmesh_validate(&q, &st) && st.min_corner_jacobian > .2 &&
+                st.min_scaled_jacobian > .2 && st.mean_angle_deviation <= 15) {
+                double score = part_block_score(part, &q, volume, quad) + err / (q.vertex_count * quad);
+                if (!(score < best)) {
+                    geomlib_quadmesh_free(&q);
+                    continue;
+                }
+                geomlib_quadmesh_free(out);
+                *out = q;
+                best = score;
+                continue;
+            }
+        }
+        geomlib_quadmesh_free(&q);
+    }
+    return out->vertices != NULL;
+}
+
+/* Limit the grid search to modest, axis-aligned mechanical parts.
+ * Curved organic shapes lack substantial axis-aligned face area. */
+static int part_axial(const geomlib_trimesh *part)
+{
+    double total = 0, aligned = 0;
+    for (size_t i = 0; i < part->triangle_count; i++) {
+        const uint32_t *f = part->indices + 3 * i;
+        geomlib_vec3 v = part->vertices[f[0]];
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(part->vertices[f[1]], v),
+                                            geomlib_vec3_sub(part->vertices[f[2]], v));
+        double area = geomlib_vec3_length(n);
+        total += area;
+        if (fmax(fabs(n.x), fmax(fabs(n.y), fabs(n.z))) > .9999 * area) aligned += area;
+    }
+    return aligned > .25 * total;
+}
+
 int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
                            const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
@@ -2338,6 +2557,18 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
             part_closed_dents(out, acc, quad, want, chi);
         if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY)
             rc = part_pairing(part, quad, p, acc, 0, out);
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS && chi <= 0 && part->triangle_count <= 4096 && want >= 32 && want <= 512 &&
+        out->quad_count > FQ_OPEN_MAX_RATIO * want && p->project_to_surface && p->smoothing_iterations > 0 &&
+        !p->max_memory_bytes && part_axial(part)) {
+        geomlib_quadmesh cand = {0};
+        geomlib_quadmesh_stats st;
+        if (geomlib_quadmesh_compute_stats(out, &st) == GEOMLIB_MESH_SUCCESS &&
+            (st.min_scaled_jacobian <= 0.2f || st.min_corner_jacobian <= 0.2f) &&
+            part_block(part, acc, quad, want, chi, &cand)) {
+            geomlib_quadmesh_free(out);
+            *out = cand;
+        }
     }
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);
