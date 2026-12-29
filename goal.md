@@ -1164,3 +1164,30 @@ hashes, 99 recovered previous GAP failures. Overlapping misses are
 from 179 to 165 with 17 new warnings on previous failures. Mean angle
 deviation fell from 13.33 to 13.10 degrees. A single planar chart
 still excludes some highly curved inputs.
+
+### Item 2 result — closed field meshes with poor corners
+
+The 0.1 displacement cap for collapsed pairings left a dent on both
+near-target CAD field meshes. A cap of 0.25 requested edge lengths
+and a starting step of 0.12 recovered both on a copy. Require both
+Jacobian gates and a validated closed mesh with the original Euler
+characteristic. A generated stretched two-hole plate improves from
+0.127 to 0.251 minimum scaled Jacobian.
+
+Of 12 CAD inputs, 11 still validate. Quality passes increase from 3
+to 5. Only rows 1 and 8 changed. Their minimum scaled Jacobians go from
+0.085 and 0.097 to 0.285 and 0.350. Mean angle deviations change from
+13.6° and 16.1° to 13.5° and 16.5°. Neither acquired a new warning.
+The six oversized pairings still fail quality and one input is invalid.
+
+On these two parts, maximum sampled crease distances to the output
+stay at 1.265 and 2.199 requested edge lengths. Mean crease distances
+change from 0.26385 and 0.15516 to 0.26321 and 0.15564. Reverse sampled
+maxima change from 0.520 and 1.032 to 0.511 and 1.032. Samples measure
+proximity only. The remaining distance and skew errors warrant further
+feature-aware sizing work.
+
+After both runtime changes, all 408 original hole measurements and
+960 untimed sweep rows matched byte for byte. All four builds were
+warning-free. Strict, BE and no-BE passed 268/268 tests each. ASan
+passed 25/25 quadremesh groups and WebAssembly passed all 231 checks.

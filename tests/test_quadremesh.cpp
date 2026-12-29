@@ -1179,16 +1179,16 @@ static void transform_fixture(geomlib_trimesh *m, float scale, float angle)
 
 /* Extrude a strip with five square holes. Its 32 cones give a closed
  * map with 80 variables, large enough to exercise cached trial scores. */
-static geomlib_trimesh make_perforated_plate()
+static geomlib_trimesh make_perforated_plate(int holes = 5)
 {
-    constexpr int width = 11, stride = width + 1, layer = 4 * stride;
+    const int width = 2 * holes + 1, stride = width + 1, layer = 4 * stride;
     geomlib_trimesh m;
     geomlib_trimesh_init(&m, 2 * layer, 208);
     for (int z = 0; z <= 1; ++z)
         for (int y = 0; y <= 3; ++y)
             for (int x = 0; x <= width; ++x)
                 geomlib_trimesh_add_vertex(&m, geomlib_vec3_create((float)x, (float)y, (float)z), NULL, NULL);
-    auto solid = [](int x, int y) {
+    auto solid = [width](int x, int y) {
         return x >= 0 && x < width && y >= 0 && y < 3 && !(y == 1 && x % 2);
     };
     auto face = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -1292,6 +1292,18 @@ static void test_hard_seam_p5(void)
               geomlib_quadmesh_validate(&repaired, &stats) == GEOMLIB_MESH_SUCCESS &&
               !repaired.triangle_count && !stats.boundary_edges && stats.euler_characteristic == -8 &&
               stats.min_corner_jacobian > 0, "five-hole plate with slivers keeps all handles");
+        geomlib_quadmesh_free(&repaired);
+        geomlib_trimesh_free(&plate);
+
+        /* The closed field solution has the right size, but a poor
+         * diagonal near a crease on this stretched two-hole plate. */
+        plate = make_perforated_plate(2);
+        for (size_t i = 0; i < plate.vertex_count; ++i) plate.vertices[i].x *= 2.5f;
+        check(geomlib_quadrangulate_field(&plate, &params, &repaired) == GEOMLIB_MESH_SUCCESS &&
+              geomlib_quadmesh_validate(&repaired, &stats) == GEOMLIB_MESH_SUCCESS &&
+              !repaired.triangle_count && !stats.boundary_edges && stats.euler_characteristic == -2 &&
+              stats.min_scaled_jacobian > 0.2f && stats.min_corner_jacobian > 0.2f,
+              "stretched two-hole plate clears both Jacobian gates");
         geomlib_quadmesh_free(&repaired);
         geomlib_trimesh_free(&plate);
     }

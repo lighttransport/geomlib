@@ -1771,3 +1771,18 @@ If ordinary field retries leave a gap, the original starting vertex can
 also use the flexible search. Keep the cleaner fit within the same size,
 coverage, Jacobian, topology, orientation and angle limits. A curved
 disk still needs a single chart in which every triangle faces forward.
+
+## Fitting closed field meshes
+
+With projection and smoothing enabled, a validated closed field result
+within the requested size range can still have a dent or a weak diagonal.
+If either minimum Jacobian is at most 0.2, try the local corner fit on a
+copy. Start at 0.12 of the requested edge length, cap displacement from
+the original vertex at 0.25 and reject reversed incident diagonal normals.
+
+Keep the fit only if it validates, keeps the input Euler characteristic
+and zero boundary edges, clears both Jacobian gates, introduces no skew
+warning and raises mean angle deviation by at most one degree. The
+connectivity stays fixed apart from choosing the triangulation diagonal.
+This is a local quality check. It does not guarantee source crease
+alignment or a bound on the distance between surfaces.

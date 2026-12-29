@@ -248,16 +248,18 @@ static int part_keeps_fan(const geomlib_quadmesh *q, const geomlib_vec3 *origina
 /* The fits above average over all quads, which can leave dents next to sharp corners of
  * the boundary. Move the vertices of the flat quads one by one to where the worst corner
  * around them opens most. */
-static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad)
+static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad,
+                            int degenerate)
 {
-    /* A null rim denotes a degenerate closed pairing. Its sliver faces
-     * need small steps and gains below the normal open-mesh tolerance. */
-    const double flat = rim ? 0.35 : 0.1;
+    /* Nearly collapsed pairings need smaller steps than a dented field
+     * mesh. For both closed fits, bound movement from the initial mesh. */
+    const double flat = degenerate ? 0.1 : (rim ? 0.35 : 0.25);
+    const double limit = (degenerate ? 0.1 : 0.25) * quad;
     geomlib_vec3 *original = NULL;
     size_t n = q->vertex_count, i, k, *start = (size_t *)calloc(n + 2, sizeof(size_t));
     uint32_t *fan = (uint32_t *)malloc((4 * q->quad_count + 1) * sizeof(uint32_t));
     int sweep, moved = 1, d;
-    double step = (rim ? 0.3 : 0.03) * quad;
+    double step = (rim ? 0.3 : (degenerate ? 0.03 : 0.12)) * quad;
     if (!start || !fan) { free(start); free(fan); return GEOMLIB_MESH_ERROR_MEMORY; }
     if (!rim) {
         original = (geomlib_vec3 *)malloc(n * sizeof(*original));
@@ -296,7 +298,7 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
                 if (rim) rim->at[i] = edge;
                 if (edge != SIZE_MAX) geomlib_fq_rim_project(rim, i, &q->vertices[i]);
                 else geomlib_qm_project_vertex(&q->vertices[i], acc);
-                if (!rim && (geomlib_vec3_length(geomlib_vec3_sub(q->vertices[i], original[i])) > 0.1 * quad ||
+                if (!rim && (geomlib_vec3_length(geomlib_vec3_sub(q->vertices[i], original[i])) > limit ||
                              !part_keeps_fan(q, original, fan + start[i], start[i + 1] - start[i]))) continue;
                 WORST(lo);
                 if (lo > top + (rim ? 1e-4 : 1e-12)) {
@@ -340,7 +342,7 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
         memcpy(q->vertices, raw, bytes);
         rc = geomlib_fq_rim_init(&rim, work, bd, snap, q);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_polish(q, p, acc, &rim);
-        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_fit_corners(q, acc, &rim, bd->quad);
+        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_fit_corners(q, acc, &rim, bd->quad, 0);
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
             rc = part_separate_rim(q, acc, &rim, bd->quad, &sep);
         geomlib_fq_rim_free(&rim);
@@ -614,7 +616,7 @@ static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_r
             geomlib_quadmesh_compute_stats(q, &was);
             memcpy(save, rim->fixed, q->vertex_count);
             for (v = 0; v < q->vertex_count; ++v) if (rim->at[v] != SIZE_MAX) rim->fixed[v] = 1;
-            part_fit_corners(q, acc, rim, quad);
+            part_fit_corners(q, acc, rim, quad, 0);
             memcpy(rim->fixed, save, q->vertex_count);
             if (geomlib_quadmesh_compute_stats(q, &now) != GEOMLIB_MESH_SUCCESS ||
                 now.min_scaled_jacobian <= 0.2f || now.min_corner_jacobian < was.min_corner_jacobian)
@@ -912,7 +914,7 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
             rc = geomlib_quadmesh_validate(out, &st);
             if (rc == GEOMLIB_MESH_ERROR_DEGENERATE && closed_acc &&
                 p->project_to_surface && p->smoothing_iterations > 0) {
-                rc = part_fit_corners(out, closed_acc, NULL, quad);
+                rc = part_fit_corners(out, closed_acc, NULL, quad, 1);
                 if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_quadmesh_validate(out, &st);
             }
             /* A one-sided surface has no orientation to keep. */
@@ -1041,7 +1043,7 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
             if (rim.at) {
                 size_t k;
                 for (k = 0; k < q->vertex_count; ++k) rim.at[k] = SIZE_MAX;
-                if (part_fit_corners(&cand, acc, &rim, quad) == GEOMLIB_MESH_SUCCESS &&
+                if (part_fit_corners(&cand, acc, &rim, quad, 0) == GEOMLIB_MESH_SUCCESS &&
                     geomlib_quadmesh_compute_stats(&cand, &st) == GEOMLIB_MESH_SUCCESS &&
                     st.min_scaled_jacobian > base) {
                     geomlib_quadmesh_free(q);
@@ -1716,7 +1718,7 @@ static int disk_fill(const fq_disk_path *p, const geomlib_vec3 *rim, int n, geom
             r.at = at;
             r.fixed = fixed;
             --*tries;
-            if (part_fit_corners(q, acc, &r, quad) != GEOMLIB_MESH_SUCCESS) return 0;
+            if (part_fit_corners(q, acc, &r, quad, 0) != GEOMLIB_MESH_SUCCESS) return 0;
         }
     }
     disk_choose_splits(q);
@@ -2069,6 +2071,31 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     return rc;
 }
 
+/* A closed field solution can have the right size and topology but a
+ * dent on a crease. Try projected moves without altering connectivity.
+ * Keep the original unless both Jacobian minima clear their gates. */
+static void part_closed_dents(geomlib_quadmesh *q, const geomlib_accel *acc, double quad,
+                              double want, long long chi)
+{
+    geomlib_quadmesh_stats was, now;
+    geomlib_quadmesh cand;
+    if (q->triangle_count || q->quad_count < FQ_OPEN_MIN_RATIO * want ||
+        q->quad_count > FQ_OPEN_MAX_RATIO * want ||
+        geomlib_quadmesh_compute_stats(q, &was) != GEOMLIB_MESH_SUCCESS ||
+        (was.min_scaled_jacobian > 0.2f && was.min_corner_jacobian > 0.2f)) return;
+    cand = part_clone_mesh(q);
+    if (!cand.vertices) return;
+    if (part_fit_corners(&cand, acc, NULL, quad, 0) == GEOMLIB_MESH_SUCCESS &&
+        geomlib_quadmesh_validate(&cand, &now) == GEOMLIB_MESH_SUCCESS &&
+        !now.boundary_edges && now.euler_characteristic == chi &&
+        now.min_scaled_jacobian > 0.2f && now.min_corner_jacobian > 0.2f &&
+        now.mean_angle_deviation <= was.mean_angle_deviation + 1.0 &&
+        (was.mean_angle_deviation > 15.0 || now.mean_angle_deviation <= 15.0)) {
+        geomlib_quadmesh_free(q);
+        *q = cand;
+    } else geomlib_quadmesh_free(&cand);
+}
+
 int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
                            const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
@@ -2098,6 +2125,8 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
                                 p, acc, out, &score);
             if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) break;
         }
+        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && p->smoothing_iterations > 0)
+            part_closed_dents(out, acc, quad, want, chi);
         if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY)
             rc = part_pairing(part, quad, p, acc, 0, out);
     }
