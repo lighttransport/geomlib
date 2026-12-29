@@ -386,6 +386,29 @@ acceptance rules.
 `test_lattice_select` runs the lattice search on the torus-hole fixture as an open
 part: 1..8 maps, a conformal plane, and the maps ordered best first by cost.
 
+The following core Lean models cover retries and incremental updates.
+
+- `Pairing.mixed_conserves` counts each matching group once, including a
+  rejected pair whose two triangles are emitted separately. The count refers
+  to the working mesh after pre-remeshing. `Refine.pairing_all_quads` checks
+  the direct and two split attempts in order, including an allocation failure
+  that stops the split retries.
+- `RimSnap.soft_keeps_hard` and `soft_in_order` prove that accumulating turns
+  on one side preserves every flagged bend in order. `selected_fits` and
+  `selected_keeps_hard` cover the slot limit. Angles use tenths of a degree.
+- `Cones.balance_removes_cone` proves the unique half-turn correction removes
+  one cone without changing the number of rim vertices. `cut_cycles` assumes
+  disjoint spanning trees. `protected_node`, `prune_loose` and `emit_once`
+  check the leaf guard, degree count and seam orientation selection.
+- `LatticeWalk.lean` proves the quadratic and linear updates for a unit step
+  and the cost bound for the bounded walk. The model uses exact integer
+  coefficients and costs in units of 10⁻¹². Floating-point comparisons and
+  convergence of the solver remain outside the proof.
+- `QuadRemesh.updateDot_eq_twoPass` proves that combining the vector update
+  with the next dot product preserves the vector and accumulation order for
+  the same scalar operations. It assumes the history coordinates are supplied
+  in the correct order.
+
 `test_formal_models`, `test_quad_counting` and `test_rim_snap_rules` in
 `tests/test_quadremesh.cpp` check the C quarter-turn table against `rot2`, the
 Moebius counts, the counting identities and octagon bound on real outputs (8 rim

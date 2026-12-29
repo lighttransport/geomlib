@@ -222,4 +222,36 @@ theorem moebius_no_pass {q t : Nat} (h : PairingCount 576 q t) :
   unfold PairingCount at h
   omega
 
+/-! ### Fusing an L-BFGS update with the following dot product
+
+Each row gives the current coordinate, the update direction and the next
+history coordinate. `update` includes the fixed coefficient of this sweep.
+`accum` takes the running sum, history coordinate and updated coordinate.
+Both operations are arbitrary deterministic functions. No associativity or
+distributivity assumption is needed, even for rounded operations. -/
+
+section
+variable {α : Type} (update : α → α → α) (accum : α → α → α → α)
+
+def twoPass (s : α) (rows : List (α × α × α)) : List α × α :=
+  let tmp := rows.map fun (x, y, z) => (update x y, z)
+  (tmp.map Prod.fst, tmp.foldl (fun a p => accum a p.2 p.1) s)
+
+def updateDot (s : α) : List (α × α × α) → List α × α
+  | [] => ([], s)
+  | (x, y, z) :: rows =>
+    let u := update x y
+    let (rest, dot) := updateDot (accum s z u) rows
+    (u :: rest, dot)
+
+theorem updateDot_eq_twoPass (s : α) (rows : List (α × α × α)) :
+    updateDot update accum s rows = twoPass update accum s rows := by
+  induction rows generalizing s with
+  | nil => rfl
+  | cons row rows ih =>
+    obtain ⟨x, y, z⟩ := row
+    simp only [updateDot, ih]
+    rfl
+
+end
 end GeomLibFormal.QuadRemesh

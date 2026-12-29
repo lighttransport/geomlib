@@ -92,4 +92,79 @@ theorem disk_coarse_cones : coneCount 1 0 = 4 := by decide
 /-- A closed surface of genus 0 (`χ = 2`) has 8 cones. -/
 theorem sphere_cones : coneCount 2 0 = 8 := by decide
 
+/-! ### Balanced rim and cut bookkeeping -/
+
+/-- The final retry replaces a unique −2 by −1 only when the deficit is one. -/
+def balance (chi : Int) (xs : List Int) : List Int :=
+  if 4 * chi - xs.sum = 1 ∧ xs.count (-2) = 1 then
+    xs.map fun t => if t = -2 then -1 else t
+  else xs
+
+theorem adjusted_sum (xs : List Int) :
+    (xs.map fun t => if t = -2 then (-1 : Int) else t).sum =
+      xs.sum + (xs.count (-2) : Int) := by
+  induction xs with
+  | nil => simp
+  | cons t xs ih =>
+    by_cases h : t = -2 <;> simp [h, ih] <;> omega
+
+theorem balance_removes_cone (chi : Int) (xs : List Int)
+    (h : balance chi xs ≠ xs) :
+    coneCount chi xs.sum = 1 ∧ coneCount chi (balance chi xs).sum = 0 ∧
+    (balance chi xs).length = xs.length := by
+  unfold balance at *
+  split at h
+  · rename_i ok
+    rw [ite_eq_left ok, adjusted_sum, coneCount_eq_zero_iff, List.length_map]
+    simp [coneCount, ok.1, ok.2, iabs]
+    omega
+  · contradiction
+
+theorem seed133 :
+    balance (-1) [-2,1,-1,1,-1,-1,-1,1,-1,-1,-1,1] =
+                 [-1,1,-1,1,-1,-1,-1,1,-1,-1,-1,1] := by decide
+
+theorem ambiguous_tooth (chi : Int) (xs : List Int) (h : 1 < xs.count (-2)) :
+    balance chi xs = xs := by
+  unfold balance
+  split <;> simp_all <;> omega
+
+/-- Contract each rim loop to one node. Removing the primal and dual trees
+    from the interior edges leaves the cycle count used by the cone solver.
+    Assumes both traversals span their graphs and take disjoint edges. -/
+theorem cut_cycles (V E T B loops chi : Int) (euler : chi = V - E + T) :
+    E - B - (V - B + loops - 1) - (T - 1) = 2 - chi - loops := by omega
+
+theorem cone_periods (chi loops : Int) :
+    (2 - chi - loops) + loops - 1 = 1 - chi := by omega
+
+/-- Each retained edge has two distinct opposite half-edge indices. The
+    comparison in the seam emission loop selects exactly one orientation. -/
+def emit (i j : Nat) : Nat := if j > i then 1 else 0
+
+theorem emit_once (i j : Nat) (h : i ≠ j) : emit i j + emit j i = 1 := by
+  unfold emit
+  split <;> split <;> omega
+
+/-- Each contraction node is a boundary loop. It must survive pruning,
+    as must a cone even when it has degree one. -/
+def loose (degree index vertices : Nat) (cone : Int) : Prop :=
+  degree = 1 ∧ index < vertices ∧ cone = 0
+
+theorem protected_node (degree index vertices : Nat) (cone : Int)
+    (h : vertices ≤ index ∨ cone ≠ 0) : ¬ loose degree index vertices cone := by
+  unfold loose
+  omega
+
+/-- Removing a loose leaf decrements the degree of both endpoints and
+    deletes both marks. The neighbor must have an incident edge. -/
+theorem prune_loose (degree index vertices neighbor others marks seams : Nat)
+    (cone : Int) (leaf : loose degree index vertices cone)
+    (pos : 0 < neighbor) (h : others + degree + neighbor = marks)
+    (p : marks = 2 * seams) :
+    others + (degree - 1) + (neighbor - 1) = marks - 2 ∧
+    marks - 2 = 2 * (seams - 1) ∧ degree - 1 = 0 := by
+  unfold loose at leaf
+  omega
+
 end GeomLibFormal.Cones

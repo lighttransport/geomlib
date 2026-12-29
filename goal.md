@@ -859,3 +859,14 @@ All 408 seed reports and 960 sweep rows matched. WebAssembly passed 231
 smoke checks and matched native on 26, 256, 266, 133, 288 and 367.
 All four native builds were warning-free. Each release suite passed 268 tests
 and all 25 sanitizer groups passed.
+
+### Open remeshing models (2026-12-30)
+
+Core Lean now covers the pairing fallback order and MIXED emission counts,
+unit lattice updates and cost descent, accumulated rim turns and available
+slots, balancing a unique half turn, and cut counts and pruning. A separate
+proof shows that fusing the history update and dot product gives the same
+vector and sum for identical scalar operations in the same order.
+The contract records the assumptions, including exact lattice arithmetic
+and spanning trees for the cut. All 19 files and both generated tables
+passed `formal/check.sh` with Lean 4.37.1.

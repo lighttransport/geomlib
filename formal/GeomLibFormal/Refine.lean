@@ -228,4 +228,42 @@ theorem octahedron_allquad_accepts :
     allQuadAccepts (validateVerdict 6 true true 735254) false true true 0 0 735254 := by
   decide
 
+/-! ### Order of the pairing attempts
+
+The direct MIXED attempt is optional. The two split attempts use twice the
+requested edge length and then no pre-remeshing. An allocation failure on
+the first split attempt stops the search. -/
+
+structure Attempt where
+  verdict : Int
+  manifold : Bool
+  bnd : Nat
+  tri : Nat
+  jacMicro : Int
+
+abbrev splitOK (one closed : Bool) (a : Attempt) :=
+  allQuadAccepts a.verdict one a.manifold closed a.bnd a.tri a.jacMicro
+
+def pairing (one closed : Bool) (direct : Option Attempt)
+    (first : Option Attempt) (last : Attempt) : Option Attempt := do
+  if let some a := direct then
+    if one = true ∧ directAccepts a.verdict a.manifold a.tri a.jacMicro then
+      return a
+  let b ← first
+  if splitOK one closed b then return b
+  if splitOK one closed last then return last
+  none
+
+theorem pairing_all_quads (one closed : Bool) (d f : Option Attempt) (l out : Attempt)
+    (h : pairing one closed d f l = some out) : out.tri = 0 := by
+  cases d <;> cases f <;>
+    simp [pairing, splitOK, allQuadAccepts, directAccepts] at h <;> grind
+
+theorem split_memory_stops (closed : Bool) (last : Attempt) :
+    pairing false closed none none last = none := by rfl
+
+theorem direct_wins (a : Attempt) (f : Option Attempt) (l : Attempt)
+    (h : directAccepts a.verdict a.manifold a.tri a.jacMicro) :
+    pairing true false (some a) f l = some a := by simp [pairing, h]
+
 end GeomLibFormal.Refine

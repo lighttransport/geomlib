@@ -224,4 +224,72 @@ theorem spread_inside (steps a len : Nat) (hs : 0 < steps) (h0 : 0 < a) (h1 : a 
     0 < steps * a ∧ steps * a < steps * len :=
   ⟨Nat.mul_pos hs h0, Nat.mul_lt_mul_of_pos_left h1 hs⟩
 
+/-! ### Accumulated bends in rim_shift
+
+One list per side, excluding its two corners. Each sample carries its position,
+chord turn in tenths of a degree, and the boundary builder's bend flag.
+The flag can survive a merge even for a small turn. -/
+
+structure Sample where
+  pos : Nat
+  turn : Nat
+  bend : Bool
+
+def hard (xs : List Sample) := (xs.filter Sample.bend).map Sample.pos
+
+def soft : Nat → List Sample → List Nat
+  | _, [] => []
+  | a, x :: xs =>
+    if x.bend || a + x.turn > 200 then x.pos :: soft 0 xs
+    else soft (a + x.turn) xs
+
+theorem soft_keeps_hard (xs : List Sample) (a : Nat) :
+    (hard xs).Sublist (soft a xs) := by
+  induction xs generalizing a with
+  | nil => exact .slnil
+  | cons x xs ih =>
+    cases h : x.bend with
+    | true =>
+      simp [hard, soft, h]
+      exact ih 0
+    | false =>
+      simp only [soft, h, Bool.false_or, decide_eq_true_eq]
+      have eq : hard (x :: xs) = hard xs := by simp [hard, h]
+      rw [eq]
+      split
+      · exact .cons _ (ih 0)
+      · exact ih _
+
+theorem soft_in_order (xs : List Sample) (a : Nat) :
+    (soft a xs).Sublist (xs.map Sample.pos) := by
+  induction xs generalizing a with
+  | nil => exact .slnil
+  | cons x xs ih =>
+    rw [soft, List.map_cons]
+    split
+    · exact .cons_cons _ (ih 0)
+    · exact .cons _ (ih _)
+
+def selected (slots : Nat) (xs : List Sample) : List Nat :=
+  if (soft 0 xs).length ≤ slots then soft 0 xs
+  else if (hard xs).length ≤ slots then hard xs else []
+
+theorem selected_fits (slots : Nat) (xs : List Sample) :
+    (selected slots xs).length ≤ slots := by
+  unfold selected
+  split
+  · assumption
+  · split <;> simp_all
+
+theorem selected_keeps_hard (slots : Nat) (xs : List Sample)
+    (h : (hard xs).length ≤ slots) : (hard xs).Sublist (selected slots xs) := by
+  unfold selected
+  split
+  · exact soft_keeps_hard xs 0
+  · exact List.Sublist.refl _
+
+theorem seed391 : selected 1 [⟨1,180,false⟩, ⟨2,180,false⟩, ⟨3,180,false⟩] = [2] := by decide
+theorem strict_threshold : soft 0 [⟨1,100,false⟩, ⟨2,100,false⟩, ⟨3,1,false⟩] = [3] := by decide
+theorem scarce_slots : selected 1 [⟨1,180,false⟩, ⟨2,180,false⟩, ⟨3,260,true⟩] = [3] := by decide
+
 end GeomLibFormal.RimSnap

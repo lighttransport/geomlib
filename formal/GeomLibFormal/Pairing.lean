@@ -129,4 +129,43 @@ theorem moebius_all_quad_vertices (V E F : Nat) (hV : V = 336) (hE : E = 624) (h
   rw [hV, hE, hF]
   decide
 
+/-! ### MIXED emission after matching
+
+Group each matched pair with its partner, including when the final evaluation
+rejects the pair and the later partner is emitted as a triangle. Counts refer
+to the working mesh after any pre-remeshing. -/
+
+inductive MatchGroup where
+  | single | paired | rejected
+
+def consumed : MatchGroup → Nat
+  | .single => 1
+  | .paired | .rejected => 2
+
+def emitMixed : List MatchGroup → Nat × Nat
+  | [] => (0, 0)
+  | g :: gs =>
+    let (q, t) := emitMixed gs
+    match g with
+    | .single => (q, t + 1)
+    | .paired => (q + 1, t)
+    | .rejected => (q, t + 2)
+
+theorem mixed_conserves (gs : List MatchGroup) :
+    2 * (emitMixed gs).1 + (emitMixed gs).2 = (gs.map consumed).sum := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    cases g <;> simp [emitMixed, consumed] <;> omega
+
+theorem split_from_mixed (gs : List MatchGroup) :
+    subdivideQuads (emitMixed gs).1 (emitMixed gs).2 =
+      2 * (gs.map consumed).sum + (emitMixed gs).2 := by
+  have := mixed_conserves gs
+  unfold subdivideQuads
+  omega
+
+theorem rejected_pair_keeps_both :
+    emitMixed [.paired, .rejected, .single] = (1, 3) := by decide
+
 end GeomLibFormal.Pairing
