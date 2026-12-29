@@ -1942,6 +1942,31 @@ static int part_retains_corners(const geomlib_trimesh *part, const qm_corner *co
     return i == count;
 }
 
+/* The consumer triangulates on 0--2. Compare both diagonals at the
+ * resulting triangle centroids, keeping the original winding. */
+static double part_centroid_error(const geomlib_vec3 *v, const uint32_t *f, const geomlib_accel *acc)
+{
+    geomlib_vec3 c = geomlib_vec3_mul(geomlib_vec3_add(geomlib_vec3_add(v[f[0]], v[f[1]]), v[f[2]]), 1.0f / 3.0f);
+    geomlib_vec3 p = c;
+    geomlib_qm_project_vertex(&p, acc);
+    return geomlib_vec3_length(geomlib_vec3_sub(c, p));
+}
+
+static void part_fit_diagonals(geomlib_quadmesh *q, const geomlib_accel *acc, float floor_shape)
+{
+    size_t i;
+    for (i = 0; i < q->quad_count; ++i) {
+        uint32_t *f = q->quads + 4 * i;
+        uint32_t ring[6] = {f[0], f[1], f[2], f[3], f[0], f[1]};
+        double a = part_centroid_error(q->vertices, ring, acc);
+        double b = part_centroid_error(q->vertices, ring + 2, acc);
+        double c = part_centroid_error(q->vertices, ring + 1, acc);
+        double d = part_centroid_error(q->vertices, ring + 3, acc);
+        if (part_split(q, f, 1) >= floor_shape && fmax(c, d) < fmax(a, b) && c + d < a + b)
+            memcpy(f, ring + 1, 4 * sizeof(*f));
+    }
+}
+
 static int part_try_jagged(const geomlib_trimesh *part, double quad, double area,
                            const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
@@ -1986,6 +2011,7 @@ static int part_try_jagged(const geomlib_trimesh *part, double quad, double area
             part_open_quality(part, quad, area, &q, &quality) == GEOMLIB_MESH_SUCCESS &&
             quality.loops == loops && !part_wants_retry(&quality) && quality.cover <= 1.03 &&
             part_retains_corners(part, edges, sharp, &q)) {
+            part_fit_diagonals(&q, acc, st.min_scaled_jacobian);
             geomlib_quadmesh_free(out);
             *out = q;
             best = st.mean_angle_deviation;
