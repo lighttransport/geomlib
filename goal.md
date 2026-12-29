@@ -796,3 +796,24 @@ the canvas from 980 to 700 and keeps all 300 pixels of controls visible.
 At 1440 × 900 the sphere measured 304 × 306 and 608 × 611 respectively.
 Orbit and wireframe worked, and field remeshing gave 406 quads with no boundary
 edges. The strict C11 WebAssembly build passed all 231 smoke checks.
+
+### Fitting edge midpoints on curved parts (2026-12-29)
+
+On two holes a retry followed the rim but lost too much area inside it. When no
+size closes the gap within the gates, keep the retry that missed only cover by
+the least. Holding the rim still, move each interior vertex by the mean error
+of its edge midpoints against the surface and project it back.
+
+| Seed | Gap before → after | Retry cover before → after | Steps | Min scaled Jacobian before → after | Mean angle deviation before → after |
+|---|---|---|---|---|---|
+| 288 | 0.200 → 0.083 | 0.9797 → 0.980137 | 3 | 0.406 → 0.360 | 3.5° → 4.8° |
+| 367 | 0.755 → 0.121 | 0.9768 → 0.980007 | 29 | 0.314 → 0.400 | 8.3° → 6.2° |
+
+Stop at the first step with enough cover and check all gates again. A trial
+with a fixed weight of 1/8 per incident face edge on 288 kept raising cover
+but lowered the worst corner to 0.111 after 32 steps. The final fit averages
+by valence and takes at most 32 steps. Both seeds are now test cases.
+The other 406 rows stayed the same, leaving only seed 133 flagged for gap.
+All 960 sweep rows matched. The three release suites passed 268 tests each
+and the sanitizer build passed all 25 quad remeshing tests. WebAssembly
+matched the native results on both seeds and passed all 231 smoke checks.

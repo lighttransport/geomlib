@@ -1244,6 +1244,52 @@ static int part_closer(const fq_open_quality *now, const fq_open_quality *was)
            part_keeps(now->ratio, was->ratio, FQ_OPEN_MIN_RATIO);
 }
 
+/* Even with the vertices on the surface, straight edges can cut well inside it.
+ * Move each interior vertex by the mean projection error of its edge midpoints,
+ * then project the vertex back. Stop as soon as the cover is enough: further
+ * steps can flatten corners. The caller checks the finished mesh again. */
+static int part_fit_edges(const geomlib_trimesh *part, geomlib_quadmesh *q, double area)
+{
+    size_t i, n = q->vertex_count;
+    geomlib_accel *acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+    uint8_t *locked = part_boundary_vertices(q);
+    geomlib_vec3 *sum = (geomlib_vec3 *)calloc(n, sizeof(*sum));
+    size_t *count = (size_t *)calloc(n, sizeof(*count));
+    int step, rc = GEOMLIB_MESH_ERROR_MEMORY;
+    if (!acc || !locked || !sum || !count) goto done;
+    for (i = 0; i < 4 * q->quad_count; ++i) count[q->quads[i]] += 2;
+    for (step = 0; step < 32; ++step) {
+        double cover;
+        memset(sum, 0, n * sizeof(*sum));
+        for (i = 0; i < q->quad_count; ++i) {
+            const uint32_t *f = &q->quads[4 * i];
+            int k;
+            for (k = 0; k < 4; ++k) {
+                uint32_t a = f[k], b = f[(k + 1) & 3];
+                geomlib_vec3 mid = geomlib_vec3_mul(geomlib_vec3_add(q->vertices[a], q->vertices[b]), 0.5f);
+                geomlib_vec3 v = mid;
+                geomlib_qm_project_vertex(&v, acc);
+                v = geomlib_vec3_sub(v, mid);
+                sum[a] = geomlib_vec3_add(sum[a], v);
+                sum[b] = geomlib_vec3_add(sum[b], v);
+            }
+        }
+        for (i = 0; i < n; ++i) {
+            if (locked[i] || !count[i]) continue;
+            q->vertices[i] = geomlib_vec3_add(q->vertices[i], geomlib_vec3_mul(sum[i], 1.0f / (float)count[i]));
+            geomlib_qm_project_vertex(&q->vertices[i], acc);
+        }
+        cover = part_quad_area(q) / area;
+        if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: edge fit %d cover=%.6f\n", step + 1, cover);
+        if (cover >= FQ_OPEN_MIN_COVER) break;
+    }
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    if (acc) geomlib_accel_free(acc);
+    free(locked); free(sum); free(count);
+    return rc;
+}
+
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
  * far apart, search again with a step for every quad that fits on a long side and a
  * vertex on every bend, then with quads of a slightly different size: often the side
@@ -1254,6 +1300,8 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
 {
     static const double sizes[] = {1.0, 0.90, 0.95, 1.05};
     fq_open_quality was, now;
+    geomlib_quadmesh saved = {0};
+    double cover = 0.0;
     size_t i;
     int rc;
     if (best->quad_count == 0 || best->triangle_count) return GEOMLIB_MESH_SUCCESS;
@@ -1278,10 +1326,29 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
                 *best = q;
                 memset(&q, 0, sizeof(q));
                 was = now;
+            } else if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && was.gap > FQ_OPEN_MAX_GAP &&
+                       now.gap <= FQ_OPEN_MAX_GAP && now.cover < FQ_OPEN_MIN_COVER && now.cover > cover &&
+                       now.loops == was.loops && now.chi == was.chi && now.jac > 0.2 &&
+                       now.corner > FQ_OPEN_GOOD_CORNER && now.ratio >= FQ_OPEN_MIN_RATIO && now.ratio <= FQ_OPEN_MAX_RATIO) {
+                /* Keep the closest miss on cover in case no size closes the gap. */
+                geomlib_quadmesh_free(&saved);
+                saved = q;
+                memset(&q, 0, sizeof(q));
+                cover = now.cover;
             }
         }
         geomlib_quadmesh_free(&q);
     }
+    if (rc == GEOMLIB_MESH_SUCCESS && saved.vertices && was.gap > FQ_OPEN_MAX_GAP) {
+        rc = part_fit_edges(part, &saved, area);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = part_open_quality(part, quad, area, &saved, &now);
+        if (rc == GEOMLIB_MESH_SUCCESS && !part_wants_retry(&now) && now.jac > 0.2 && part_closer(&now, &was)) {
+            geomlib_quadmesh_free(best);
+            *best = saved;
+            memset(&saved, 0, sizeof(saved));
+        }
+    }
+    geomlib_quadmesh_free(&saved);
     return rc;
 }
 

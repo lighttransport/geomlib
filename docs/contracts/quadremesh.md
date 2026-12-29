@@ -482,8 +482,13 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   times the wanted one are tried until all four are in
   order. A retry is kept only when the first of gap, worst corner, cover and count that is
   off gets better and a closed gap stays closed, and when it has the same topology, and takes no
-  other measure (both Jacobians, cover, count ratio) below its gate. On the 408 seeds gap
-  failures go from 170 to 3, dented inputs from 19 to 0, cover failures from 2 to 0 and count failures from 2 to 0, and no input gains a flag;
+  other measure (both Jacobians, cover, count ratio) below its gate. If the gap is still
+  open and projection is enabled, take the rejected retry with the highest cover among
+  those that closed the gap and missed only the cover gate. Hold the rim fixed and move
+  each interior vertex by the average displacement of its edge midpoints to the input
+  surface, projecting the vertex back after each step. Stop at 0.98 cover or 32 steps
+  and keep the result only if it passes all gates. On the 408 seeds gap
+  failures go from 170 to 1, dented inputs from 19 to 0, cover failures from 2 to 0 and count failures from 2 to 0, and no input gains a flag;
   such inputs take up to four more searches. Letting the boundary move
   in the Laplacian choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
   seed 383 cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully

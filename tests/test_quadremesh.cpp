@@ -1837,6 +1837,13 @@ static void test_open_random_jagged(void)
     punch(&m, c, r);
     run_open_case("torus, random jagged hole, round part", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
+    /* The rim fits, but straight edges lose too much area on the curved interior. */
+    for (int seed : {288, 367}) {
+        m = make_random_jagged_torus(seed, &c, &r);
+        punch(&m, c, r);
+        run_open_case("torus, random jagged hole, fit edge midpoints", &m, 0.15, 0.98);
+        geomlib_trimesh_free(&m);
+    }
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
