@@ -1831,6 +1831,12 @@ static void test_open_random_jagged(void)
     punch(&m, c, r);
     run_open_case("torus, random jagged hole, cover after the gap", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
+    /* A round part of the rim turns by 18 degrees at each of several vertices, none of
+     * them a bend by itself, and one long edge cut across it. */
+    m = make_random_jagged_torus(391, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, round part", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a

@@ -766,3 +766,22 @@ differ by up to 0.003 in a Jacobian: rounding already decided them.
 same summary as `remeshToQuads`, plus positions and quad indices. Five smoke checks cover it
 (231 in all). Built with emscripten 7.0.5, the 24 `test_quadremesh` groups pass and the 408
 random jagged holes give the same rows as the native build.
+
+### Round parts of the rim (2026-12-29)
+
+On seed 391 the rim turns by 18 degrees at each of three vertices in a row. None is a bend
+(more than 20 degrees), so none got a quad vertex, and one edge of 1.71 quads cut across the
+curve. `rim_shift` now also takes a bend wherever the turns since the last one add up to more
+than 20 degrees, if the side has enough vertices for them.
+
+| 408 random jagged holes | Before | Now |
+|---|---|---|
+| Gap over 0.15 | 4 | 3 |
+| Any other flag | 0 | 0 |
+
+391 closes to 0.12 at the wanted size. 14, 57 and 111 now also succeed at the wanted size
+instead of a smaller one. Among the clean inputs, 33 gaps shrink and 15 grow, by at most 0.04
+and to at most 0.12. All 960 sweep rows are the same. Seed 391 is a test case.
+- Adding up to 30 degrees gives the same on the four gap seeds; 45 leaves 391 open (0.20).
+- Left: 288 and 367 close the gap (0.06-0.12) but cover at most 0.9797 and 0.9768; 133 is no
+  closer than 0.82 at any size.

@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define FQ_BEND_TURN (20.0 * 3.14159265358979323846 / 180.0) /* a bend turns by more */
+
 int geomlib_fq_half_edges(const geomlib_trimesh *m, uint32_t *opp)
 {
     size_t n = 3 * m->triangle_count, i, k;
@@ -199,7 +201,7 @@ int geomlib_fq_boundary_build(const geomlib_trimesh *m, double quad, fq_corners 
         geomlib_vec3 p = geomlib_vec3_sub(m->vertices[b->vert[j]], m->vertices[b->vert[i]]);
         geomlib_vec3 q = geomlib_vec3_sub(m->vertices[b->vert[k]], m->vertices[b->vert[j]]);
         double turn = atan2((double)geomlib_vec3_length(geomlib_vec3_cross(p, q)), (double)geomlib_vec3_dot(p, q));
-        b->bend[b->vert[j]] = b->corner[b->vert[j]] == 0 && turn > 20.0 * pi / 180.0;
+        b->bend[b->vert[j]] = b->corner[b->vert[j]] == 0 && turn > FQ_BEND_TURN;
     }
     boundary_merge(m, b, (mode == FQ_CORNERS_SHARPER ? 2.0 : strict ? 1.0 : 0.5) * quad, (uint8_t)strict);
     for (i = 0; i < b->nb; ++i) b->turns += b->corner[b->vert[i]];
@@ -362,6 +364,15 @@ static int side_vertex_compare(const void *pa, const void *pb)
     return a->v < b->v ? -1 : a->v > b->v;
 }
 
+/* Angle between boundary edge k and the one after it. */
+static double rim_turn(const fq_boundary *b, const geomlib_vec3 *x, size_t k)
+{
+    size_t i = geomlib_fq_rim_next(b, k), j = geomlib_fq_rim_next(b, i);
+    geomlib_vec3 p = geomlib_vec3_sub(x[b->vert[i]], x[b->vert[k]]);
+    geomlib_vec3 q = geomlib_vec3_sub(x[b->vert[j]], x[b->vert[i]]);
+    return atan2((double)geomlib_vec3_length(geomlib_vec3_cross(p, q)), (double)geomlib_vec3_dot(p, q));
+}
+
 /* Give the vertices of every side between two corners to the bends of that side, in
  * order and with the least movement. Taking the nearest vertex for one bend after the
  * other can leave none for the last. Vertices without a bend stay between their
@@ -374,12 +385,14 @@ static int rim_shift(fq_rim *r, geomlib_quadmesh *q)
     double *pos = (double *)malloc((b->nb + 2) * sizeof(double));
     size_t *edge = (size_t *)malloc((b->nb + 2) * sizeof(size_t));
     size_t *bend = (size_t *)malloc((b->nb + 2) * sizeof(size_t));
+    size_t *soft = (size_t *)malloc((b->nb + 2) * sizeof(size_t));
     size_t *slot = (size_t *)malloc((b->nb + 1) * sizeof(size_t));
     fq_side_vertex *s = (fq_side_vertex *)malloc((V + 2) * sizeof(fq_side_vertex));
     int rc = GEOMLIB_MESH_ERROR_MEMORY;
-    if (!pos || !edge || !bend || !slot || !s) goto done;
+    if (!pos || !edge || !bend || !soft || !slot || !s) goto done;
     for (first = 0; first < b->nb; ++first) {
-        size_t n = 0, nb = 0, ns = 0, w;
+        size_t n = 0, nb = 0, nsoft = 0, ns = 0, w;
+        double turned = 0.0;
         double *cost;
         uint8_t *took;
         if (b->corner[b->vert[first]] == 0) continue;
@@ -392,7 +405,12 @@ static int rim_shift(fq_rim *r, geomlib_quadmesh *q)
             pos[n + 1] = pos[n] + (double)geomlib_vec3_length(geomlib_vec3_sub(x[b->vert[i]], x[b->vert[k]]));
             ++n;
             if (b->corner[b->vert[i]] != 0) break;
+            turned += rim_turn(b, x, k);
             if (b->bend[b->vert[i]]) bend[nb++] = n; /* bend at the start of edge n */
+            if (b->bend[b->vert[i]] || turned > FQ_BEND_TURN) {
+                soft[nsoft++] = n;
+                turned = 0.0;
+            }
         }
         for (j = 0; j < V; ++j) {
             if (r->at[j] == SIZE_MAX || r->fixed[j] || slot[r->at[j]] == SIZE_MAX) continue;
@@ -400,6 +418,9 @@ static int rim_shift(fq_rim *r, geomlib_quadmesh *q)
             s[ns].pos = pos[i] + (double)geomlib_vec3_length(geomlib_vec3_sub(q->vertices[j], x[b->vert[r->at[j]]]));
             s[ns++].v = (uint32_t)j;
         }
+        /* A round part turns a little at each vertex: take a bend wherever the turns add
+         * up to one, if there are enough vertices. */
+        if (ns >= nsoft) { memcpy(bend, soft, nsoft * sizeof(size_t)); nb = nsoft; }
         if (nb == 0 || ns < nb) continue;
         qsort(s, ns, sizeof(*s), side_vertex_compare);
         /* cost[i][j]: the first i bends have vertices among the first j */
@@ -447,7 +468,7 @@ static int rim_shift(fq_rim *r, geomlib_quadmesh *q)
     }
     rc = GEOMLIB_MESH_SUCCESS;
 done:
-    free(pos); free(edge); free(bend); free(slot); free(s);
+    free(pos); free(edge); free(bend); free(soft); free(slot); free(s);
     return rc;
 }
 
