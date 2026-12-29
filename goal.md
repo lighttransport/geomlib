@@ -888,3 +888,31 @@ Cover failed on 812 of 826 tori with fewer than 1,000 triangles and 10 of
 were 0.142, 3.675, 10.948 and 55.338 seconds with eight workers sharing a
 busy host. The slowest was torus 120. Timings exclude measurement of the
 output. Check the per-family distributions with `summarize_holdout.py`.
+
+### Unfold profiling and optimization
+
+On the ten slowest holdout cases the 188 unfold calls took 54.57 CPU
+seconds. No two calls had identical input hashes. Folded outcomes consumed
+37.27 seconds, but an early cutoff risks losing recoverable cases. Kept
+the search and iteration limits. Used the known zero of the upper
+triangular frame and a direct gradient scatter for free, unrotated
+triangles. This removes one double per triangle from the unfold scratch.
+
+Compared two runs per binary with exchanged CPU affinity on sibling
+threads. The sum of user CPU seconds across each pair changed as follows.
+
+| Torus | Before | After |
+| --- | ---: | ---: |
+| 120 | 31.71 | 30.31 |
+| 6964 | 21.22 | 20.06 |
+| 8316 | 19.57 | 18.92 |
+| 612 | 13.13 | 12.55 |
+
+These four slow cases saved 4.4% in aggregate with byte-identical untimed
+rows. The experiment does not estimate speedup over all inputs.
+
+Four builds were warning-free. Strict, BE and no-BE passed 268/268 each,
+ASan passed 25/25 quadremesh groups and WebAssembly passed 231 checks.
+All 408 original hole measurements, 960 untimed sweep rows and the 159
+holdout rows in shard 0 of 63 matched their pre-change baselines after
+excluding timing. The 10,000-case statistics above predate this optimization.

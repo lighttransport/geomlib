@@ -26,7 +26,7 @@ typedef struct {
     double *vox, *voy;
     double *fx, *fy;
     double *uvx, *uvy;
-    double *t00, *t01, *t10, *t11;
+    double *t00, *t01, *t11;
     double *tarea;
     const int *dof; /* -1 for the parts of the unknowns that stay 0 */
 } fq_unfold_ctx;
@@ -64,7 +64,7 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
         double ar, d00, d01, d10, d11, rdet;
         double j00, j01, j10, j11, jf2;
         double g00, g01, g10, g11, gd00, gd01, gd10, gd11;
-        double t00, t01, t10, t11;
+        double t00, t01, t11;
         double gv[3][2];
         if (c->tarea[t] <= 0.0) continue;
         ar = c->tarea[t];
@@ -79,10 +79,11 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
         if (rdet < mind) mind = rdet;
         if (rdet <= 0.0) ++flips;
         t00 = c->t00[t]; t01 = c->t01[t];
-        t10 = c->t10[t]; t11 = c->t11[t];
-        j00 = d00 * t00 + d01 * t10;
+        t11 = c->t11[t];
+        /* The inverse triangle frame is upper triangular (fr[2] = 0). */
+        j00 = d00 * t00;
         j01 = d00 * t01 + d01 * t11;
-        j10 = d10 * t00 + d11 * t10;
+        j10 = d10 * t00;
         j11 = d10 * t01 + d11 * t11;
         jf2 = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
         E += ar * jf2;
@@ -93,9 +94,9 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
             g10 = 2.0 * ar * j10;
             g11 = 2.0 * ar * j11;
             gd00 = g00 * t00 + g01 * t01;
-            gd01 = g00 * t10 + g01 * t11;
+            gd01 = g01 * t11;
             gd10 = g10 * t00 + g11 * t01;
-            gd11 = g10 * t10 + g11 * t11;
+            gd11 = g11 * t11;
             gv[0][0] = -(gd00 + gd01);
             gv[0][1] = -(gd10 + gd11);
             gv[1][0] = gd00;
@@ -123,7 +124,16 @@ static double fq_unfold_eval(const fq_unfold_ctx *c, const double *z, double *g,
                 gv[2][1] += w * d00;
             }
         }
-        if (g) {
+        if (g && (c->vm[i0] | c->vm[i1] | c->vm[i2]) == 0 &&
+            (c->vvar[i0] | c->vvar[i1] | c->vvar[i2]) >= 0) {
+            /* Away from the cut, the three coordinates usually need no rotation. */
+            double *a = g + 2 * (size_t)c->vvar[i0];
+            double *b = g + 2 * (size_t)c->vvar[i1];
+            double *d = g + 2 * (size_t)c->vvar[i2];
+            a[0] += gv[0][0]; a[1] += gv[0][1];
+            b[0] += gv[1][0]; b[1] += gv[1][1];
+            d[0] += gv[2][0]; d[1] += gv[2][1];
+        } else if (g) {
             uint32_t vs[3];
             int k;
             vs[0] = i0; vs[1] = i1; vs[2] = i2;
@@ -390,7 +400,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
                       const int *dof, const double *off, double *uv, size_t *folds)
 {
     size_t V = cut->vertex_count, T = cut->triangle_count, v, t, npos = 0, flips = 0, fewest;
-    double *buf = (double *)calloc(6 * V + 6 * T, sizeof(double));
+    double *buf = (double *)calloc(6 * V + 5 * T, sizeof(double));
     double *z = (double *)calloc(nvar ? 2 * nvar : 1, sizeof(double)), *pos;
     int8_t *vm = (int8_t *)malloc(V ? V : 1);
     int *vvar = (int *)malloc((V ? V : 1) * sizeof(int));
@@ -411,7 +421,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
     c.vvar = vvar; c.vm = vm; c.dof = dof;
     c.vox = buf; c.voy = buf + V; c.fx = buf + 2 * V; c.fy = buf + 3 * V;
     c.uvx = buf + 4 * V; c.uvy = buf + 5 * V;
-    c.t00 = buf + 6 * V; c.t01 = c.t00 + T; c.t10 = c.t01 + T; c.t11 = c.t10 + T;
+    c.t00 = buf + 6 * V; c.t01 = c.t00 + T; c.t11 = c.t01 + T;
     c.tarea = c.t11 + T;
     pos = c.tarea + T;
     for (v = 0; v < V; ++v) {
@@ -432,7 +442,7 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
                    (uv[2 * f[2]] - uv[2 * f[0]]) * (uv[2 * f[1] + 1] - uv[2 * f[0] + 1]);
         if (d > 0.0) pos[npos++] = d;
         if (!geomlib_fq_triangle_frame(cut, t, fr, &area)) continue;
-        c.t00[t] = fr[0]; c.t01[t] = fr[1]; c.t10[t] = fr[2]; c.t11[t] = fr[3];
+        c.t00[t] = fr[0]; c.t01[t] = fr[1]; c.t11[t] = fr[3];
         c.tarea[t] = area;
     }
     if (npos) {
