@@ -1772,6 +1772,28 @@ also use the flexible search. Keep the cleaner fit within the same size,
 coverage, Jacobian, topology, orientation and angle limits. A curved
 disk still needs a single chart in which every triangle faces forward.
 
+## Pairing on jagged open patches
+
+With projection, smoothing and boundary preservation enabled, an open
+patch of at least 512 triangles with 65–2048 boundary edges can try
+up to four coarser triangle pairings. At least a third of the rim
+vertices must turn by more than 45 degrees in intrinsic angle. For
+512–2047 triangles require at least 32 such corners and try pairing
+only after the field retries miss a quality gate. From 2048 triangles
+on, require at least 96 corners and try pairing first to avoid large
+lattice solves. To skip the field solve, the premesh must reduce the
+boundary edge count by at least 5% before the all-quad split.
+
+Only the trial premesh can collapse gently turning boundary runs.
+Relaxation locks the resulting rim. A candidate must validate as all
+quads, match Euler characteristic and boundary component count, and
+retain each sharp input corner at an output boundary vertex. Check
+both Jacobians above 0.2, the ordinary size and sampled rim gap gates,
+and area coverage from 0.98 to 1.03. Prefer the lowest mean angle
+deviation below 22.5 degrees and stop at 15 degrees or less. These
+checks allow changes in interior connectivity and do not bound the
+distance between surface interiors.
+
 ## Fitting closed field meshes
 
 With projection and smoothing enabled, a validated closed field result

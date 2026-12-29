@@ -26,6 +26,7 @@
 #define FQ_PART_MAX_UNFOLD 1
 /* Below this many triangles the cones and cuts have no room. */
 #define FQ_PART_MIN_TRIANGLES 128
+#define FQ_LARGE_PATCH 2048
 /* Largest mesh that is refined for another try. */
 #define FQ_OPEN_MAX_REFINED 30000
 /* Boundaries further apart than this many quads get another search. */
@@ -1894,6 +1895,109 @@ done:
     free(locked);
 }
 
+/* The lattice dimension grows with the number of turns on a jagged
+ * outline. Try a coarser premesh before solving those large systems.
+ * Count sharp corners by intrinsic angle, including at curved rims. */
+static size_t part_sharp_rim(const geomlib_trimesh *part, qm_corner *edges, size_t count)
+{
+    double *angles = (double *)calloc(part->vertex_count, sizeof(double));
+    size_t i, n = 0;
+    if (!angles) return 0;
+    for (i = 0; i < 3 * part->triangle_count; ++i) {
+        const uint32_t *f = part->indices + i - i % 3;
+        geomlib_vec3 at = part->vertices[f[i % 3]];
+        geomlib_vec3 a = geomlib_vec3_sub(part->vertices[f[(i + 1) % 3]], at);
+        geomlib_vec3 b = geomlib_vec3_sub(part->vertices[f[(i + 2) % 3]], at);
+        angles[f[i % 3]] += atan2(geomlib_vec3_length(geomlib_vec3_cross(a, b)), geomlib_vec3_dot(a, b));
+    }
+    for (i = 0; i < count; ++i) {
+        uint32_t v[2] = {edges[i].a, edges[i].b};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            if (fabs(angles[v[k]] - M_PI) <= M_PI / 4 + 1e-4) continue;
+            angles[v[k]] = -1.0;
+        }
+    }
+    for (i = 0; i < part->vertex_count; ++i)
+        if (angles[i] < 0) edges[n++].a = (uint32_t)i;
+    free(angles);
+    return n;
+}
+
+static int part_retains_corners(const geomlib_trimesh *part, const qm_corner *corners, size_t count,
+                                const geomlib_quadmesh *q)
+{
+    uint8_t *rim = part_boundary_vertices(q);
+    size_t i, j;
+    if (!rim) return 0;
+    for (i = 0; i < count; ++i) {
+        geomlib_vec3 a = part->vertices[corners[i].a];
+        for (j = 0; j < q->vertex_count; ++j) {
+            geomlib_vec3 b = q->vertices[j];
+            if (rim[j] && a.x == b.x && a.y == b.y && a.z == b.z) break;
+        }
+        if (j == q->vertex_count) break;
+    }
+    free(rim);
+    return i == count;
+}
+
+static int part_try_jagged(const geomlib_trimesh *part, double quad, double area,
+                           const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+{
+    static const struct { float straight_cos; double scale; } plan[] = {
+        {0.985f, 1.2}, {0.97f, 1.2}, {0.98f, 1.3}, {0.98f, 1.4}
+    };
+    geomlib_quadremesh_params pp = *p;
+    geomlib_accel *acc = NULL;
+    qm_corner *edges;
+    size_t i, count, loops, sharp;
+    double best = 22.5;
+    long long chi;
+    if (part->triangle_count < 512 || !p->preserve_boundaries || !p->project_to_surface ||
+        p->smoothing_iterations <= 0 || !(area > 0.0)) return 0;
+    edges = (qm_corner *)malloc(3 * part->triangle_count * sizeof(*edges));
+    if (!edges) return 0;
+    count = part_rim_edges(part->indices, part->triangle_count, 3, edges);
+    if (count <= FQ_DISK_RIM || count > 2048 ||
+        part_rim_loops(edges, count, part->vertex_count, &loops) != GEOMLIB_MESH_SUCCESS) goto done;
+    chi = (long long)part->vertex_count - (long long)(part->triangle_count + count) / 2;
+    sharp = part_sharp_rim(part, edges, count);
+    if (sharp < (part->triangle_count >= FQ_LARGE_PATCH ? 96u : 32u) || 3 * sharp < count) goto done;
+    acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+    if (!acc) goto done;
+    /* The all-quad split halves the edge length. Allow extra room
+     * for the additional faces around the constrained boundary. */
+    pp.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+    for (i = 0; i < sizeof(plan) / sizeof(plan[0]); ++i) {
+        geomlib_quadmesh q = {0};
+        geomlib_quadmesh_stats st;
+        fq_open_quality quality;
+        pp.target_edge_length = (float)(2.0 * quad * plan[i].scale);
+        if (geomlib_qm_pair(part, &pp, plan[i].straight_cos, &q) != GEOMLIB_MESH_SUCCESS) continue;
+        part_improve_open(&q, p, acc, quad);
+        if (!q.triangle_count && geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
+            /* The split doubles the premesh rim. Unless at least 5%
+             * of its edges were removed, prefer the field solve. This keeps
+             * regular toothed grids on the field path. */
+            (part->triangle_count < FQ_LARGE_PATCH || 10 * st.boundary_edges <= 19 * count) &&
+            st.euler_characteristic == chi && st.mean_angle_deviation < best &&
+            st.min_scaled_jacobian > 0.2f && st.min_corner_jacobian > 0.2f &&
+            part_open_quality(part, quad, area, &q, &quality) == GEOMLIB_MESH_SUCCESS &&
+            quality.loops == loops && !part_wants_retry(&quality) && quality.cover <= 1.03 &&
+            part_retains_corners(part, edges, sharp, &q)) {
+            geomlib_quadmesh_free(out);
+            *out = q;
+            best = st.mean_angle_deviation;
+            if (best <= 15.0) break;
+        } else geomlib_quadmesh_free(&q);
+    }
+done:
+    geomlib_accel_free(acc);
+    free(edges);
+    return out->vertices != NULL;
+}
+
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
  * far apart, search again with a step for every quad that fits on a long side and a
  * vertex on every bend, then with quads of a slightly different size: often the side
@@ -2038,6 +2142,15 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
         }
     }
     geomlib_quadmesh_free(&disk);
+    /* For smaller patches exhaust the field retries first. They often
+     * recover a much more regular mesh than a successful pairing. */
+    if (rc == GEOMLIB_MESH_SUCCESS && part->triangle_count < FQ_LARGE_PATCH &&
+        was.input_edges > FQ_DISK_RIM && part_wants_retry(&was) &&
+        part_try_jagged(part, quad, area, p, &saved)) {
+        geomlib_quadmesh_free(best);
+        *best = saved;
+        return GEOMLIB_MESH_SUCCESS;
+    }
     return rc;
 }
 
@@ -2047,7 +2160,14 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     geomlib_quadmesh first = {0}, retry = {0};
     geomlib_quadmesh_stats st;
     double area = part_area(part), cover;
-    int rc = part_open_once(part, quad, PART_FIRST, p, &first);
+    int rc;
+    memset(out, 0, sizeof(*out));
+    /* On large inputs avoid the expensive lattice solves altogether
+     * when a constrained pairing passes. Smaller inputs get the field
+     * solve first, which can give much more regular grids. */
+    if (part->triangle_count >= FQ_LARGE_PATCH && part_try_jagged(part, quad, area, p, out))
+        return GEOMLIB_MESH_SUCCESS;
+    rc = part_open_once(part, quad, PART_FIRST, p, &first);
     if (rc != GEOMLIB_MESH_SUCCESS || !(area > 0.0)) return rc;
     cover = part_quad_area(&first) / area;
     /* A coarse planar cover can miss more than the requested size; retry once with a

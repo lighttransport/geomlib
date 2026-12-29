@@ -450,7 +450,7 @@ static int pm_straight(geomlib_vec3 p, geomlib_vec3 q, geomlib_vec3 r)
 /* With `line`, only straight parts of creases and boundaries may change, and
  * line[2 * v] and line[2 * v + 1] receive the neighbors of a PM_CREASE vertex. */
 static uint8_t *pm_vertex_class(const geomlib_trimesh *m, const pm_topo *tp,
-                                int preserve_boundary, uint32_t *line)
+                                int preserve_boundary, float straight_cos, uint32_t *line)
 {
     size_t V = m->vertex_count, i;
     uint8_t *cls = (uint8_t *)calloc(V, 1);
@@ -483,9 +483,9 @@ static uint8_t *pm_vertex_class(const geomlib_trimesh *m, const pm_topo *tp,
         } else if (deg[i] == 2) {
             geomlib_vec3 u = geomlib_vec3_sub(m->vertices[i], m->vertices[nb[2 * i]]);
             geomlib_vec3 v = geomlib_vec3_sub(m->vertices[nb[2 * i + 1]], m->vertices[i]);
-            /* Turns above 30 degrees are corners. */
+            /* The ordinary pairing path keeps turns above 30 degrees. */
             if (geomlib_vec3_dot(u, v) >
-                0.866f * geomlib_vec3_length(u) * geomlib_vec3_length(v))
+                straight_cos * geomlib_vec3_length(u) * geomlib_vec3_length(v))
                 cls[i] = PM_CREASE;
         }
     }
@@ -595,7 +595,8 @@ static void pm_drop_degenerate(geomlib_trimesh *m, geomlib_premesh_field *fd)
 /* Collapse edges shorter than min_len, shortest first, where the link
  * condition holds, no face turns over and no edge grows past max_len. */
 static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
-                       float crease_cos, int preserve_boundary, geomlib_premesh_field *fd)
+                       float crease_cos, int preserve_boundary, float straight_cos,
+                       geomlib_premesh_field *fd)
 {
     int sweep;
     for (sweep = 0; sweep < PM_MAX_SWEEPS; ++sweep) {
@@ -606,7 +607,7 @@ static int pm_collapse(geomlib_trimesh *m, float min_len, float max_len,
         int rc = pm_topo_build(&tp, m, crease_cos, fd);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
         if (fd) line = (uint32_t *)malloc(2 * m->vertex_count * sizeof(uint32_t));
-        if (line || !fd) cls = pm_vertex_class(m, &tp, preserve_boundary, line);
+        if (line || !fd) cls = pm_vertex_class(m, &tp, preserve_boundary, straight_cos, line);
         free(line);
         touched = (uint8_t *)calloc(m->vertex_count, 1);
         stamp = (uint32_t *)calloc(m->vertex_count, sizeof(uint32_t));
@@ -956,7 +957,7 @@ static int pm_smooth(geomlib_trimesh *m, geomlib_premesh_field *fd)
     int rc = pm_topo_build(&tp, m, -2.0f, fd);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     line = (uint32_t *)malloc(2 * m->vertex_count * sizeof(uint32_t));
-    if (line) cls = pm_vertex_class(m, &tp, 0, line);
+    if (line) cls = pm_vertex_class(m, &tp, 0, 0.0f, line);
     if (!cls) {
         free(line);
         pm_topo_free(&tp);
@@ -1001,7 +1002,7 @@ int geomlib_premesh_metric(geomlib_trimesh *mesh, geomlib_premesh_field *field,
          * later rounds mend what a looser limit leaves too long. */
         float limit = it + 1 < iterations ? 1.5f : hi;
         rc = pm_split(mesh, hi, max_triangles, field);
-        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_collapse(mesh, lo, limit, -2.0f, 0, field);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_collapse(mesh, lo, limit, -2.0f, 0, 0.0f, field);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(mesh, -2.0f, hi, field);
         for (k = 0; k < 2 && rc == GEOMLIB_MESH_SUCCESS; ++k) rc = pm_smooth(mesh, field);
     }
@@ -1067,7 +1068,7 @@ int geomlib_premesh_isotropic(geomlib_trimesh *mesh,
     for (it = 0; it < (params->iterations > 0 ? params->iterations : 1); ++it) {
         rc = geomlib_premesh_split(mesh, hi, max_tris);
         if (rc == GEOMLIB_MESH_SUCCESS)
-            rc = pm_collapse(mesh, lo, hi, crease_cos, params->preserve_boundary, NULL);
+            rc = pm_collapse(mesh, lo, hi, crease_cos, params->preserve_boundary, params->straight_cos, NULL);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(mesh, crease_cos, hi, NULL);
         if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     }

@@ -17,6 +17,7 @@ typedef struct geomlib_premesh_params {
     float target_edge_length;
     int iterations;          /* split / collapse / flip rounds */
     int preserve_boundary;   /* boundary vertices never move or disappear */
+    float straight_cos;      /* minimum cosine for removing a crease vertex */
     float feature_angle;     /* crease dihedral in degrees; <= 0 disables */
     size_t max_triangles;    /* fail with ERROR_MEMORY instead of exceeding */
 } geomlib_premesh_params;

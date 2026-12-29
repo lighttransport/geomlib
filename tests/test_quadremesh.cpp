@@ -1576,31 +1576,46 @@ static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
 static void test_open_boundary(void)
 {
     geomlib_trimesh plane, m, turned;
-    auto jittered_grid = [](uint32_t state, float divisor) {
-        geomlib_trimesh grid = make_grid(8);
+    auto jittered_grid = [](uint32_t state, float divisor, int n) {
+        geomlib_trimesh grid = make_grid(n);
         auto jitter = [&]() {
             state = 1664525u * state + 1013904223u;
             return ((int)(state >> 24) - 128) / divisor;
         };
         for (size_t i = 0; i < grid.vertex_count; ++i) {
-            grid.vertices[i].x = (float)(i % 9) + jitter();
-            grid.vertices[i].y = (float)(i / 9) + jitter();
+            grid.vertices[i].x = (float)(i % (n + 1)) + jitter();
+            grid.vertices[i].y = (float)(i / (n + 1)) + jitter();
         }
         return grid;
     };
     /* Sliding one endpoint fixes seed 165. Seed 33 needs a shifted rim
      * without forcing extra steps on all long sides. */
     for (uint32_t seed : {165u, 33u, 2u}) {
-        m = jittered_grid(seed, 512.0f);
+        m = jittered_grid(seed, 512.0f, 8);
         /* Seed 2 misses a bend even after the shifted-rim retries. */
         if (seed == 2) run_open_case("grid with exact rim", &m, 0.001, 0.98);
         else run_open_case(seed == 165 ? "jittered grid" : "shifted rim", &m, 0.15, 0.98);
         geomlib_trimesh_free(&m);
     }
 
+    /* Alternating teeth on a curved patch. The field retries alone
+     * cut across the rim and lose sharp corners. */
+    m = jittered_grid(11, 768.0f, 18);
+    auto tooth = [](int i) { return i % 6 < 2 ? 0.0f : (i % 2 ? 0.375f : -0.375f); };
+    for (int y = 0; y <= 18; ++y) {
+        for (int x = 0; x <= 18; ++x) {
+            geomlib_vec3 &v = m.vertices[19 * y + x];
+            if (x == 0 || x == 18) v.x += tooth(y);
+            if (y == 0 || y == 18) v.y += tooth(x);
+            v.z = ((x - 9) * (x - 9) + (y - 9) * (y - 9)) / 64.0f;
+        }
+    }
+    run_open_case("jagged curved patch", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+
     /* Splitting the first triangle of a curved grid gives 33 rim edges
      * without changing its geometry. The previous search cut a corner. */
-    m = jittered_grid(33, 400.0f);
+    m = jittered_grid(33, 400.0f, 8);
     for (size_t i = 0; i < m.vertex_count; ++i) {
         float x = (float)(i % 9) - 4;
         m.vertices[i].z = x * x / 16;

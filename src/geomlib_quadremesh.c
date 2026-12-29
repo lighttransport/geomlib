@@ -874,9 +874,8 @@ geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
     return p;
 }
 
-static int qm_remesh_internal(const geomlib_trimesh *input,
-                              const geomlib_quadremesh_params *params,
-                              geomlib_quadmesh *output)
+int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_params *params,
+                    float rim_cos, geomlib_quadmesh *output)
 {
     geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
     const geomlib_quadremesh_params *p = params ? params : &def;
@@ -933,7 +932,10 @@ static int qm_remesh_internal(const geomlib_trimesh *input,
         if (!cap) cap = sizeof(size_t) >= 8 ? ((size_t)10 << 30) : (size_t)-1;
         pm.target_edge_length = p->target_edge_length;
         pm.iterations = p->pre_remesh_passes > 0 ? p->pre_remesh_passes : 4;
-        pm.preserve_boundary = p->preserve_boundaries;
+        /* A field trial can simplify nearly straight runs before
+         * pairing while still locking the new rim during relaxation. */
+        pm.preserve_boundary = rim_cos > 0.0f ? 0 : p->preserve_boundaries;
+        pm.straight_cos = rim_cos > 0.0f ? rim_cos : 0.866f;
         pm.feature_angle = p->preserve_features ? p->feature_angle : 0.0f;
         pm.max_triangles = cap / QM_BYTES_PER_TRIANGLE;
         geomlib_remove_duplicate_faces(&work);
@@ -1193,5 +1195,5 @@ int geomlib_remesh_to_quads(const geomlib_trimesh *input,
                             const geomlib_quadremesh_params *params,
                             geomlib_quadmesh *output)
 {
-    return qm_remesh_internal(input, params, output);
+    return geomlib_qm_pair(input, params, 0.0f, output);
 }

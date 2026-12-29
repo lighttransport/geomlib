@@ -1259,3 +1259,51 @@ full `formal/check.sh` passed including the generated table comparisons.
 See the quadremesh contract for assumptions and limits. All five items
 have results. Open problems include large-patch timeouts, oversized CAD
 pairings and the remaining 65 small-patch gaps.
+
+### Follow-up — jagged scan cuts and CAD sizing
+
+Against 45c3ba6, try a coarser premesh with gentle boundary collapses
+before pairing. See the quadremesh contract for eligibility and gates.
+An initial trial before every field solve from 512 triangles up changed
+two successful reference results and raised their skew. Keep successful
+field fits on smaller inputs. Requiring at least 5% premesh rim reduction
+on large inputs also restored the original 5.8-degree result on a
+synthetic toothed grid where removing one edge led to 15.0 degrees.
+On the generated 648-triangle curved regression the prior gap was 0.55
+with 37 lost corners. The new gap is 0.02 with none lost.
+
+Repeated the 15 artificial Fumane cuts from item 3 with the same indices,
+120-second timeout and `quad_sweep --off-stdin --distance`. All 15 now
+pass the existing gates, up from zero with four timeouts. Six have skew
+warnings. Coverage was 0.994–0.999, count ratio 0.80–1.32, worst sampled
+rim gap 0.11 and minimum scaled Jacobian 0.205. All kept the sharp
+corners. The table reports a sequential run after the test jobs ended.
+
+| Triangles | Skew warnings | Seconds | Peak KiB | Input to output | Output to input |
+|---|---:|---:|---:|---:|---:|
+| 512 | 3 | 3.10–8.57 | 10676 | 0.179 | 0.121 |
+| 1024 | 2 | 1.17–17.22 | 16172 | 0.239 | 0.151 |
+| 2048 | 1 | 0.17–0.79 | 5984 | 0.310 | 0.242 |
+| 4096 | 0 | 0.98–1.44 | 6828 | 0.504 | 0.277 |
+| 8192 | 0 | 1.32–3.40 | 8328 | 0.461 | 0.381 |
+
+The external report is `patches-scaled.tsv`. A repeat under load had
+identical hashes and distance measurements. On the 11 rows with a
+completed baseline, maximum sampled input-to-output distance increased
+on seven and output-to-input on nine. The worst output-to-input distance
+rose from 0.291 to 0.381 requested edge lengths. These are artificial
+cuts. Neither intact scan accuracy nor a general speedup follows.
+
+The 732 small cuts and 12 original CAD results matched after stripping
+times. All 408 hole cases and 960 untimed sweep rows matched. Strict,
+BE and no-BE each passed 268 tests, ASan passed 25 quadremesh groups
+and wasm32 passed 231 smoke checks.
+
+### Follow-up — rejected CAD trials
+
+On the six oversized original CAD rows (0, 2, 3, 5, 7, 9), scaling
+the integer map target by 0.8, 0.9, 1.1, 1.2 and 1.3 missed size on
+all 30 runs. Quadric simplification before pairing, targeting triangle
+counts of 0.38, 0.44 and 0.50 times the requested quad count, met size
+on 15 of 18 runs. All 18 still failed both Jacobian checks after fitting.
+Kept neither change. CAD sizing and the 65 small gaps remain open.
