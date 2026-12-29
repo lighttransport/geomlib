@@ -30,6 +30,9 @@
 #define FQ_OPEN_MAX_REFINED 30000
 /* Boundaries further apart than this many quads get another search. */
 #define FQ_OPEN_GOOD_CORNER 0.2 /* corner Jacobian at or below this is a dented quad */
+#define FQ_OPEN_MIN_COVER 0.98 /* quad area over input area */
+#define FQ_OPEN_MIN_RATIO 0.75 /* number of quads over the wanted number */
+#define FQ_OPEN_MAX_RATIO 1.33
 #define FQ_OPEN_MAX_GAP 0.15
 /* Open maps that are stretched more than this are not worth unfolding. */
 #define FQ_OPEN_MAX_EXCESS 0.3
@@ -1216,22 +1219,29 @@ static int part_keeps(double now, double was, double gate)
     return now > gate || now >= was;
 }
 
-/* Whether the boundaries are too far apart or a quad is dented. */
+/* Whether the boundaries are too far apart, a quad is dented, or the cover or the number
+ * of quads is off. */
 static int part_wants_retry(const fq_open_quality *q)
 {
-    return q->gap > FQ_OPEN_MAX_GAP || q->corner <= FQ_OPEN_GOOD_CORNER;
+    return q->gap > FQ_OPEN_MAX_GAP || q->corner <= FQ_OPEN_GOOD_CORNER ||
+           q->cover < FQ_OPEN_MIN_COVER || q->ratio > FQ_OPEN_MAX_RATIO || q->ratio < FQ_OPEN_MIN_RATIO;
 }
 
-/* A smaller gap, or a better worst corner once the gap is small, counts only when
- * nothing else that was good is lost. */
+/* The first of gap, worst corner, cover and count that is off has to get better, and
+ * nothing that was good may be lost. */
 static int part_closer(const fq_open_quality *now, const fq_open_quality *was)
 {
-    int gain = was->gap > FQ_OPEN_MAX_GAP ? now->gap < was->gap
-                                          : now->gap <= FQ_OPEN_MAX_GAP && now->corner > was->corner;
+    int gain;
+    if (was->gap > FQ_OPEN_MAX_GAP) gain = now->gap < was->gap;
+    else if (now->gap > FQ_OPEN_MAX_GAP) gain = 0;
+    else if (was->corner <= FQ_OPEN_GOOD_CORNER) gain = now->corner > was->corner;
+    else if (was->cover < FQ_OPEN_MIN_COVER) gain = now->cover > was->cover;
+    else gain = was->ratio > FQ_OPEN_MAX_RATIO ? now->ratio < was->ratio
+                                               : was->ratio < FQ_OPEN_MIN_RATIO && now->ratio > was->ratio;
     return gain && now->loops == was->loops && now->chi == was->chi &&
            part_keeps(now->jac, was->jac, 0.2) && part_keeps(now->corner, was->corner, FQ_OPEN_GOOD_CORNER) &&
-           part_keeps(now->cover, was->cover, 0.98) && part_keeps(-now->ratio, -was->ratio, -1.33) &&
-           part_keeps(now->ratio, was->ratio, 0.75);
+           part_keeps(now->cover, was->cover, FQ_OPEN_MIN_COVER) && part_keeps(-now->ratio, -was->ratio, -FQ_OPEN_MAX_RATIO) &&
+           part_keeps(now->ratio, was->ratio, FQ_OPEN_MIN_RATIO);
 }
 
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too

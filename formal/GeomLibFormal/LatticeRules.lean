@@ -287,11 +287,15 @@ structure Quality where
   loops : Nat
   chi : Int
 
-/-- What a retry has to gain: a smaller gap, or a better worst corner once the gap is
-    inside its gate. -/
+/-- What a retry has to gain: the first of gap, worst corner, cover and count that is
+    outside its gate gets better, and a closed gap stays closed. -/
 def gains (now was : Quality) : Prop :=
   (150 < was.gap ∧ now.gap < was.gap) ∨
-  (was.gap ≤ 150 ∧ now.gap ≤ 150 ∧ was.corner < now.corner)
+  (was.gap ≤ 150 ∧ now.gap ≤ 150 ∧
+    ((was.corner ≤ 200 ∧ was.corner < now.corner) ∨
+     (200 < was.corner ∧ was.cover < 980 ∧ was.cover < now.cover) ∨
+     (200 < was.corner ∧ 980 ≤ was.cover ∧ 1330 < was.ratio ∧ now.ratio < was.ratio) ∨
+     (200 < was.corner ∧ 980 ≤ was.cover ∧ was.ratio < 750 ∧ was.ratio < now.ratio)))
 
 /-- `part_closer`: when a retry replaces the result. -/
 def closer (now was : Quality) : Prop :=
@@ -331,9 +335,18 @@ theorem closer_irrefl (q : Quality) : ¬ closer q q := fun h => by
   unfold gains at this
   omega
 
-/-- Gains add up, so replacing cannot go round in circles. -/
-theorem gains_trans (a b c : Quality) (h1 : gains a b) (h2 : gains b c) : gains a c := by
-  unfold gains at *
+/-- A result inside every gate is never replaced, so it needs no second search. -/
+theorem gains_only_failing (now was : Quality) (h : gains now was) :
+    150 < was.gap ∨ was.corner ≤ 200 ∨ was.cover < 980 ∨ 1330 < was.ratio ∨ was.ratio < 750 := by
+  unfold gains at h
+  omega
+
+/-- Two results never replace each other. -/
+theorem closer_asymm (a b : Quality) (h1 : closer a b) (h2 : closer b a) : False := by
+  rcases h1 with ⟨g1, _, _, _, k1, c1, r1, l1⟩
+  rcases h2 with ⟨g2, _, _, _, k2, c2, r2, l2⟩
+  unfold gains at g1 g2
+  unfold keeps at k1 c1 r1 l1 k2 c2 r2 l2
   omega
 
 end GeomLibFormal.LatticeRules

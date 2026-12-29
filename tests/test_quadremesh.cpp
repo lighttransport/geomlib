@@ -39,7 +39,7 @@ extern "C" {
 
 static int failures = 0;
 TEST_GROUPS("basic", "field", "seam", "p5_field", "p5_miq", "p5_torus", "p5_torus_fine",
-            "open", "stress", "rough", "highres", "perturbed",
+            "open", "open_random", "stress", "rough", "highres", "perturbed",
             "warp", "warp_miq", "strong_warp", "strong_warp_miq", "finer",
             "finer_miq", "no_projection", "degenerate", "closed", "api", "memory");
 static void check(bool ok, const char *name)
@@ -1741,6 +1741,26 @@ static void test_open_random_jagged(void)
     check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.2f,
           "open random jagged hole: interior corner moves finish the fallback");
     geomlib_quadmesh_free(&q);
+    /* No map fits here either, and pairing gives too many quads: only the number of quads
+     * asks for the second search, which finds a map for quads 10% smaller. */
+    run_open_case("torus, random jagged hole, too many quads", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    /* A fallback that is kept, and has a flat quad without the interior corner moves. */
+    m = make_random_jagged_torus(188, &c, &r);
+    punch(&m, c, r);
+    {
+        geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+        double sum = 0.0;
+        for (size_t i = 0; i < 3 * m.triangle_count; ++i)
+            sum += geomlib_vec3_length(geomlib_vec3_sub(m.vertices[m.indices[i]],
+                                                        m.vertices[m.indices[i % 3 == 2 ? i - 2 : i + 1]]));
+        p.target_edge_length = (float)(1.06 * sum / (3.0 * (double)m.triangle_count));
+        rc = geomlib_quadrangulate_field(&m, &p, &q);
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_compute_stats(&q, &st);
+    check(rc == GEOMLIB_MESH_SUCCESS && st.min_scaled_jacobian > 0.3f,
+          "open random jagged hole: interior corner moves finish a fallback that is kept");
+    geomlib_quadmesh_free(&q);
     geomlib_trimesh_free(&m);
     /* Two rim vertices collapsed onto one corner; the free one moves along its edge. */
     m = make_random_jagged_torus(383, &c, &r);
@@ -1805,6 +1825,11 @@ static void test_open_random_jagged(void)
           "open random jagged hole: dented without a gap");
     geomlib_quadmesh_free(&q);
     run_open_case("torus, random jagged hole, dented without a gap", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+    /* The gap closes at the second size, the cover only at the third. */
+    m = make_random_jagged_torus(316, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, cover after the gap", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
 }
 
@@ -3598,10 +3623,10 @@ int main(int argc, char **argv)
     if (test_group("open")) {
         test_open_boundary();
         test_open_jagged();
-        test_open_random_jagged();
-    test_open_unfold_limit();
+        test_open_unfold_limit();
         test_open_fallback();
     }
+    if (test_group("open_random")) test_open_random_jagged();
     if (test_group("stress")) test_p5_stress();
     test_p5_closed_robustness();
     test_p5_fallback_safety();

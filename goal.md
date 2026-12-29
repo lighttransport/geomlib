@@ -712,3 +712,26 @@ No input gained a flag and no gap over 0.15 grew. The worst corners go from abou
 first covers only 0.9795. Seed 59 is a test case.
 - Such a side does not always dent a quad: seed 5 has one and is clean. The first search
   therefore still does not straighten.
+
+### Cover and count (2026-12-29)
+
+The three flags left besides gaps were results that the retry did not look at. On 168 and 266
+no map gives quads, and pairing makes 1.34 and 1.35 times the wanted number. On 316 the retry
+stopped once the gap was closed, with cover 0.979. The retry now goes on until gap, worst
+corner, cover (0.98) and count (0.75-1.33) are all in order, and the first of them that is
+off has to get better.
+
+| 408 random jagged holes | Before | Now |
+|---|---|---|
+| Gap over 0.15 | 4 | 4 |
+| Dented / low Jacobian | 0 / 0 | 0 / 0 |
+| Cover | 1 | 0 |
+| Ratio | 2 | 0 |
+| Inputs with any flag | 7 | 4 |
+
+- 168 finds a map with quads 10% smaller (count 1.24), 316 closes at 5% smaller (cover
+  0.9806), and 266 stays on pairing with quads 5% larger (count 1.21).
+- 266 is slow: about 3.5 times as long as before, because every size fails on all maps first.
+- 168 no longer ends on the fallback, so seed 188 with quads 6% larger now covers its interior
+  corner moves (worst quad 0.190 without them, 0.360 with them).
+- The size still matters: 168 asked for quads 2% or 4% smaller keeps too many quads.
