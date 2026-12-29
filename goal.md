@@ -817,3 +817,22 @@ The other 406 rows stayed the same, leaving only seed 133 flagged for gap.
 All 960 sweep rows matched. The three release suites passed 268 tests each
 and the sanitizer build passed all 25 quad remeshing tests. WebAssembly
 matched the native results on both seeds and passed all 231 smoke checks.
+
+### Balancing an inward turn (2026-12-29)
+
+On seed 133 a turn of −139.7° rounded to −2 quarter turns. The sum of −5
+instead of 4χ = −4 required a cone inside the torus. The maps with enough
+steps on long sides did not unfold, and keeping only sharp corners cut across
+the teeth. Dropping the side floor but letting the rim shift still left a
+gap of 0.44.
+
+When the gap survives the retries, try a single quarter turn in place of
+the half turn if it is unique and that change balances the sum. With no
+cone, the pinned unfold opened the map at the requested size. The gap fell
+from 1.129 to 0.038, cover went from 0.9826 to 0.9838 and the minimum scaled
+Jacobian from 0.352 to 0.390. Mean angle deviation rose from 4.2° to 4.9°.
+
+Seed 133 is now a regression case. All 408 seeds pass, the other 407 rows
+were unchanged and all 960 sweep rows matched. WebAssembly matched the
+native row for 133 and passed all 231 smoke checks. All three release suites
+passed 268 tests each and all 25 sanitizer groups passed.

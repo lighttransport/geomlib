@@ -772,11 +772,31 @@ static void open_setup_free(fq_open_setup *s)
     s->rc = GEOMLIB_MESH_ERROR_INVALID;
 }
 
-/* Refine the mesh, find its corners, place the cones and search the maps. `close_rim`
- * asks for enough steps on long sides and lets their vertices shift to meet all bends. */
-static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners corners, int level,
-                             double want, int even, int close_rim, fq_open_setup *s)
+typedef enum { PART_FIRST, PART_CLOSE_RIM, PART_BALANCE_RIM } part_search;
+
+/* A tooth rounded to a half turn can require a cone inside the surface. If
+ * there is just one such corner and a quarter turn there balances the whole
+ * boundary, try the grid without that cone, keeping both sides of the tooth. */
+static int part_balance_rim(fq_boundary *bd, long long chi)
 {
+    size_t i, tooth = SIZE_MAX;
+    if (4 * chi - bd->turns != 1) return 0;
+    for (i = 0; i < bd->nb; ++i) {
+        if (bd->corner[bd->vert[i]] != -2) continue;
+        if (tooth != SIZE_MAX) return 0;
+        tooth = bd->vert[i];
+    }
+    if (tooth == SIZE_MAX) return 0;
+    bd->corner[tooth] = -1;
+    ++bd->turns;
+    return 1;
+}
+
+/* Both retries ask for enough steps on long sides and let their vertices shift to meet bends. */
+static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners corners, int level,
+                             double want, int even, part_search search, fq_open_setup *s)
+{
+    int close_rim = search != PART_FIRST;
     geomlib_trimesh fine = {0}, next = {0};
     int32_t *cones = NULL;
     uint32_t *seams = NULL, *orig = NULL;
@@ -809,7 +829,8 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
     if (rc == GEOMLIB_MESH_SUCCESS) {
         s->chi = (long long)s->work.vertex_count - (long long)(3 * s->work.triangle_count + s->bd.nb) / 2 +
                  (long long)s->work.triangle_count;
-        rc = geomlib_fq_open_cones(&s->work, &s->bd, cones, &s->ncone);
+        if (search == PART_BALANCE_RIM && !part_balance_rim(&s->bd, s->chi)) rc = GEOMLIB_MESH_ERROR_INVALID;
+        else rc = geomlib_fq_open_cones(&s->work, &s->bd, cones, &s->ncone);
     }
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_open_cut(&s->work, &s->bd, cones, &seams, &s->nseam);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_mesh(&s->work, seams, s->nseam, &s->cut, &orig);
@@ -1023,7 +1044,7 @@ static int part_refine(const geomlib_trimesh *part, geomlib_trimesh *fine, const
     return rc;
 }
 
-static int part_open_once(const geomlib_trimesh *part, double quad, int close_rim,
+static int part_open_once(const geomlib_trimesh *part, double quad, part_search search,
                           const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
 {
     /* Which corners count, how often the mesh is refined first, and whether sides with an
@@ -1038,6 +1059,8 @@ static int part_open_once(const geomlib_trimesh *part, double quad, int close_ri
         {FQ_CORNERS_EACH, 0, 0, -1, -1, 0}, {FQ_CORNERS_EACH, 1, 0, -1, -1, 0}, {FQ_CORNERS_EACH, 0, 0, 6, -1, 0},
         {FQ_CORNERS_SHARP, 0, 0, -1, -1, 0}, {FQ_CORNERS_SHARPER, 0, 0, -1, -1, 0}, {FQ_CORNERS_SHARPER, 0, 0, 10, -1, 0}};
     enum { PLANS = sizeof(plan) / sizeof(plan[0]) };
+    /* The balanced rim only needs the joint map and its pinned unfold. */
+    const int plans = search == PART_BALANCE_RIM ? 2 : PLANS;
     fq_open_setup setup[PLANS];
     geomlib_accel *acc;
     geomlib_trimesh fine = {0};
@@ -1053,7 +1076,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, int close_ri
     if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
     rc = part_refine(part, &fine, &w);
     memset(setup, 0, sizeof(setup));
-    for (k = 0; k < PLANS && two_sided && !good && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
+    for (k = 0; k < plans && two_sided && !good && rc != GEOMLIB_MESH_ERROR_MEMORY; ++k) {
         const int unfold = plan[k].from >= 0;
         fq_open_setup *s = &setup[unfold ? plan[k].from : k];
         geomlib_quadmesh q = {0};
@@ -1062,7 +1085,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, int close_ri
         if (!unfold) {
             s->rc = GEOMLIB_MESH_ERROR_INVALID;
             if (plan[k].level && (w->triangle_count << (2 * plan[k].level)) > FQ_OPEN_MAX_REFINED) continue;
-            open_setup_build(w, quad, plan[k].corners, plan[k].level, want, plan[k].even, close_rim, s);
+            open_setup_build(w, quad, plan[k].corners, plan[k].level, want, plan[k].even, search, s);
         }
         rc = s->rc;
         if (rc == GEOMLIB_MESH_SUCCESS) {
@@ -1089,13 +1112,16 @@ static int part_open_once(const geomlib_trimesh *part, double quad, int close_ri
         /* Free what no later attempt needs. */
         for (j = 0; j <= k; ++j) {
             int l = k + 1;
-            while (l < PLANS && plan[l].from != j && plan[l].seen != j) ++l;
-            if (l == PLANS) open_setup_free(&setup[j]);
+            while (l < plans && plan[l].from != j && plan[l].seen != j) ++l;
+            if (l == plans) open_setup_free(&setup[j]);
         }
     }
     for (k = 0; k < PLANS; ++k) open_setup_free(&setup[k]);
-    if (rc != GEOMLIB_MESH_ERROR_MEMORY)
-        rc = out->quad_count ? GEOMLIB_MESH_SUCCESS : part_pairing(part, quad, p, 0, !two_sided, out);
+    if (rc != GEOMLIB_MESH_ERROR_MEMORY) {
+        if (out->quad_count) rc = GEOMLIB_MESH_SUCCESS;
+        else if (search == PART_BALANCE_RIM) rc = GEOMLIB_MESH_ERROR_INVALID;
+        else rc = part_pairing(part, quad, p, 0, !two_sided, out);
+    }
     if (rc == GEOMLIB_MESH_SUCCESS && out->quad_count) part_improve_open(out, p, acc, quad);
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);
@@ -1308,7 +1334,7 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
     rc = part_open_quality(part, quad, area, best, &was);
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && rc == GEOMLIB_MESH_SUCCESS && part_wants_retry(&was); ++i) {
         geomlib_quadmesh q = {0};
-        rc = part_open_once(part, sizes[i] * quad, 1, p, &q);
+        rc = part_open_once(part, sizes[i] * quad, PART_CLOSE_RIM, p, &q);
         /* A search that finds nothing leaves the result as it is. */
         if (rc != GEOMLIB_MESH_SUCCESS) {
             if (rc != GEOMLIB_MESH_ERROR_MEMORY) rc = GEOMLIB_MESH_SUCCESS;
@@ -1339,13 +1365,26 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
         }
         geomlib_quadmesh_free(&q);
     }
-    if (rc == GEOMLIB_MESH_SUCCESS && saved.vertices && was.gap > FQ_OPEN_MAX_GAP) {
-        rc = part_fit_edges(part, &saved, area);
+    /* After the ordinary retries, try fitting the saved mesh, then changing
+     * the corner turns. Either must clear every gate to replace the result. */
+    for (i = 0; i < 2 && rc == GEOMLIB_MESH_SUCCESS && was.gap > FQ_OPEN_MAX_GAP; ++i) {
+        if (i == 0) {
+            if (!saved.vertices) continue;
+            rc = part_fit_edges(part, &saved, area);
+        } else {
+            geomlib_quadmesh_free(&saved);
+            rc = part_open_once(part, quad, PART_BALANCE_RIM, p, &saved);
+            if (rc != GEOMLIB_MESH_SUCCESS) {
+                if (rc != GEOMLIB_MESH_ERROR_MEMORY) rc = GEOMLIB_MESH_SUCCESS;
+                break;
+            }
+        }
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_open_quality(part, quad, area, &saved, &now);
         if (rc == GEOMLIB_MESH_SUCCESS && !part_wants_retry(&now) && now.jac > 0.2 && part_closer(&now, &was)) {
             geomlib_quadmesh_free(best);
             *best = saved;
             memset(&saved, 0, sizeof(saved));
+            break;
         }
     }
     geomlib_quadmesh_free(&saved);
@@ -1358,7 +1397,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
     geomlib_quadmesh first = {0}, retry = {0};
     geomlib_quadmesh_stats st;
     double area = part_area(part), cover;
-    int rc = part_open_once(part, quad, 0, p, &first);
+    int rc = part_open_once(part, quad, PART_FIRST, p, &first);
     if (rc != GEOMLIB_MESH_SUCCESS || !(area > 0.0)) return rc;
     cover = part_quad_area(&first) / area;
     /* A coarse planar cover can miss more than the requested size; retry once with a
@@ -1366,7 +1405,7 @@ int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
      * the size gate or the retry is not better. */
     if (cover < 0.98 && (double)first.quad_count * quad * quad <= 1.33 * area) {
         double q2 = 0.90 * quad;
-        if (part_open_once(part, q2, 0, p, &retry) == GEOMLIB_MESH_SUCCESS &&
+        if (part_open_once(part, q2, PART_FIRST, p, &retry) == GEOMLIB_MESH_SUCCESS &&
             geomlib_quadmesh_compute_stats(&retry, &st) == GEOMLIB_MESH_SUCCESS &&
             st.min_scaled_jacobian > 0.2f && (double)retry.quad_count * quad * quad <= 1.33 * area &&
             part_quad_area(&retry) / area > cover) {

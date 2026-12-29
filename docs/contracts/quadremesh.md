@@ -487,9 +487,13 @@ octagon cut (χ = 1, turns = 0, 4 cones).
   those that closed the gap and missed only the cover gate. Hold the rim fixed and move
   each interior vertex by the average displacement of its edge midpoints to the input
   surface, projecting the vertex back after each step. Stop at 0.98 cover or 32 steps
-  and keep the result only if it passes all gates. On the 408 seeds gap
-  failures go from 170 to 1, dented inputs from 19 to 0, cover failures from 2 to 0 and count failures from 2 to 0, and no input gains a flag;
-  such inputs take up to four more searches. Letting the boundary move
+  and keep the result only if it passes all gates. If the gap persists, check the
+  jointly rounded corners at the requested size. When exactly one corner turns by
+  −2 quarter turns and the sum is 4χ − 1, try −1 there. This keeps the tooth and
+  balances the turns without an interior cone. Only the first joint map search
+  and its pinned unfold run again, and all gates must pass. On the 408 seeds gap
+  failures go from 170 to 0, dented inputs from 19 to 0, cover failures from 2 to 0
+  and count failures from 2 to 0. Letting the boundary move
   in the Laplacian choice adds gap and cover failures (seed 168 gap 0.00 -> 0.74, cover 0.986 -> 0.974;
   seed 383 cover 0.983 -> 0.977), so the boundary stays locked. Requiring a fully
   dent-free result to end the plan search (as `part_try_maps` already does per map)

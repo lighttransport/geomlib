@@ -1844,6 +1844,12 @@ static void test_open_random_jagged(void)
         run_open_case("torus, random jagged hole, fit edge midpoints", &m, 0.15, 0.98);
         geomlib_trimesh_free(&m);
     }
+    /* One inward turn of 140 degrees rounds to a half turn. A single quarter
+     * turn there keeps the tooth and removes the need for an interior cone. */
+    m = make_random_jagged_torus(133, &c, &r);
+    punch(&m, c, r);
+    run_open_case("torus, random jagged hole, balanced turns", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
 }
 
 /* Teeth as large as the quads. Rounded one by one, the angles of a tooth added up to a
