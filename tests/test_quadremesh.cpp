@@ -1613,6 +1613,22 @@ static void test_open_boundary(void)
     run_open_case("jagged curved patch", &m, 0.15, 0.98);
     geomlib_trimesh_free(&m);
 
+    /* The original search cuts across these teeth. The second
+     * patch needs two extra rim edges for an exact fit. */
+    for (uint32_t seed : {45u, 104u}) {
+        m = jittered_grid(seed, 460.0f, 8);
+        for (int y = 0; y <= 8; ++y) {
+            for (int x = 0; x <= 8; ++x) {
+                geomlib_vec3 &v = m.vertices[9 * y + x];
+                if ((x == 0 || x == 8) && y % 6 > 1) v.x += y % 2 ? 0.39f : -0.39f;
+                if ((y == 0 || y == 8) && x % 6 > 1) v.y += x % 2 ? 0.39f : -0.39f;
+                v.z = ((x - 4) * (x - 4) + (y - 4) * (y - 4)) / 18.0f;
+            }
+        }
+        run_open_case(seed == 45 ? "wide disk search" : "two rim bisections", &m, 0.001, 0.98);
+        geomlib_trimesh_free(&m);
+    }
+
     /* Splitting the first triangle of a curved grid gives 33 rim edges
      * without changing its geometry. The previous search cut a corner. */
     m = jittered_grid(33, 400.0f, 8);
