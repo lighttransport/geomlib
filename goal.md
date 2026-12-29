@@ -916,3 +916,13 @@ ASan passed 25/25 quadremesh groups and WebAssembly passed 231 checks.
 All 408 original hole measurements, 960 untimed sweep rows and the 159
 holdout rows in shard 0 of 63 matched their pre-change baselines after
 excluding timing. The 10,000-case statistics above predate this optimization.
+
+### Pullback extraction in core Lean
+
+`Pullback.lean` proves distinct emitted roots in lookup order, opposite
+interior direction cancellation, the edge incidence identity, even
+boundary length and degree two under the rim degree assumptions. Equal
+Euler characteristic and loop count imply equal genus conditional on the
+connected orientable surface formula. See the contract for assumptions
+about the C data structures. All 20 files and both generated tables passed
+`formal/check.sh` with Lean 4.37.1.

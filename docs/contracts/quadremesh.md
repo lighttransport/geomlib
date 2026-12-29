@@ -1664,3 +1664,20 @@ warps. Those cases remain outside the positive quality set and the existing
 bounded retry remains the supported recovery. Stronger test inputs that
 exercise the safe-output contract were not added because the P4 path took
 several minutes on these small inputs.
+
+## Pullback extraction checks in Lean
+
+`formal/GeomLibFormal/Pullback.lean` models the checks in `fq_pb_extract`.
+An absent or conflicting lookup is represented by `none`. The `emitted`
+theorem gives four distinct roots in lookup order. The edge model groups
+directions by unordered endpoints and accepts singletons or opposite pairs.
+Given a partition of the four incidences per face, `incidence` and
+`even_boundary` give 4Q + B = 2E and even boundary length.
+With boundary degree at least two and degree sum twice the number of rim
+vertices, `rim_cycles` gives degree two at every rim vertex.
+
+`genus_preserved` assumes both meshes satisfy the connected orientable
+surface formula, with the measured loop counts. It derives equal genus
+from the Euler and loop gates. The model assumes correct lookup, grouping
+and component counts. It does not verify the C implementation, absence of
+self-intersections, vertex links or geometric accuracy.
