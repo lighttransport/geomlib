@@ -759,3 +759,10 @@ differ by up to 0.003 in a Jacobian: rounding already decided them.
   the rejected steps are outside.
 - Giving up on a map sooner is not safe: maps that open need up to 10 rounds, and look like
   those that never do until the last ones.
+
+### Field quads in the web module (2026-12-29)
+
+`quadrangulateField(mesh, targetEdgeLength)` exposes `geomlib_quadrangulate_field` with the
+same summary as `remeshToQuads`, plus positions and quad indices. Five smoke checks cover it
+(231 in all). Built with emscripten 7.0.5, the 24 `test_quadremesh` groups pass and the 408
+random jagged holes give the same rows as the native build.

@@ -941,6 +941,54 @@ check(quads.boundaryEdges > 0 && quads.allQuadRatio >= 0 && quads.allQuadRatio <
 check(quads.minScaledJacobian > 0 && quads.meanScaledJacobian >= quads.minScaledJacobian,
       'quad remeshing reports positive Jacobian statistics');
 
+// Field-aligned quadrangulation: a torus, then the same torus with a hole
+function torusMesh(nu, nv, keep) {
+  const pos = [], idx = [], used = new Map();
+  const vertex = (i, j) => {
+    const key = (i % nu) * nv + (j % nv);
+    if (!used.has(key)) {
+      const u = 2 * Math.PI * (i % nu) / nu, v = 2 * Math.PI * (j % nv) / nv;
+      used.set(key, used.size);
+      pos.push((1 + 0.4 * Math.cos(v)) * Math.cos(u), 0.4 * Math.sin(v),
+               (1 + 0.4 * Math.cos(v)) * Math.sin(u));
+    }
+    return used.get(key);
+  };
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      if (!keep(i, j)) continue;
+      const a = vertex(i, j), b = vertex(i + 1, j), c = vertex(i + 1, j + 1), d = vertex(i, j + 1);
+      idx.push(a, c, b, a, d, c);
+    }
+  }
+  return m.createMeshFromArrays(pos, [], [], idx);
+}
+const closedTorus = torusMesh(24, 12, () => true);
+const fieldQuads = m.quadrangulateField(closedTorus, 0);
+check(fieldQuads.success && fieldQuads.quads > 0 && fieldQuads.triangles === 0 &&
+      fieldQuads.eulerCharacteristic === 0 && fieldQuads.boundaryEdges === 0 &&
+      fieldQuads.isManifold && fieldQuads.minScaledJacobian > 0.2,
+      'field quads of a torus are all quads and a closed torus');
+check(fieldQuads.positions instanceof Float32Array && fieldQuads.quadIndices instanceof Uint32Array &&
+      fieldQuads.positions.length === 3 * fieldQuads.vertices &&
+      fieldQuads.quadIndices.length === 4 * fieldQuads.quads &&
+      fieldQuads.positions.every(Number.isFinite) &&
+      fieldQuads.quadIndices.every((i) => i < fieldQuads.vertices),
+      'field quads return their positions and indices');
+const holedTorus = torusMesh(24, 12, (i, j) => !(i >= 4 && i < 8 && j >= 3 && j < 7));
+const holedQuads = m.quadrangulateField(holedTorus, 0);
+check(holedQuads.success && holedQuads.triangles === 0 && holedQuads.eulerCharacteristic === -1 &&
+      holedQuads.boundaryEdges > 0 && holedQuads.isManifold && holedQuads.minScaledJacobian > 0.2,
+      'field quads of a torus with a hole keep the hole');
+const coarseQuads = m.quadrangulateField(closedTorus, 0.4);
+check(coarseQuads.success && coarseQuads.quads < fieldQuads.quads,
+      'field quads follow the requested edge length');
+const badLengths = [-1, NaN, Infinity].map((x) => m.quadrangulateField(closedTorus, x));
+check(badLengths.every((r) => !r.success && r.quads === 0 && r.positions.length === 0),
+      'field quads reject an invalid edge length');
+closedTorus.delete();
+holedTorus.delete();
+
 // RANSAC plane detection
 const planeCloud = new m.PointCloud();
 for (let i = 0; i < 50; i++) {

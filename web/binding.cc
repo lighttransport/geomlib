@@ -4601,9 +4601,8 @@ val remeshAnisotropic(const Mesh& mesh, float target_length, int iterations) {
     return result;
 }
 
-val remeshToQuads(const Mesh& mesh) {
-    geomlib_quadmesh result = {};
-    int rc = geomlib_remesh_to_quads(&mesh.mesh, nullptr, &result);
+// Counts and quality of a quad mesh, shared by the quad remeshing functions.
+static val quadMeshSummary(const Mesh& mesh, const geomlib_quadmesh& result, int rc) {
     val out = val::object();
     out.set("success", rc == GEOMLIB_MESH_SUCCESS);
     out.set("inputTriangles", static_cast<int>(mesh.mesh.triangle_count));
@@ -4622,6 +4621,41 @@ val remeshToQuads(const Mesh& mesh) {
         out.set("minScaledJacobian", st.min_scaled_jacobian);
         out.set("meanScaledJacobian", st.mean_scaled_jacobian);
     }
+    return out;
+}
+
+val remeshToQuads(const Mesh& mesh) {
+    geomlib_quadmesh result = {};
+    int rc = geomlib_remesh_to_quads(&mesh.mesh, nullptr, &result);
+    val out = quadMeshSummary(mesh, result, rc);
+    geomlib_quadmesh_free(&result);
+    return out;
+}
+
+// Field-aligned all-quad mesh. target_edge_length is the quad size; 0 uses the mean
+// input edge length. Also returns the mesh: positions (x, y, z per vertex) and
+// quadIndices (4 per quad).
+val quadrangulateField(const Mesh& mesh, float target_edge_length) {
+    geomlib_quadmesh result = {};
+    geomlib_quadremesh_params params = geomlib_quadremesh_params_default();
+    params.target_edge_length = target_edge_length;
+    int rc = std::isfinite(target_edge_length) && target_edge_length >= 0.0f
+                 ? geomlib_quadrangulate_field(&mesh.mesh, &params, &result)
+                 : GEOMLIB_MESH_ERROR_INVALID;
+    val out = quadMeshSummary(mesh, result, rc);
+    std::vector<float> positions;
+    std::vector<uint32_t> indices;
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        positions.reserve(3 * result.vertex_count);
+        for (size_t i = 0; i < result.vertex_count; ++i) {
+            positions.push_back(result.vertices[i].x);
+            positions.push_back(result.vertices[i].y);
+            positions.push_back(result.vertices[i].z);
+        }
+        indices.assign(result.quads, result.quads + 4 * result.quad_count);
+    }
+    out.set("positions", copyToTypedArray(positions, "Float32Array"));
+    out.set("quadIndices", copyToTypedArray(indices, "Uint32Array"));
     geomlib_quadmesh_free(&result);
     return out;
 }
@@ -5103,6 +5137,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("manifoldHarmonics", &manifoldHarmonics, allow_raw_pointers());
     function("detectPlanes", &detectPlanes, allow_raw_pointers());
     function("remeshToQuads", &remeshToQuads, allow_raw_pointers());
+    function("quadrangulateField", &quadrangulateField, allow_raw_pointers());
     function("remeshAnisotropic", &remeshAnisotropic, allow_raw_pointers());
     function("marchingTets", &marchingTets, allow_raw_pointers());
     function("dualContouring", &dualContouring, allow_raw_pointers());

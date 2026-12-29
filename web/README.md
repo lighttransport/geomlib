@@ -329,6 +329,19 @@ geometry.setAttribute('tangent', new THREE.BufferAttribute(mikk.tangents, 4));
 tangentMesh.delete(); // free owned Embind objects as usual
 ```
 
+Turn a triangle mesh into quads that follow a smooth direction field and the
+boundary. The second argument is the quad size; 0 uses the mean input edge
+length. A negative or non-finite size gives `success: false`.
+
+```javascript
+const quads = geomlib.quadrangulateField(mesh, 0);
+if (quads.success) {
+  console.log(quads.quads, quads.minScaledJacobian);
+  quads.positions;   // Float32Array, x, y, z per vertex
+  quads.quadIndices; // Uint32Array, 4 per quad
+}
+```
+
 Generate a signed distance field from a closed mesh and extract a new mesh at
 the desired iso-value. Keep the source mesh and its BVH alive while making
 queries against that BVH.
