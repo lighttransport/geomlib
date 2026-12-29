@@ -953,3 +953,35 @@ and per-case TSVs stay outside Git.
 
 Prioritize the patch boundary gap and a bounded failure path for the
 slow CAD case. Retain both the coverage and quality gates.
+
+### Final boundary and interior adjustment on open parts
+
+For unresolved gaps, try moving a free rim vertex along its own source
+segment and retain only a full repair. For a good rim with insufficient
+coverage, try the existing interior edge fit on the selected result.
+Both adjustments preserve connectivity and check each face against its
+original normal. See the contract for search limits and acceptance rules.
+Trying this slide on rejected candidates as well gave no additional
+passes among the 483 flagged patches, so that extra work was removed.
+
+The new procedural tests exercise a jittered grid (gap 0.19 to 0.10,
+49 quads) and a 36 by 18 punched torus (coverage 0.97927 to 0.98007,
+593 quads). The tests check the field options, Euler characteristic,
+loops, size, coverage, boundary gap, corner retention and validation.
+
+- All 732 Fumane patches were rerun. All validated and passes rose from
+  127 to 181. There were 51 gap repairs and three coverage repairs.
+  Remaining overlapping flags include 432 GAP, 176 SIZE, 89 COVER,
+  23 DENT and 7 JACOBIAN.
+- Reran the 1,337 synthetic cases with GAP or COVER in the original
+  10,000-case report. Of these, 343 passed all gates, including 339
+  previously flagged for coverage and four for gap. The other 8,663
+  cases were outside this targeted run.
+- All changed rows in both comparisons passed, retained the same quad
+  count, Euler characteristic and loop count, and lost no extra corners.
+  Per-case results are in `patches-refit.tsv` and `torus-refit.txt`
+  next to the original local data. No thresholds changed.
+
+Strict, BE and no-BE each passed 268/268 tests, ASan passed 25/25
+quadremesh groups and WebAssembly passed 231 checks. All 408 original
+hole measurements and all 960 untimed sweep rows matched the baseline.

@@ -1316,6 +1316,109 @@ done:
     return rc;
 }
 
+/* A grid edge can cut across a bend even when both endpoints are on the
+ * rim. Slide free endpoints along their own source segment, keeping every
+ * vertex already snapped to a source corner. Only keep a complete repair. */
+static void part_slide_rim(const geomlib_trimesh *part, double quad, geomlib_quadmesh *q,
+                           const qm_corner *in, size_t ni, const qm_corner *on, size_t no, double gap)
+{
+    size_t i, j;
+    double limit = FQ_OPEN_MAX_GAP * quad;
+    int pass;
+    gap = (gap * quad) * (gap * quad);
+    for (pass = 0; pass < 4 && gap > limit * limit; ++pass) {
+        double before = gap;
+        for (i = 0; i < 2 * no && gap > limit * limit; ++i) {
+            uint32_t v = i % 2 ? on[i / 2].b : on[i / 2].a;
+            geomlib_vec3 old = q->vertices[v], best = old;
+            for (j = 0; j < ni; ++j) {
+                geomlib_vec3 a = part->vertices[in[j].a], b = part->vertices[in[j].b];
+                geomlib_vec3 d = geomlib_vec3_sub(b, a), w = geomlib_vec3_sub(old, a);
+                float l = geomlib_vec3_dot(d, d), t = l > 0 ? geomlib_vec3_dot(w, d) / l : 0;
+                int k;
+                if (t <= 0.001f || t >= 0.999f ||
+                    geomlib_vec3_length(geomlib_vec3_sub(w, geomlib_vec3_mul(d, t))) > 1e-4 * quad) continue;
+                for (k = 0; k < 4; ++k) {
+                    geomlib_vec3 x = k & 1 ? b : a;
+                    double score;
+                    size_t f;
+                    if (k >= 2) x = geomlib_vec3_mul(geomlib_vec3_add(old, x), 0.5f);
+                    if (geomlib_vec3_length(geomlib_vec3_sub(x, old)) > 0.75 * quad) continue;
+                    q->vertices[v] = x;
+                    for (f = 0; f < 4 * q->quad_count; ++f)
+                        if (q->quads[f] == v && part_corner(q, f / 4) <= 0.2) break;
+                    if (f < 4 * q->quad_count) continue;
+                    score = part_rim_far(in, ni, part->vertices, on, no, q->vertices);
+                    if (score >= gap) continue;
+                    score = fmax(score, part_rim_far(on, no, q->vertices, in, ni, part->vertices));
+                    if (score < gap) { gap = score; best = x; }
+                }
+                break;
+            }
+            q->vertices[v] = best;
+        }
+        if (before == gap) break;
+    }
+}
+
+/* Check against the original winding as a locally convex quad may have
+ * turned over as a whole. */
+static geomlib_vec3 part_diagonal_normal(const geomlib_vec3 *v, const uint32_t *f)
+{
+    return geomlib_vec3_cross(geomlib_vec3_sub(v[f[2]], v[f[0]]), geomlib_vec3_sub(v[f[3]], v[f[1]]));
+}
+
+/* Try to repair a missed rim or area gate without changing the connectivity.
+ * Roll back all coordinates unless the finished mesh passes every gate. */
+static int part_refit(const geomlib_trimesh *part, double quad, double area, geomlib_quadmesh *q,
+                      const fq_open_quality *was)
+{
+    size_t i, bytes = q->vertex_count * sizeof(geomlib_vec3);
+    geomlib_vec3 *original;
+    fq_open_quality now;
+    int rc = GEOMLIB_MESH_SUCCESS;
+    if (part->triangle_count > FQ_OPEN_MAX_REFINED ||
+        (was->gap <= FQ_OPEN_MAX_GAP && was->cover >= FQ_OPEN_MIN_COVER) ||
+        was->ratio > FQ_OPEN_MAX_RATIO || was->ratio < FQ_OPEN_MIN_RATIO ||
+        q->triangle_count || !q->quad_count) return rc;
+    original = (geomlib_vec3 *)malloc(bytes);
+    if (!original) return GEOMLIB_MESH_ERROR_MEMORY;
+    memcpy(original, q->vertices, bytes);
+    if (was->gap > FQ_OPEN_MAX_GAP) {
+        qm_corner *in = (qm_corner *)malloc(3 * part->triangle_count * sizeof(*in));
+        qm_corner *on = (qm_corner *)malloc(4 * q->quad_count * sizeof(*on));
+        if (in && on) {
+            size_t ni = part_rim_edges(part->indices, part->triangle_count, 3, in);
+            size_t no = part_rim_edges(q->quads, q->quad_count, 4, on);
+            /* Each slide tests both entire rims. Bound this cubic search. */
+            if (ni > 128 || no > 128) {
+                free(in); free(on); free(original);
+                return GEOMLIB_MESH_SUCCESS;
+            }
+            part_slide_rim(part, quad, q, in, ni, on, no, was->gap);
+        } else rc = GEOMLIB_MESH_ERROR_MEMORY;
+        free(in); free(on);
+    } else {
+        rc = part_fit_edges(part, q, area);
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = part_open_quality(part, quad, area, q, &now);
+    if (rc == GEOMLIB_MESH_SUCCESS && !part_wants_retry(&now) && now.jac > 0.2 &&
+        now.cover <= 1.03 && part_closer(&now, was)) {
+        for (i = 0; i < q->quad_count; ++i) {
+            const uint32_t *f = q->quads + 4 * i;
+            if (!(geomlib_vec3_dot(part_diagonal_normal(original, f), part_diagonal_normal(q->vertices, f)) > 0))
+                break;
+        }
+        if (i == q->quad_count) {
+            free(original);
+            return rc;
+        }
+    }
+    memcpy(q->vertices, original, bytes);
+    free(original);
+    return rc;
+}
+
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
  * far apart, search again with a step for every quad that fits on a long side and a
  * vertex on every bend, then with quads of a slightly different size: often the side
@@ -1382,11 +1485,14 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_open_quality(part, quad, area, &saved, &now);
         if (rc == GEOMLIB_MESH_SUCCESS && !part_wants_retry(&now) && now.jac > 0.2 && part_closer(&now, &was)) {
             geomlib_quadmesh_free(best);
+            was = now;
             *best = saved;
             memset(&saved, 0, sizeof(saved));
             break;
         }
     }
+    if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
+        rc = part_refit(part, quad, area, best, &was);
     geomlib_quadmesh_free(&saved);
     return rc;
 }

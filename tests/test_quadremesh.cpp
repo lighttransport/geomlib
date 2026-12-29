@@ -1515,6 +1515,28 @@ static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
 static void test_open_boundary(void)
 {
     geomlib_trimesh plane, m, turned;
+    /* A regular triangulation with irregular spacing. A rim edge cuts
+     * across a bend by 0.19 before sliding its endpoint. */
+    m = make_grid(8);
+    uint32_t state = 165;
+    auto jitter = [&]() {
+        state = 1664525u * state + 1013904223u;
+        return ((int)(state >> 24) - 128) / 512.0f;
+    };
+    for (size_t i = 0; i < m.vertex_count; ++i) {
+        m.vertices[i].x = (float)(i % 9) + jitter();
+        m.vertices[i].y = (float)(i / 9) + jitter();
+    }
+    run_open_case("jittered grid", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+
+    /* Boundary already fits. Fitting the interior edges raises the
+     * coverage from 0.97927 to 0.98007 without changing the count. */
+    m = make_torus(1.0f, 0.36f, 36, 18);
+    punch(&m, geomlib_vec3_create(1.0f + 0.36f, 0.0f, 0.0f), 0.35f);
+    run_open_case("coarse torus interior fit", &m, 0.15, 0.98);
+    geomlib_trimesh_free(&m);
+
     geomlib_create_plane(&plane, 1.0f, 1.0f, 8);
     run_open_case("plane", &plane);
     geomlib_trimesh_free(&plane);

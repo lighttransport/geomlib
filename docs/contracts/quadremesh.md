@@ -1681,3 +1681,25 @@ surface formula, with the measured loop counts. It derives equal genus
 from the Euler and loop gates. The model assumes correct lookup, grouping
 and component counts. It does not verify the C implementation, absence of
 self-intersections, vertex links or geometric accuracy.
+
+## Final open mesh adjustment
+
+After the map retries, projection-enabled all-quad parts with at most
+30,000 input triangles and an acceptable quad count get one final attempt
+to correct a remaining boundary or coverage miss.
+
+- With a gap over 0.15 and at most 128 edges on each rim, try moving
+  boundary points that lie inside a source segment to either end or
+  halfway there. Moves are limited to 0.75 of the requested size and
+  must improve the maximum sampled distance between the rims. The search
+  stops at the gap limit, at a pass without improvement or after four
+  passes. Each pass visits both ends of each output boundary edge.
+- When the gap is already within tolerance and coverage is below 0.98,
+  apply the existing interior edge fit with the boundary held fixed.
+
+The adjustment never changes connectivity. Keep the positions only when
+the gap and size gates pass, coverage is in [0.98, 1.03], both Jacobian
+minima exceed 0.2, loop count and Euler characteristic are unchanged and
+each face's diagonal cross product has positive dot product with the
+original one. Otherwise restore the original positions. Orientation is
+checked face by face. This does not rule out global self-intersections.
