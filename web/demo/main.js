@@ -39,21 +39,16 @@ function initThreeJS() {
   scene.background = new THREE.Color(0x1a1a1a);
 
   // Camera
-  camera = new THREE.PerspectiveCamera(
-    60,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    1000
-  );
+  camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
   camera.position.set(3, 3, 3);
   camera.lookAt(0, 0, 0);
 
   // Renderer
   const container = document.getElementById('canvas-container');
   renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.setPixelRatio(window.devicePixelRatio);
   container.appendChild(renderer.domElement);
+  onWindowResize();
 
   // Controls
   controls = new OrbitControls(camera, renderer.domElement);
@@ -91,9 +86,11 @@ function initThreeJS() {
 
 function onWindowResize() {
   const container = document.getElementById('canvas-container');
-  camera.aspect = container.clientWidth / container.clientHeight;
+  const width = Math.max(1, container.clientWidth);
+  const height = Math.max(1, container.clientHeight);
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.setSize(width, height, false);
 }
 
 function animate() {

@@ -785,3 +785,14 @@ and to at most 0.12. All 960 sweep rows are the same. Seed 391 is a test case.
 - Adding up to 30 degrees gives the same on the four gap seeds; 45 leaves 391 open (0.20).
 - Left: 288 and 367 close the gap (0.06-0.12) but cover at most 0.9797 and 0.9768; 133 is no
   closer than 0.82 at any size.
+
+### Web demo sizing (2026-12-29)
+
+The camera and renderer now use the canvas container size from the first frame.
+In Chrome at 1280 × 800 the sphere went from 208 × 271 to 270 × 272 pixels.
+At twice the pixel density it measured 542 × 543. Neither changed on a resize
+event at the same window size. Shrinking the window to 1000 pixels now shrinks
+the canvas from 980 to 700 and keeps all 300 pixels of controls visible.
+At 1440 × 900 the sphere measured 304 × 306 and 608 × 611 respectively.
+Orbit and wireframe worked, and field remeshing gave 406 quads with no boundary
+edges. The strict C11 WebAssembly build passed all 231 smoke checks.
