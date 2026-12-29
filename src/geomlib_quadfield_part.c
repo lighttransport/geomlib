@@ -1247,8 +1247,8 @@ static int part_rim_loops(const qm_corner *c, size_t n, size_t vertices, size_t 
 typedef struct fq_open_quality {
     double gap;          /* distance of the boundaries, in wanted quads */
     double cover, ratio; /* quad area and count against the wanted ones */
-    double jac, corner;
-    size_t loops;
+    double jac, corner, deviation;
+    size_t loops, input_edges;
     int chi;
 } fq_open_quality;
 
@@ -1262,6 +1262,7 @@ static int part_open_quality(const geomlib_trimesh *part, double quad, double ar
     if (in && on) {
         size_t ni = part_rim_edges(part->indices, part->triangle_count, 3, in);
         size_t no = part_rim_edges(q->quads, q->quad_count, 4, on);
+        r->input_edges = ni;
         r->gap = sqrt(fmax(part_rim_far(in, ni, part->vertices, on, no, q->vertices),
                            part_rim_far(on, no, q->vertices, in, ni, part->vertices))) / quad;
         r->cover = part_quad_area(q) / area;
@@ -1270,6 +1271,7 @@ static int part_open_quality(const geomlib_trimesh *part, double quad, double ar
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_quadmesh_compute_stats(q, &st);
         if (rc == GEOMLIB_MESH_SUCCESS) {
             r->jac = st.min_scaled_jacobian;
+            r->deviation = st.mean_angle_deviation;
             r->corner = st.min_corner_jacobian;
             r->chi = st.euler_characteristic;
         }
@@ -1452,6 +1454,404 @@ static int part_refit(const geomlib_trimesh *part, double quad, double area, geo
     return rc;
 }
 
+static void disk_choose_splits(geomlib_quadmesh *q)
+{
+    size_t i;
+    for (i = 0; i < q->quad_count; i++) {
+        uint32_t *v = q->quads + 4 * i;
+        if (part_split(q, v, 1) > part_split(q, v, 0)) {
+            uint32_t a = v[0];
+            v[0] = v[1];
+            v[1] = v[2];
+            v[2] = v[3];
+            v[3] = a;
+        }
+    }
+}
+
+/* Minimize the sum of absolute angle errors in a vertex fan. */
+static double disk_angles(const geomlib_quadmesh *q, const uint32_t *fan, size_t n)
+{
+    double cost = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        const uint32_t *f = q->quads + 4 * (size_t)fan[i];
+        geomlib_vec3 normal = part_diagonal_normal(q->vertices, f);
+        float nl = geomlib_vec3_length(normal);
+        int j;
+        for (j = 0; j < 4; j++) {
+            geomlib_vec3 a = geomlib_vec3_sub(q->vertices[f[(j + 1) & 3]], q->vertices[f[j]]);
+            geomlib_vec3 b = geomlib_vec3_sub(q->vertices[f[(j + 3) & 3]], q->vertices[f[j]]);
+            double l = (double)geomlib_vec3_length(a) * geomlib_vec3_length(b);
+            if (!(geomlib_vec3_dot(geomlib_vec3_cross(a, b), normal) > 0.2 * nl * l)) return 1e10;
+            cost += asin(fmin(1.0, fabs((double)geomlib_vec3_dot(a, b)) / l));
+        }
+        if (part_split(q, f, 0) <= 0.2f && part_split(q, f, 1) <= 0.2f) return 1e10;
+    }
+    return cost;
+}
+
+static void disk_relax(geomlib_quadmesh *q, const geomlib_accel *acc, double quad, const uint8_t *locked)
+{
+    size_t i, j, k;
+    int sweep;
+    for (sweep = 0; sweep < 6; sweep++) {
+        float step = (float)(0.12 * quad / (1 << (sweep / 2)));
+        for (i = 0; i < q->vertex_count; i++) {
+            uint32_t fan[16];
+            size_t nf = 0;
+            geomlib_vec3 old = q->vertices[i], best = old;
+            double cost;
+            if (locked[i]) continue;
+            for (j = 0; j < 4 * q->quad_count && nf < 16; j++)
+                if (q->quads[j] == i) fan[nf++] = (uint32_t)(j / 4);
+            if (!nf || nf == 16) continue;
+            cost = disk_angles(q, fan, nf);
+            if (cost >= 1e10) continue;
+            for (j = 0; j < nf; j++) {
+                const uint32_t *f = q->quads + 4 * (size_t)fan[j];
+                size_t l;
+                for (k = 0; k < 4; k++)
+                    if (f[k] == i) break;
+                for (l = 1; l <= 2; l++) {
+                    geomlib_vec3 v = geomlib_vec3_sub(q->vertices[f[(k + l) & 3]], old);
+                    double now;
+                    q->vertices[i] = geomlib_vec3_add(old, geomlib_vec3_mul(geomlib_vec3_normalize(v), step));
+                    geomlib_qm_project_vertex(q->vertices + i, acc);
+                    now = disk_angles(q, fan, nf);
+                    if (now < cost - 1e-6) {
+                        cost = now;
+                        best = q->vertices[i];
+                    }
+                }
+            }
+            q->vertices[i] = best;
+        }
+    }
+    disk_choose_splits(q);
+}
+/* Small disk with a densely sampled rim. Lay out one unit grid edge
+ * per source edge, then fill the simple polygon with unit squares. */
+#define FQ_DISK_RIM 64
+#define FQ_DISK_BEAM 64
+#define FQ_DISK_STRIDE (FQ_DISK_RIM / 2 + 1)
+#define FQ_DISK_GRID (FQ_DISK_STRIDE * FQ_DISK_STRIDE)
+typedef struct {
+    int8_t x[FQ_DISK_RIM + 1], y[FQ_DISK_RIM + 1];
+    int dir, area, order;
+    double cost, drift, penalty, xx, yy, rr, dot, cross;
+} fq_disk_path;
+
+static int disk_compare(const void *a, const void *b)
+{
+    const fq_disk_path *p = a, *q = b;
+    return p->cost < q->cost ? -1 : p->cost > q->cost ? 1 : p->order - q->order;
+}
+
+/* Breadth-first search, pruning repeated vertices and paths that can
+ * no longer close. Integral unit edges cannot cross between vertices. */
+static int disk_paths(const double *u, const double *v, const double *turn, int n, double want, fq_disk_path *paths)
+{
+    static const int dx[] = {1, 0, -1, 0}, dy[] = {0, 1, 0, -1};
+    fq_disk_path *next = paths + FQ_DISK_BEAM;
+    int count = 1, i, j, t, k;
+    double sx = u[1], sy = v[1], rad = u[1] * u[1] + v[1] * v[1];
+    paths[0].x[1] = 1;
+    paths[0].xx = 1;
+    paths[0].rr = 1;
+    paths[0].dot = u[1];
+    paths[0].cross = v[1];
+    for (i = 1; i < n; ++i) {
+        int used = 0;
+        double inv = 1.0 / (i + 2);
+        sx += u[i + 1];
+        sy += v[i + 1];
+        rad += u[i + 1] * u[i + 1] + v[i + 1] * v[i + 1];
+        for (j = 0; j < count; ++j)
+            for (t = -1; t <= 1; ++t) {
+                const fq_disk_path *p = paths + j;
+                int dir = (p->dir + t + 4) % 4;
+                int x = p->x[i] + dx[dir], y = p->y[i] + dy[dir];
+                int area = p->area + p->x[i] * dy[dir];
+                double error = turn[i] - t;
+                fq_disk_path *q;
+                if (abs(x) + abs(y) > n - i - 1 || fabs(error) > 1.05) continue;
+                if (i == n - 1 && (area < FQ_OPEN_MIN_RATIO * want || area > FQ_OPEN_MAX_RATIO * want)) continue;
+                for (k = (i == n - 1 ? 1 : 0); k < i; ++k)
+                    if (x == p->x[k] && y == p->y[k]) break;
+                if (k < i) continue;
+                q = next + used;
+                *q = *p;
+                q->dir = dir;
+                q->x[i + 1] = (int8_t)x;
+                q->y[i + 1] = (int8_t)y;
+                q->area = area;
+                q->order = used++;
+                q->drift = 0.8 * p->drift + error;
+                q->penalty += error * error + q->drift * q->drift;
+                /* Centered moments give the squared residual after fitting a
+                 * similarity to the partial outline, without replaying it. */
+                q->xx += x;
+                q->yy += y;
+                q->rr += x * x + y * y;
+                q->dot += u[i + 1] * x + v[i + 1] * y;
+                q->cross += v[i + 1] * x - u[i + 1] * y;
+                {
+                    double a = q->dot - inv * (q->xx * sx + q->yy * sy),
+                           b = q->cross - inv * (q->xx * sy - q->yy * sx);
+                    double var = q->rr - inv * (q->xx * q->xx + q->yy * q->yy);
+                    q->cost = q->penalty + 0.15 * (rad - inv * (sx * sx + sy * sy) - (a * a + b * b) / var);
+                }
+                if (i == n - 1) {
+                    double last = turn[0] - (dir == 3 ? 1 : -dir);
+                    q->cost += 2 * last * last + 10 * (area / want - 1) * (area / want - 1);
+                }
+            }
+        if (!used) return 0;
+        qsort(next, (size_t)used, sizeof(*next), disk_compare);
+        count = used < FQ_DISK_BEAM ? used : FQ_DISK_BEAM;
+        memcpy(paths, next, (size_t)count * sizeof(*paths));
+    }
+    return count;
+}
+
+/* Crossings of vertical edges toggle the fill of a scan line. All
+ * boundary positions are fixed. Interior positions start harmonic. */
+static int disk_fill(const fq_disk_path *p, const geomlib_vec3 *rim, int n, geomlib_quadmesh *q,
+                     const geomlib_accel *acc, geomlib_vec3 normal, double area, double *score, double quad,
+                     int *tries)
+{
+    enum { W = FQ_DISK_STRIDE };
+    int id[FQ_DISK_GRID], site[FQ_DISK_GRID], minx = 0, miny = 0;
+    uint8_t cross[FQ_DISK_GRID] = {0};
+    static const int off[4] = {0, 1, 1 + W, W};
+    int i, j, k, nv = n, nf = 0;
+    geomlib_vec3 center = {0};
+    geomlib_quadmesh_stats st;
+    for (i = 0; i < FQ_DISK_GRID; ++i) id[i] = -1;
+    for (i = 0; i < n; ++i) {
+        if (minx > p->x[i]) minx = p->x[i];
+        if (miny > p->y[i]) miny = p->y[i];
+        center = geomlib_vec3_add(center, rim[i]);
+        q->vertices[i] = rim[i];
+    }
+    center = geomlib_vec3_mul(center, 1.0f / n);
+    for (i = 0; i < n; ++i) {
+        int h = p->x[i] - minx + W * (p->y[i] - miny);
+        id[h] = i;
+        if (p->y[i + 1] > p->y[i]) cross[h] = 1;
+        if (p->y[i + 1] < p->y[i]) cross[h - W] = 1;
+    }
+    for (j = 0; j < W - 1; ++j) {
+        int inside = 0;
+        for (i = 0; i < W - 1; ++i) {
+            int h = j * W + i;
+            inside ^= cross[h];
+            if (!inside) continue;
+            for (k = 0; k < 4; ++k) {
+                int pos = h + off[k];
+                if (id[pos] < 0) {
+                    q->vertices[nv] = center;
+                    site[nv] = pos;
+                    id[pos] = nv++;
+                }
+                q->quads[4 * nf + k] = (uint32_t)id[pos];
+            }
+            ++nf;
+        }
+    }
+    if (nf != p->area || nv != nf + n / 2 + 1) return 0;
+    q->quad_count = (size_t)nf;
+    q->vertex_count = (size_t)nv;
+    /* A non-rim site must have all four neighbors. */
+    for (i = n; i < nv; i++) {
+        int h = site[i];
+        if (h < W || h >= FQ_DISK_GRID - W || h % W == 0 || h % W == W - 1 || id[h - 1] < 0 || id[h + 1] < 0 ||
+            id[h - W] < 0 || id[h + W] < 0)
+            return 0;
+    }
+    for (k = 0; k < 32; ++k)
+        for (i = n; i < nv; ++i) {
+            int h = site[i];
+            geomlib_vec3 a = geomlib_vec3_add(q->vertices[id[h - 1]], q->vertices[id[h + 1]]);
+            geomlib_vec3 b = geomlib_vec3_add(q->vertices[id[h - W]], q->vertices[id[h + W]]);
+            q->vertices[i] = geomlib_vec3_mul(geomlib_vec3_add(a, b), 0.25f);
+        }
+    for (i = n; i < nv; ++i) geomlib_qm_project_vertex(&q->vertices[i], acc);
+    {
+        double worst = 1;
+        int bad = 0;
+        for (i = 0; i < nf; i++) {
+            uint32_t *v = q->quads + 4 * i;
+            double lo = part_corner(q, i);
+            if (lo < 0.3) {
+                bad++;
+                for (k = 0; k < 4; k++)
+                    if (v[k] < (unsigned)n && v[(k + 1) % 4] < (unsigned)n && v[(k + 3) % 4] < (unsigned)n) {
+                        geomlib_vec3 a = geomlib_vec3_sub(q->vertices[v[(k + 1) % 4]], q->vertices[v[k]]);
+                        geomlib_vec3 b = geomlib_vec3_sub(q->vertices[v[(k + 3) % 4]], q->vertices[v[k]]);
+                        if (geomlib_vec3_dot(geomlib_vec3_cross(a, b), normal) <
+                            0.19 * geomlib_vec3_length(a) * geomlib_vec3_length(b))
+                            return 0;
+                    }
+            }
+            if (lo < worst) worst = lo;
+        }
+        if (worst < 0.29 && *tries < 2 && bad <= 14) {
+            uint8_t fixed[FQ_DISK_GRID] = {0};
+            size_t at[FQ_DISK_GRID];
+            fq_rim r = {0};
+            for (i = 0; i < nv; i++) at[i] = SIZE_MAX;
+            memset(fixed, 1, n);
+            r.at = at;
+            r.fixed = fixed;
+            ++*tries;
+            if (part_fit_corners(q, acc, &r, quad) != GEOMLIB_MESH_SUCCESS) return 0;
+        }
+    }
+    disk_choose_splits(q);
+    for (i = 0; i < nf; ++i) {
+        const uint32_t *v = q->quads + 4 * i;
+        if (!(geomlib_vec3_dot(normal, part_diagonal_normal(q->vertices, v)) > 0)) return 0;
+    }
+    if (geomlib_quadmesh_validate(q, &st) != GEOMLIB_MESH_SUCCESS || st.min_corner_jacobian <= 0.2f ||
+        st.min_scaled_jacobian <= 0.2f || st.euler_characteristic != 1 || st.boundary_edges != (size_t)n)
+        return 0;
+    {
+        double cover = part_quad_area(q) / area;
+        if (cover < 0.98 || cover > 1.03) return 0;
+    }
+    *score = st.mean_angle_deviation;
+    return 1;
+}
+
+static int part_disk(const geomlib_trimesh *part, double quad, double area, geomlib_quadmesh *out)
+{
+    fq_boundary bd = {0};
+    geomlib_vec3 rim[FQ_DISK_RIM], normal = {0};
+    fq_disk_path *paths = NULL;
+    geomlib_accel *acc = NULL;
+    geomlib_quadmesh q = {0};
+    double turn[FQ_DISK_RIM], best = 1e300;
+    int tries = 0;
+    int n, i, count, rc = geomlib_fq_boundary_build(part, quad, FQ_CORNERS_EACH, &bd);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    rc = GEOMLIB_MESH_ERROR_INVALID;
+    if (bd.nloop != 1 || bd.nb > FQ_DISK_RIM || bd.nb < 12 || bd.nb % 2) goto done;
+    n = (int)bd.nb;
+    for (i = 0; i < n; i++) rim[i] = part->vertices[bd.vert[i]];
+    for (i = 1; i < n - 1; i++)
+        normal = geomlib_vec3_add(
+            normal, geomlib_vec3_cross(geomlib_vec3_sub(rim[i], rim[0]), geomlib_vec3_sub(rim[i + 1], rim[0])));
+    normal = geomlib_vec3_normalize(normal);
+    /* Only use a single planar chart on a consistently facing disk. */
+    for (i = 0; i < (int)part->triangle_count; i++) {
+        const uint32_t *f = part->indices + 3 * i;
+        geomlib_vec3 a = geomlib_vec3_sub(part->vertices[f[1]], part->vertices[f[0]]);
+        geomlib_vec3 b = geomlib_vec3_sub(part->vertices[f[2]], part->vertices[f[0]]);
+        if (!(geomlib_vec3_dot(normal, geomlib_vec3_cross(a, b)) > 0)) goto done;
+    }
+    for (i = 0; i < n; i++) {
+        geomlib_vec3 a = geomlib_vec3_sub(rim[i], rim[(i + n - 1) % n]),
+                     b = geomlib_vec3_sub(rim[(i + 1) % n], rim[i]);
+        turn[i] = atan2(geomlib_vec3_dot(normal, geomlib_vec3_cross(a, b)), geomlib_vec3_dot(a, b)) / (0.5 * M_PI);
+    }
+    paths = calloc(4 * FQ_DISK_BEAM, sizeof(*paths));
+    if (!paths) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    {
+        double u[FQ_DISK_RIM + 1], v[FQ_DISK_RIM + 1];
+        geomlib_vec3 a = geomlib_vec3_normalize(geomlib_vec3_sub(rim[1], rim[0])),
+                     b = geomlib_vec3_cross(normal, a);
+        for (i = 0; i <= n; i++) {
+            geomlib_vec3 w = geomlib_vec3_sub(rim[i % n], rim[0]);
+            u[i] = geomlib_vec3_dot(a, w) / quad;
+            v[i] = geomlib_vec3_dot(b, w) / quad;
+        }
+        count = disk_paths(u, v, turn, n, area / (quad * quad), paths);
+    }
+    if (!count) goto done;
+    acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+    q.vertices = malloc(FQ_DISK_GRID * sizeof(*q.vertices));
+    q.quads = malloc(4 * FQ_DISK_GRID * sizeof(*q.quads));
+    if (!acc || !q.vertices || !q.quads) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (i = 0; i < count && i < 10; i++) {
+        double score;
+        if (disk_fill(paths + i, rim, n, &q, acc, normal, area, &score, quad, &tries) && score < best) {
+            geomlib_quadmesh next = part_clone_mesh(&q);
+            if (!next.vertices) {
+                rc = GEOMLIB_MESH_ERROR_MEMORY;
+                goto done;
+            }
+            geomlib_quadmesh_free(out);
+            *out = next;
+            best = score;
+            rc = GEOMLIB_MESH_SUCCESS;
+        }
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        uint8_t fixed[FQ_DISK_GRID] = {0};
+        memset(fixed, 1, n);
+        disk_relax(out, acc, quad, fixed);
+        for (i = 0; i < (int)out->quad_count; i++)
+            if (!(geomlib_vec3_dot(normal, part_diagonal_normal(out->vertices, out->quads + 4 * i)) > 0))
+                rc = GEOMLIB_MESH_ERROR_INVALID;
+    }
+done:
+    free(paths);
+    geomlib_quadmesh_free(&q);
+    geomlib_fq_boundary_free(&bd);
+    if (acc) geomlib_accel_free(acc);
+    if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);
+    return rc;
+}
+
+/* A disk trial is optional. Leave the field mesh intact until the full
+ * validation and all comparisons at the requested size succeed. */
+static int disk_pass(const fq_open_quality *q)
+{
+    return !part_wants_retry(q) && q->jac > 0.2 && q->cover <= 1.03 && q->chi == 1 && q->loops == 1;
+}
+
+static void disk_improve_angles(const geomlib_trimesh *part, double quad, double area, geomlib_quadmesh *q,
+                                fq_open_quality *was)
+{
+    geomlib_quadmesh cand;
+    geomlib_accel *acc;
+    uint8_t *locked;
+    fq_open_quality now;
+    size_t i;
+    if (was->deviation <= 15 || q->quad_count > 256 || was->corner <= 0.2 || was->jac <= 0.2) return;
+    cand = part_clone_mesh(q);
+    if (!cand.vertices) return;
+    locked = part_boundary_vertices(q);
+    acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+    if (!locked || !acc) goto done;
+    disk_relax(&cand, acc, quad, locked);
+    if (part_open_quality(part, quad, area, &cand, &now) != GEOMLIB_MESH_SUCCESS ||
+        now.deviation >= was->deviation || now.jac <= 0.2 || now.corner <= 0.2 ||
+        now.cover < fmin(0.98, was->cover) || now.cover > fmax(1.03, was->cover))
+        goto done;
+    for (i = 0; i < cand.quad_count; i++) {
+        geomlib_vec3 a = part_diagonal_normal(q->vertices, q->quads + 4 * i);
+        geomlib_vec3 b = part_diagonal_normal(cand.vertices, cand.quads + 4 * i);
+        if (!(geomlib_vec3_dot(a, b) > 0)) goto done;
+    }
+    geomlib_quadmesh_free(q);
+    *q = cand;
+    *was = now;
+    memset(&cand, 0, sizeof(cand));
+done:
+    geomlib_quadmesh_free(&cand);
+    if (acc) geomlib_accel_free(acc);
+    free(locked);
+}
+
 /* Boundary edges of several quads cut across a jagged rim. When the boundaries are too
  * far apart, search again with a step for every quad that fits on a long side and a
  * vertex on every bend, then with quads of a slightly different size: often the side
@@ -1461,13 +1861,34 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
                           const geomlib_quadremesh_params *p, geomlib_quadmesh *best)
 {
     static const double sizes[] = {1.0, 0.90, 0.95, 1.05};
-    fq_open_quality was, now;
-    geomlib_quadmesh saved = {0};
+    fq_open_quality was, now, trial = {0};
+    geomlib_quadmesh saved = {0}, disk = {0};
+    int small_disk;
     double cover = 0.0;
     size_t i;
     int rc;
     if (best->quad_count == 0 || best->triangle_count) return GEOMLIB_MESH_SUCCESS;
     rc = part_open_quality(part, quad, area, best, &was);
+    /* For a triangulated disk, 2V - F - B = 2. Avoid fitting a grid
+     * over a handle even if an earlier candidate lost the handle. */
+    small_disk = rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && p->smoothing_iterations > 0 &&
+                 part->triangle_count <= 512 && was.loops == 1 && was.chi == 1 &&
+                 was.input_edges >= 12 && was.input_edges <= FQ_DISK_RIM &&
+                 2 * part->vertex_count == 2 + part->triangle_count + was.input_edges;
+    if (small_disk && !disk_pass(&was) && part_disk(part, quad, area, &disk) == GEOMLIB_MESH_SUCCESS) {
+        geomlib_quadmesh_stats st;
+        /* A clean fit saves the remaining field solves. Keep a moderately
+         * skewed fit in reserve while looking for a better result. */
+        if (geomlib_quadmesh_validate(&disk, &st) != GEOMLIB_MESH_SUCCESS ||
+            part_open_quality(part, quad, area, &disk, &trial) != GEOMLIB_MESH_SUCCESS ||
+            !disk_pass(&trial) || trial.deviation > 22.5) {
+            geomlib_quadmesh_free(&disk);
+        } else if (trial.deviation <= 15.0) {
+            geomlib_quadmesh_free(best);
+            *best = disk;
+            return GEOMLIB_MESH_SUCCESS;
+        }
+    }
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]) && rc == GEOMLIB_MESH_SUCCESS && part_wants_retry(&was); ++i) {
         geomlib_quadmesh q = {0};
         rc = part_open_once(part, sizes[i] * quad, PART_CLOSE_RIM, p, &q);
@@ -1545,6 +1966,7 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
             if (rc != GEOMLIB_MESH_SUCCESS) break;
             if (!part_wants_retry(&now) && now.jac > 0.2 && now.cover <= 1.03 && part_closer(&now, &was)) {
                 geomlib_quadmesh_free(best);
+                was = now;
                 *best = saved;
                 memset(&saved, 0, sizeof(saved));
                 break;
@@ -1552,6 +1974,15 @@ static int part_close_gap(const geomlib_trimesh *part, double quad, double area,
         }
     }
     geomlib_quadmesh_free(&saved);
+    if (rc == GEOMLIB_MESH_SUCCESS && small_disk) {
+        disk_improve_angles(part, quad, area, best, &was);
+        if (disk.vertices && (!disk_pass(&was) || trial.deviation < was.deviation)) {
+            geomlib_quadmesh_free(best);
+            *best = disk;
+            return rc;
+        }
+    }
+    geomlib_quadmesh_free(&disk);
     return rc;
 }
 

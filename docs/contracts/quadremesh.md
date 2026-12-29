@@ -1736,3 +1736,22 @@ that reverse an incident diagonal normal. Keep only improvements to
 the worst local corner score. Revalidate the result and require zero
 boundary edges and zero triangles. This can recover a valid mesh with
 thin faces. The size and Jacobian quality targets remain independent.
+
+## Exact boundary fits on small disks
+
+With projection and smoothing enabled, a disk of at most 512 triangles
+with 12–64 boundary edges can try an alternative before the size retries.
+For an even rim and consistent face orientation in one planar chart, fit
+a simple grid polygon with one unit step per boundary edge. Rank partial
+paths by turn error and shape after a similarity fit. Keep at most 64
+paths per step and fill up to ten closed paths with unit squares.
+Fix all source rim positions and project the harmonic interior onto the
+input. The face count is compared at the requested size.
+
+A validated fit meeting the existing gates with mean angle deviation
+at most 15 degrees skips subsequent retries. A fit up to 22.5 degrees
+can replace an unsuccessful retry or a more skewed successful result.
+For skewed disk outputs with up to 256 quads, also try projected interior
+moves that reduce angle error. Hold the rim fixed, preserve face orientation
+and both Jacobian gates, and reject coverage changes that introduce or
+worsen a miss. The skew warning threshold stays at 15 degrees.

@@ -1047,3 +1047,36 @@ characteristics -20 and -12 and minimum scaled Jacobians 0.009 and
 0.024. Both still miss size, skew and Jacobian targets. Eleven inputs
 validate and three pass the quality gates. The remaining rejected input
 has three nonmanifold edges incident to four faces each.
+
+### Exact disk rims and shorter retries
+
+For small consistently facing disks, a bounded search for a simple grid
+polygon can reproduce every input boundary edge. Turn error alone
+produced skewed fits. Ranking by partial shape as well as turns, fitting
+the interior and stopping early on a clean fit reduced both skew and
+retry cost. The generated grid at seed 2 had a normalized gap of 0.25.
+The new fit has zero gap and keeps all 32 rim edges.
+
+On the same 732 artificial scan cuts, comparing `patches-shift.tsv`
+with `patches-grid.tsv` outside Git, all results validated. Passes on
+the existing size, coverage, topology, gap and Jacobian checks rose
+from 297 to 475. Requiring every corner too gives 291 to 473. No prior
+pass was lost and no patch lost additional corners. Of 316 gap misses,
+152 became passes and 164 remain. Other overlapping misses are 129 SIZE,
+48 COVER, 14 DENT and 7 JACOBIAN.
+
+Mean reported angle deviation across patches fell from 15.65 to 13.33
+degrees. Skew warnings fell from 390 to 179. There were 22 new warnings,
+all on previous failures, and 233 cleared. Requiring both all corners
+and no skew warning in addition to the gates gives 176 to 380 passes.
+
+On the same 72-patch retry sample (every sixth gap miss from
+`patches-refit.tsv`), alternating execution order against 211b639
+after all test jobs completed, total user CPU time dropped from
+17.02 to 12.01 seconds (29%). Median per-process user CPU time fell
+from 182 to 99 ms. This measures the full CLI on retry-heavy patches.
+
+All 408 original hole measurements and 960 untimed sweep rows matched
+byte for byte. All four builds compiled without warnings. Strict, BE
+and no-BE each passed 268/268 tests. ASan passed all 25 quadremesh
+groups and WebAssembly passed 231 smoke checks.
