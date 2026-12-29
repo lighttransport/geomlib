@@ -1144,3 +1144,23 @@ and B boundary edges passed on 20, 17 and 17 of the misses respectively,
 adopted. Next, test whether rejecting impossible fixed corners while
 expanding paths preserves useful alternatives within the beam, then
 compare against a bounded restart on the full corpus.
+
+### Item 1 result — flexible rim turns
+
+On the 164 remaining misses, pruning small fixed turns alone recovered
+22. A wider beam recovered 28. Allowing larger turn errors elsewhere
+and reducing drift and shape weights recovered 90 from the opposite
+starting vertex alone. Using both starts recovered 99. Only clean fits
+can skip ordinary field retries. An odd rim gets a midpoint on its
+longest edge. The new generated 129-triangle curved disk test goes from
+gap 0.35 and one missing corner to zero gap and all corners retained.
+
+Across 732 patches, `patches-grid.tsv` to `patches-turns.tsv`, passes
+rose from 475 to 574 with no regression and no extra corner loss.
+All 732 validated. Requiring all corners too gives 473 to 573, and
+requiring no skew warnings as well gives 380 to 462. Of 140 changed
+hashes, 99 recovered previous GAP failures. Overlapping misses are
+65 GAP, 32 COVER, 101 SIZE, 14 DENT and 6 JACOBIAN. Skew warnings fell
+from 179 to 165 with 17 new warnings on previous failures. Mean angle
+deviation fell from 13.33 to 13.10 degrees. A single planar chart
+still excludes some highly curved inputs.

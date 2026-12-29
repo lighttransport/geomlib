@@ -1744,7 +1744,7 @@ with 12–64 boundary edges can try an alternative before the size retries.
 For an even rim and consistent face orientation in one planar chart, fit
 a simple grid polygon with one unit step per boundary edge. Rank partial
 paths by turn error and shape after a similarity fit. Keep at most 64
-paths per step and fill up to ten closed paths with unit squares.
+paths per step and initially fill up to ten closed paths with unit squares.
 Fix all source rim positions and project the harmonic interior onto the
 input. The face count is compared at the requested size.
 
@@ -1755,3 +1755,19 @@ For skewed disk outputs with up to 256 quads, also try projected interior
 moves that reduce angle error. Hold the rim fixed, preserve face orientation
 and both Jacobian gates, and reject coverage changes that introduce or
 worsen a miss. The skew warning threshold stays at 15 degrees.
+
+### Irregular and odd rims
+
+When the first layout fails and the rim gap is above 0.15, restart
+halfway around the rim. A left turn places three fixed vertices on one
+quad. Reject it when the source turn is below 0.13 quarter turns. Give
+other turns more latitude, reduce the influence of earlier turns and
+shape residuals, and try up to 20 fills and four corner fits. For an
+odd rim, first bisect its longest edge. This preserves every original
+vertex and gives the even perimeter required for a quad disk. The
+64-edge bound still holds because the largest odd input has 63 edges.
+
+If ordinary field retries leave a gap, the original starting vertex can
+also use the flexible search. Keep the cleaner fit within the same size,
+coverage, Jacobian, topology, orientation and angle limits. A curved
+disk still needs a single chart in which every triangle faces forward.

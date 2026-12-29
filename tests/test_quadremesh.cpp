@@ -1564,24 +1564,41 @@ static void punch(geomlib_trimesh *m, geomlib_vec3 c, float r)
 static void test_open_boundary(void)
 {
     geomlib_trimesh plane, m, turned;
+    auto jittered_grid = [](uint32_t state, float divisor) {
+        geomlib_trimesh grid = make_grid(8);
+        auto jitter = [&]() {
+            state = 1664525u * state + 1013904223u;
+            return ((int)(state >> 24) - 128) / divisor;
+        };
+        for (size_t i = 0; i < grid.vertex_count; ++i) {
+            grid.vertices[i].x = (float)(i % 9) + jitter();
+            grid.vertices[i].y = (float)(i / 9) + jitter();
+        }
+        return grid;
+    };
     /* Sliding one endpoint fixes seed 165. Seed 33 needs a shifted rim
      * without forcing extra steps on all long sides. */
     for (uint32_t seed : {165u, 33u, 2u}) {
-        uint32_t state = seed;
-        m = make_grid(8);
-        auto jitter = [&]() {
-            state = 1664525u * state + 1013904223u;
-            return ((int)(state >> 24) - 128) / 512.0f;
-        };
-        for (size_t i = 0; i < m.vertex_count; ++i) {
-            m.vertices[i].x = (float)(i % 9) + jitter();
-            m.vertices[i].y = (float)(i / 9) + jitter();
-        }
+        m = jittered_grid(seed, 512.0f);
         /* Seed 2 misses a bend even after the shifted-rim retries. */
         if (seed == 2) run_open_case("grid with exact rim", &m, 0.001, 0.98);
         else run_open_case(seed == 165 ? "jittered grid" : "shifted rim", &m, 0.15, 0.98);
         geomlib_trimesh_free(&m);
     }
+
+    /* Splitting the first triangle of a curved grid gives 33 rim edges
+     * without changing its geometry. The previous search cut a corner. */
+    m = jittered_grid(33, 400.0f);
+    for (size_t i = 0; i < m.vertex_count; ++i) {
+        float x = (float)(i % 9) - 4;
+        m.vertices[i].z = x * x / 16;
+    }
+    geomlib_vec3 mid = geomlib_vec3_mul(geomlib_vec3_add(m.vertices[0], m.vertices[1]), 0.5f);
+    geomlib_trimesh_add_vertex(&m, mid, NULL, NULL);
+    m.indices[1] = 81;
+    geomlib_trimesh_add_triangle(&m, 81, 1, 10);
+    run_open_case("curved grid with odd rim", &m, 0.001, 0.98);
+    geomlib_trimesh_free(&m);
 
     /* Boundary already fits. Fitting the interior edges raises the
      * coverage from 0.97927 to 0.98007 without changing the count. */
