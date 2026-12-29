@@ -1233,3 +1233,21 @@ minima. The 2048-face cut at index 0 completed once in 111.76 seconds
 during instrumentation and timed out on the final run. Keep the timeout
 in the comparison. A single completed 8192-face row cannot establish
 memory scaling.
+
+### Item 4 result — retry cost
+
+On every sixth original gap miss from `patches-refit.tsv` (72 patches),
+alternating execution order against `6d3bd99` with other test jobs
+finished, total CLI user CPU time fell from 11.15 to 9.86 seconds
+(11.6%). Median per process fell from 95 to 72 ms. Clean fits skip
+later solves. On a separate paired run, disabling only the fixed-turn
+pruning changed 61 passes to 60 and 20 skew warnings to 19. Totals
+were 11.99 seconds with pruning and 11.92 without, so the timing
+evidence supports a speedup only for the combined search.
+
+On the remaining 65 gap misses a single-input experiment reusing the
+first projection index cut index builds from 994 to 130 and index
+construction CPU time from 119 to 17 ms. Output hashes matched.
+Total user time changed from 32.56 to 33.57 seconds under concurrent
+load. Index construction was under 0.4% of the original total. Dropped
+the cache experiment.
