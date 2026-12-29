@@ -1,6 +1,12 @@
 # Goal: improve quad remeshing on scans and CAD parts
 
-## Goal prompt (five items evaluated 2026-12-30)
+## Goal prompt (five items completed 2026-12-30)
+
+Verified through `6bfc6b9`. The 732 small cuts retained all 475 baseline
+passes and gained 99, with 65 gaps remaining against a target below 80.
+CAD passes rose from 3 to 5 with all 11 valid results retained. All 15
+larger cuts passed after the follow-up. See the item results below for
+the expanded corpus, retry timings, Lean assumptions and remaining issues.
 
 Continue GeomLib from local baseline `6d3bd99`. Work through these five
 items in order. Record a reproducible baseline, changes, negative trials
@@ -1307,3 +1313,23 @@ all 30 runs. Quadric simplification before pairing, targeting triangle
 counts of 0.38, 0.44 and 0.50 times the requested quad count, met size
 on 15 of 18 runs. All 18 still failed both Jacobian checks after fitting.
 Kept neither change. CAD sizing and the 65 small gaps remain open.
+
+### Completion check — winding and handles
+
+Replayed the 12 original STL inputs with a temporary instrumented
+`quad_sweep --off-stdin --distance` linked to the strict build. All
+output hashes matched `sample-original.tsv`. Use `cad-repaired.tsv` for
+the three-pass baseline and `cad-fitted.tsv` for the five-pass result.
+For `patches-scaled.tsv`, include the cut triangle count in the case
+key because each source appears at five sizes.
+
+Split each output quad along diagonal 0–2. For each valid input and
+output, check that directed triangle edges are unique and that walking
+the incident triangles around each vertex gives one closed cycle. Group
+vertices by edge connectivity. For each component compare the sign of
+the signed volume and the genus computed as `1 - (2V - F)/4` for a
+closed triangulation. All 12 components across the 11 valid cases kept
+positive signed volume and the same genus. Row 0 has two components of
+genus one. Rows 1–10 each have one component with genus 2, 2, 4, 0, 11,
+0, 3, 2, 7 and 1 respectively. Row 11 still returns error 2. These
+checks do not exclude geometric self-intersections.
