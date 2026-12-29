@@ -10,6 +10,7 @@ let scene, camera, renderer, controls;
 let geomlib;
 let currentMesh = null;
 let currentProxy = null;
+let currentQuads = null; // quads that currentMesh was split from, if any
 let currentBVH = null;
 let currentPointCloud = null;
 let mainMeshGroup = null;
@@ -112,8 +113,9 @@ function createThreeMesh(geomlibMesh, color = 0x4CAF50, wireframe = false) {
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  if (normals.length) geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setIndex(Array.from(indices));
+  if (!normals.length) geometry.computeVertexNormals();
 
   const material = new THREE.MeshStandardMaterial({
     color: color,
@@ -127,9 +129,14 @@ function createThreeMesh(geomlibMesh, color = 0x4CAF50, wireframe = false) {
   return new THREE.Mesh(geometry, material);
 }
 
-function displayMesh(geomlibMesh, isProxy = false) {
-  if (isProxy) removeMeshGroup(proxyMeshGroup);
-  else removeMeshGroup(mainMeshGroup);
+// `quads` shows quad edges in place of the triangle wireframe.
+function displayMesh(geomlibMesh, isProxy = false, quads = null) {
+  if (isProxy) {
+    removeMeshGroup(proxyMeshGroup);
+  } else {
+    removeMeshGroup(mainMeshGroup);
+    currentQuads = quads;
+  }
 
   // Create mesh group
   const group = new THREE.Group();
@@ -139,7 +146,9 @@ function displayMesh(geomlibMesh, isProxy = false) {
   group.add(solidMesh);
 
   // Wireframe overlay
-  if (state.showWireframe) {
+  if (state.showWireframe && quads) {
+    drawQuadEdges(group, quads);
+  } else if (state.showWireframe) {
     const wireframeMesh = createThreeMesh(geomlibMesh, 0x000000, true);
     wireframeMesh.material.opacity = 0.3;
     wireframeMesh.material.transparent = true;
@@ -180,6 +189,24 @@ function colorComponents(mesh, labels) {
   mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   mesh.material.color.set(0xffffff);
   mesh.material.vertexColors = true;
+}
+
+function drawQuadEdges(group, quads) {
+  const { positions, quadIndices } = quads;
+  const edges = new Set();
+  const lines = [];
+  for (let i = 0; i < quadIndices.length; i++) {
+    const a = quadIndices[i];
+    const b = quadIndices[i % 4 === 3 ? i - 3 : i + 1];
+    const key = `${Math.min(a, b)},${Math.max(a, b)}`;
+    if (edges.has(key)) continue;
+    edges.add(key);
+    lines.push(a, b);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(lines);
+  group.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x000000 })));
 }
 
 function drawBoundaryLoops(group, vertices, loops) {
@@ -617,6 +644,46 @@ function setupEventHandlers() {
     console.log('Custom remeshing complete:', stats);
   });
 
+  document.getElementById('btn-remesh-quads').addEventListener('click', () => {
+    if (!currentMesh) {
+      alert('Create a mesh first!');
+      return;
+    }
+
+    // Shapes with a texture seam have double vertices there; join them first.
+    const welded = geomlib.weldVertices(currentMesh, 1e-5);
+    // The mean edge length, but small enough for about 400 quads: long thin triangles
+    // would otherwise turn a cylinder into a box.
+    const size = Math.min(geomlib.computeMeanEdgeLength(welded),
+                          Math.sqrt(welded.getSurfaceArea() / 400));
+    const quads = geomlib.quadrangulateField(welded, size);
+    welded.delete();
+    if (!quads.success) {
+      alert('Quad remeshing failed for this mesh.');
+      return;
+    }
+
+    // Split the quads so that the other operations still work on the result.
+    const triangles = [];
+    for (let i = 0; i < quads.quadIndices.length; i += 4) {
+      const [a, b, c, d] = quads.quadIndices.subarray(i, i + 4);
+      triangles.push(a, b, c, a, c, d);
+    }
+    currentMesh = geomlib.createMeshFromArrays(quads.positions, [], [], triangles);
+    clearProxy();
+    clearBVH();
+    displayMesh(currentMesh, false, quads);
+
+    document.getElementById('remeshing-stats').innerHTML = `
+      <strong>Quad Remeshing:</strong><br>
+      Quads: ${quads.quads}<br>
+      Vertices: ${quads.vertices}<br>
+      Boundary Edges: ${quads.boundaryEdges}<br>
+      Min Scaled Jacobian: ${quads.minScaledJacobian.toFixed(3)}<br>
+      Mean Scaled Jacobian: ${quads.meanScaledJacobian.toFixed(3)}
+    `;
+  });
+
   document.getElementById('remesh-length-slider').addEventListener('input', (e) => {
     document.getElementById('remesh-length-value').textContent = e.target.value;
   });
@@ -624,18 +691,18 @@ function setupEventHandlers() {
   // Display options
   document.getElementById('chk-wireframe').addEventListener('change', (e) => {
     state.showWireframe = e.target.checked;
-    if (currentMesh) displayMesh(currentMesh);
+    if (currentMesh) displayMesh(currentMesh, false, currentQuads);
     if (currentProxy) displayMesh(currentProxy, true);
   });
 
   document.getElementById('chk-components').addEventListener('change', (event) => {
     state.showComponents = event.target.checked;
-    if (currentMesh) displayMesh(currentMesh);
+    if (currentMesh) displayMesh(currentMesh, false, currentQuads);
   });
 
   document.getElementById('chk-boundaries').addEventListener('change', (event) => {
     state.showBoundaries = event.target.checked;
-    if (currentMesh) displayMesh(currentMesh);
+    if (currentMesh) displayMesh(currentMesh, false, currentQuads);
   });
 
   document.getElementById('chk-proxy').addEventListener('change', (e) => {
@@ -731,6 +798,7 @@ function clearMesh() {
     mainMeshGroup = null;
   }
   currentMesh = null;
+  currentQuads = null;
   document.getElementById('mesh-stats').innerHTML = '';
 }
 

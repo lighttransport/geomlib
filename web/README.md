@@ -182,6 +182,8 @@ splits 41 vertices and takes the mean diff from 2.23° to 0.002°.
 - **Build BVH**: Construct Bounding Volume Hierarchy for ray tracing
 - **Cast Random Rays**: Visualize ray tracing with random rays (green = hit, red = miss)
 - **Rebuild from SDF**: Extract the zero level set from a generated distance field
+- **Quad Remesh (Field-Aligned)**: Replace the mesh with quads that follow its shape; the
+  wireframe then shows the quads
 
 ### Visualization Options
 - **Wireframe**: Toggle wireframe overlay on meshes
