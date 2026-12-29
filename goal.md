@@ -1,10 +1,45 @@
-# Goal: point-cloud reconstruction that works, and a faster test loop
+# Goal: improve quad remeshing on scans and CAD parts
 
-This is the single live plan. Section 0 is the current goal (set 2026-12-22,
-budget 6 hours). Sections 1-5 record the finished quad-remeshing work and its
-measured negatives; section 6 holds the constraints, which apply to everything.
+## Active goal prompt (started 2026-12-30)
 
-## 0. Current goal (done 2026-12-22)
+Continue GeomLib from local baseline `6d3bd99`. Work through these five
+items in order. Record a reproducible baseline, changes, negative trials
+and remaining failures for each item. Commit each validated improvement
+locally. Hold all pushes.
+
+1. **Close more scan boundaries.** Classify the 164 GAP failures in
+   `patches-grid.tsv` by where the fit fails. Target fewer than 80 on the
+   same 732 patches, preserving the 475 existing passes. Handle irregular
+   turns and curved patches. Test odd boundary lengths separately with a
+   boundary split that makes the output rim even. Compare
+   corner loss, skew, coverage, size, Jacobians and topology per patch.
+2. **Improve CAD quality.** Preserve the 11 valid results and increase
+   strict passes from 3 of 12. Investigate feature-aware sizing, sliver
+   removal and constrained vertex moves. Check sharp-feature retention,
+   source distance, winding and handles. Keep invalid inputs explicit.
+3. **Expand validation.** Sample 512, 1024, 2048, 4096 and 8192 triangle
+   patches, intact scans and additional public mechanical CAD parts.
+   Record sources, licenses, sampling rules, bidirectional sampled surface
+   distance, peak memory, wall time and failures including timeouts.
+   Report artificial cuts and intact surfaces separately.
+4. **Reduce retry cost.** Profile unresolved searches. Measure projection
+   structure reuse and pruning against the same inputs, alternating old
+   and new binaries on the 72-patch sample. Report total and median CPU
+   time, quality changes and scaling on the larger cases.
+5. **Extend Lean coverage.** Model grid path closure, filling a simple
+   orthogonal polygon, Euler preservation and retry acceptance. State
+   assumptions and identify the C checks they correspond to. Verify the
+   changed modules and run `formal/check.sh`. Document any unproved link
+   between the model and the implementation.
+
+Keep the existing quality thresholds, pinned tests, C11 and wasm32
+support. Use at most eight workers, no new dependencies, and keep
+downloaded data and generated reports outside Git. Add small generated
+regressions. Check the 408 hole cases, 960 sweep rows, strict, BE and
+no-BE suites, ASan quadremesh groups and WebAssembly smoke checks after
+runtime changes. See section 6 for project constraints.
+
+## Previous goal: point-cloud reconstruction and test speed (done 2026-12-22)
 
 Make every method of `geomlib_reconstruct_surface` return a correct surface on
 clean input with default parameters, make normal estimation usable on 100,000
@@ -1080,3 +1115,32 @@ All 408 original hole measurements and 960 untimed sweep rows matched
 byte for byte. All four builds compiled without warnings. Strict, BE
 and no-BE each passed 268/268 tests. ASan passed all 25 quadremesh
 groups and WebAssembly passed 231 smoke checks.
+
+### Item 1 investigation — remaining scan gaps (2026-12-30)
+
+Replayed all 164 GAP rows from `patches-grid.tsv` through a temporary
+instrumented build of `6d3bd99`. Every output hash matched. All input
+rims were even (30–46 edges). In a triangulated manifold, 3F equals
+twice the number of interior edges plus the boundary count, so a
+128-face single-loop patch cannot exercise the odd-rim case.
+
+Classify by the furthest check reached by any candidate, counting each
+patch once. These are search outcomes, not proofs of infeasibility.
+
+| Last rejection | Patches |
+|---|---:|
+| Inconsistent facing in the single planar chart | 30 |
+| No closed path survived the bounded grid search | 40 |
+| Poor corner with three fixed rim positions | 62 |
+| Reversed quad diagonal normal | 4 |
+| Mesh validation, topology or Jacobian limits | 10 |
+| Coverage | 12 |
+| After choosing a fill and relaxing the interior | 6 |
+
+Three independent runs starting the rim at floor(kB/4) for k = 1, 2, 3
+and B boundary edges passed on 20, 17 and 17 of the misses respectively,
+35 distinct patches in total. Even selecting the best run per patch leaves
+129 gaps. The trials used only the failing subset. No runtime change was
+adopted. Next, test whether rejecting impossible fixed corners while
+expanding paths preserves useful alternatives within the beam, then
+compare against a bounded restart on the full corpus.
