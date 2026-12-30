@@ -514,6 +514,86 @@ static int field_solve(const geomlib_spmat *a, const double *b, double *x,
     return GEOMLIB_SPARSE_SUCCESS;
 }
 
+static int orient_neighbor_cmp(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Assemble directly in CSR after boundary seeding has used the original
+ * neighbor order. Each distinct neighbor contributes two columns per row.
+ * The adjacency lists contain one occurrence per incident triangle, so
+ * repeated edges must retain their multiplicity in both blocks. */
+static int orient_matrix(geomlib_vertex_adjacency *adj, size_t n, const geomlib_vec3 *pos,
+                         const geomlib_vec3 *nrm, const geomlib_vec3 *t1s, const geomlib_vec3 *t2s,
+                         const float *pull, geomlib_spmat *a)
+{
+    size_t nnz = 0;
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t *nb = adj->neighbors[i];
+        size_t count = adj->neighbor_counts[i], distinct = 0;
+        if (count > 1) qsort(nb, count, sizeof(*nb), orient_neighbor_cmp);
+        size_t degree = 0;
+        for (size_t k = 0; k < count; ++k) {
+            if (nb[k] == i) continue;
+            if (!degree || nb[k] != nb[degree - 1]) ++distinct;
+            nb[degree++] = nb[k];
+        }
+        adj->neighbor_counts[i] = (uint32_t)degree;
+        adj->face_counts[i] = (uint32_t)distinct;
+        if (nnz > SIZE_MAX / sizeof(double) - 2 ||
+            distinct > (SIZE_MAX / sizeof(double) - nnz - 2) / 4) return GEOMLIB_MESH_ERROR_MEMORY;
+        nnz += 2 + 4 * distinct;
+    }
+    *a = geomlib_spmat_create(2 * n, 2 * n, nnz);
+    if (!a->rowptr) return GEOMLIB_MESH_ERROR_MEMORY;
+
+    size_t at = 0;
+    for (size_t i = 0; i < n; ++i) {
+        size_t width = 2 * (size_t)adj->face_counts[i] + 1;
+        a->rowptr[2 * i] = at;
+        a->rowptr[2 * i + 1] = at + width;
+        at += 2 * width;
+        /* Reuse the no-longer-needed face counts as row cursors. */
+        adj->face_counts[i] = 0;
+    }
+    a->rowptr[2 * n] = at;
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t *nb = adj->neighbors[i];
+        size_t count = adj->neighbor_counts[i];
+        double diag = (double)count + (0.05 + (double)pull[i]);
+        size_t off = adj->face_counts[i]++;
+        for (size_t r = 2*i; r <= 2*i+1; ++r) {
+            size_t p = a->rowptr[r] + off;
+            a->colidx[p] = (uint32_t)r;
+            a->values[p] = diag;
+        }
+        /* Lower columns already arrived from earlier vertices. Emit
+         * the upper block and its transpose together in column order. */
+        for (size_t k = 0; k < count;) {
+            uint32_t j = nb[k++];
+            if (j <= i) continue;
+            float angle = transport_angle(nrm, t1s, t2s, pos, (uint32_t)i, j);
+            double c = cosf(4.0f * angle), s = sinf(4.0f * angle);
+            double cc = c, ss = s;
+            while (k < count && nb[k] == j) { cc += c; ss += s; ++k; }
+            size_t u = adj->face_counts[i], v = adj->face_counts[j];
+            adj->face_counts[i] += 2;
+            adj->face_counts[j] += 2;
+            for (size_t r = 0; r < 2; ++r) {
+                for (size_t t = 0; t < 2; ++t) {
+                    size_t p = a->rowptr[2*i+r] + u + t;
+                    size_t q = a->rowptr[2*j+t] + v + r;
+                    a->colidx[p] = 2*j + (uint32_t)t;
+                    a->colidx[q] = (uint32_t)(2*i+r);
+                    a->values[p] = a->values[q] = r == t ? -cc : r == 0 ? ss : -ss;
+                }
+            }
+        }
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
                                        geomlib_orientation_field *out,
                                        int direct)
@@ -522,8 +602,6 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     geomlib_vec3 *nrm = NULL, *t1s = NULL, *t2s = NULL;
     float *theta = NULL, *seed = NULL, *pull = NULL;
     uint8_t *isb = NULL;
-    uint32_t *ea = NULL, *eb = NULL;
-    size_t ne = 0;
     geomlib_vertex_adjacency adj = {0};
     geomlib_vec3 *hint;
     double unit;
@@ -583,26 +661,6 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     }
     for (i = 0; i < V; ++i) theta[i] = seed[i];
 
-    /* Edge list (i < j). */
-    for (i = 0; i < V; ++i) ne += adj.neighbor_counts[i];
-    ne /= 2;
-    ea = (uint32_t *)malloc((ne ? ne : 1) * sizeof(uint32_t));
-    eb = (uint32_t *)malloc((ne ? ne : 1) * sizeof(uint32_t));
-    if (!ea || !eb) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
-    {
-        size_t m = 0;
-        for (i = 0; i < V; ++i) {
-            size_t k;
-            for (k = 0; k < adj.neighbor_counts[i]; ++k) {
-                uint32_t nb = adj.neighbors[i][k];
-                if (i < nb) { ea[m] = (uint32_t)i; eb[m] = nb; ++m; }
-            }
-        }
-        /* A triangle that repeats a vertex lists it as its own neighbor, so
-         * fewer edges than half the neighbor count are stored. */
-        ne = m;
-    }
-
     /* Smooth the field in the complex representation psi = exp(i 4 theta),
      * where the 90-degree ambiguity is gone and smoothness is linear:
      *
@@ -614,62 +672,20 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
     {
         geomlib_spmat A = {0};
         geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
-        uint32_t *rows = NULL, *cols = NULL;
-        double *vals = NULL, *rhs = NULL, *x = NULL;
-        size_t nnz = 0, cap = 0, k;
-        float *cr = (float *)malloc((ne ? ne : 1) * sizeof(float));
-        float *ci = (float *)malloc((ne ? ne : 1) * sizeof(float));
-        if (!cr || !ci) { free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
-        for (k = 0; k < ne; ++k) {
-            float dab = transport_angle(nrm, t1s, t2s, mesh->vertices, ea[k], eb[k]);
-            cr[k] = cosf(4.0f * dab);
-            ci[k] = sinf(4.0f * dab);
-        }
-        /* 12 entries per edge and 2 per vertex. The frames take 36 bytes per vertex,
-         * so 2 * V is in range. */
-        if (ne <= (SIZE_MAX / sizeof(double) - 2 * V) / 12) {
-            cap = 12 * ne + 2 * V;
-            rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
-            cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
-            vals = (double *)malloc(cap * sizeof(double));
-            rhs = (double *)calloc(2 * V, sizeof(double));
-            x = (double *)calloc(2 * V, sizeof(double));
-        }
-        if (!rows || !cols || !vals || !rhs || !x) {
-            free(cr); free(ci); rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup;
-        }
-#define ORIENT_PUSH(r, c, val)                                                   \
-        do { rows[nnz] = (r); cols[nnz] = (c); vals[nnz] = (val); ++nnz; } while (0)
-        for (k = 0; k < ne; ++k) {
-            uint32_t a = ea[k], b = eb[k];
-            double c = cr[k], s = ci[k];
-            /* R maps a's frame to b's: blocks a-a, b-b (+1) and the
-             * off-diagonal -R^T / -R. */
-            ORIENT_PUSH(2 * a, 2 * a, 1.0);
-            ORIENT_PUSH(2 * a + 1, 2 * a + 1, 1.0);
-            ORIENT_PUSH(2 * b, 2 * b, 1.0);
-            ORIENT_PUSH(2 * b + 1, 2 * b + 1, 1.0);
-            ORIENT_PUSH(2 * b, 2 * a, -c);
-            ORIENT_PUSH(2 * b, 2 * a + 1, -s);
-            ORIENT_PUSH(2 * b + 1, 2 * a, s);
-            ORIENT_PUSH(2 * b + 1, 2 * a + 1, -c);
-            ORIENT_PUSH(2 * a, 2 * b, -c);
-            ORIENT_PUSH(2 * a, 2 * b + 1, s);
-            ORIENT_PUSH(2 * a + 1, 2 * b, -s);
-            ORIENT_PUSH(2 * a + 1, 2 * b + 1, -c);
-        }
+        double *rhs = NULL, *x = NULL;
+        rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+        geomlib_vertex_adjacency_free(&adj);
+        free(nrm); nrm = NULL;
+        free(isb); isb = NULL;
+        rhs = (double *)malloc(2 * V * sizeof(double));
+        x = (double *)calloc(2 * V, sizeof(double));
+        if (!rhs || !x) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
         for (i = 0; i < V; ++i) {
             double mu = 0.05 + (double)pull[i];
-            ORIENT_PUSH(2 * i, 2 * i, mu);
-            ORIENT_PUSH(2 * i + 1, 2 * i + 1, mu);
             rhs[2 * i] = mu * cos(4.0 * (double)seed[i]);
             rhs[2 * i + 1] = mu * sin(4.0 * (double)seed[i]);
         }
-#undef ORIENT_PUSH
-        free(cr);
-        free(ci);
-        rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, 2 * V, 2 * V, &A);
-        if (rc != GEOMLIB_SPARSE_SUCCESS) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
         sp.tolerance = 1e-6;
         /* Power iteration psi <- normalize((Lc + mu)^-1 mu psi). It converges
          * to the smoothest unit field allowed by the connection, i.e. the
@@ -720,7 +736,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
         rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
 orient_cleanup:
         geomlib_spmat_free(&A);
-        free(rows); free(cols); free(vals); free(rhs); free(x);
+        free(rhs); free(x);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
 
@@ -734,7 +750,7 @@ orient_cleanup:
 done:
     if (adj.neighbor_counts) geomlib_vertex_adjacency_free(&adj);
     free(nrm); free(t1s); free(t2s); free(theta); free(seed); free(pull);
-    free(isb); free(ea); free(eb);
+    free(isb);
     return rc;
 }
 
