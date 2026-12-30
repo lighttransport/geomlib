@@ -28,9 +28,9 @@ typedef struct {
 /* Factor a symmetric positive-definite CSR matrix (both triangles stored).
  * Returns GEOMLIB_SPARSE_ERROR_INVALID when a pivot is not safely positive.
  * `out` is only valid, and only needs freeing, on success. */
-int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
+int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out, const double *coords);
 /* Both triangles share a CSR pattern for real and imaginary parts. */
-int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out);
+int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out, const double *coords);
 /* Solve A x = b. b and x may alias. */
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x);
 /* Diagonal of the inverse of A, for about the cost of the factorization. */

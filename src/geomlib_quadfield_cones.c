@@ -158,7 +158,7 @@ static int cones_factor(const geomlib_trimesh *m, const double *w, fq_cone_solve
             }
         }
     if (iterative) s->mg = geomlib_mg_take(&a, NULL);
-    if (!s->mg) s->ready = geomlib_chol_factor(&a, &s->chol) == GEOMLIB_SPARSE_SUCCESS;
+    if (!s->mg) s->ready = geomlib_chol_factor(&a, &s->chol, NULL) == GEOMLIB_SPARSE_SUCCESS;
     geomlib_spmat_free(&a);
     s->n = n;
     return s->ready || s->mg ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;

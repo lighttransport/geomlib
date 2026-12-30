@@ -508,7 +508,7 @@ static int field_solve(const geomlib_spmat *a, const double *b, double *x,
     if (!*factored) {
         int rc = geomlib_solve_cg_sparse_ws(a, b, x, sp, ws);
         if (rc == GEOMLIB_SPARSE_SUCCESS || rc == GEOMLIB_SPARSE_ERROR_MEMORY) return rc;
-        rc = geomlib_chol_factor(a, chol);
+        rc = geomlib_chol_factor(a, chol, NULL);
         if (rc != GEOMLIB_SPARSE_SUCCESS) return rc;
         *factored = 1;
     }
@@ -702,6 +702,9 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         geomlib_mg *mg = NULL;
         int factored = 0;
         double *imag = NULL;
+        double *coords = NULL;
+        coords = (double *)malloc(3 * V * sizeof(double));
+        if (coords) for (i = 0; i < V; ++i) { coords[3*i] = mesh->vertices[i].x; coords[3*i+1] = mesh->vertices[i].y; coords[3*i+2] = mesh->vertices[i].z; }
         timespec_get(&_ta, TIME_UTC);
         rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A, packed ? &imag : NULL);
         timespec_get(&_tb, TIME_UTC);
@@ -730,7 +733,7 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         if (packed) {
             timespec_get(&_ta, TIME_UTC);
             if (geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
-            if (!mg) factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            if (!mg) factored = geomlib_chol_factor_hermitian(&A, imag, &chol, getenv("FQ_CHOL_SPATIAL") ? coords : NULL) == GEOMLIB_SPARSE_SUCCESS;
             timespec_get(&_tb, TIME_UTC);
             _t_factor += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
             free(imag);
@@ -763,7 +766,7 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
              * serves every step. */
             if (direct && !mg && !factored) {
                 timespec_get(&_ta, TIME_UTC);
-                factored = geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
+                factored = geomlib_chol_factor(&A, &chol, getenv("FQ_CHOL_SPATIAL") ? coords : NULL) == GEOMLIB_SPARSE_SUCCESS;
                 timespec_get(&_tb, TIME_UTC);
                 _t_factor += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
             }
@@ -823,6 +826,7 @@ orient_cleanup:
         geomlib_mg_free(mg);
         if (factored) geomlib_chol_free(&chol);
         geomlib_spmat_free(&A);
+        free(coords);
         free(rhs); free(x);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
@@ -1363,7 +1367,7 @@ static int orient_lift_solve(const geomlib_spmat *a, const double *b, double *x,
 {
     geomlib_cg_workspace ws = {0};
     geomlib_chol chol;
-    int factored = direct && geomlib_chol_factor(a, &chol) == GEOMLIB_SPARSE_SUCCESS;
+    int factored = direct && geomlib_chol_factor(a, &chol, NULL) == GEOMLIB_SPARSE_SUCCESS;
     int rc = field_solve(a, b, x, sp, &ws, &chol, &factored);
     geomlib_cg_workspace_free(&ws);
     if (factored) geomlib_chol_free(&chol);

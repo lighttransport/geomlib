@@ -1752,3 +1752,10 @@ Fumane index 12: orientation wall 21.29 -> 17.11 s, total 73.01 -> 66.47 s,
 peak unchanged ~795 MiB, hash unchanged 211a24e2d4ae2898, quality unchanged.
 Full strict suite 268/268 passed. Added FQ_PROFILE orientation timing and
 FQ_ORIENT_DUMP operator/RHS capture.
+
+### 2026-12-31: spatial nested dissection experiment (negative)
+
+Prototype coordinate-bisection ordering in `chol_order_spatial`, gated by
+`FQ_CHOL_SPATIAL=1`. On Fumane index 12 it increased factor entries from
+32.0 M to 77.2 M and orientation wall from 17.1 to 59.1 s. Hash unchanged.
+Not viable as implemented; kept behind the flag for further work.
