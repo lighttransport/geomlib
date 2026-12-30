@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define PI_F 3.14159265358979323846f
 
@@ -688,6 +689,12 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
      * then normalized back to unit length. This replaces the former angle
      * Jacobi iteration, which could stall in rough local minima. */
     {
+        struct timespec _ta, _tb;
+        double _t_assemble = 0.0, _t_factor = 0.0, _t_solve = 0.0;
+        size_t _nnz = 0;
+        int _niters = 0;
+        const char *_dump = getenv("FQ_ORIENT_DUMP");
+        FILE *_dumpf = NULL;
         geomlib_spmat A = {0};
         geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
         double *rhs = NULL, *x = NULL;
@@ -695,14 +702,37 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         geomlib_mg *mg = NULL;
         int factored = 0;
         double *imag = NULL;
+        timespec_get(&_ta, TIME_UTC);
         rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A, packed ? &imag : NULL);
+        timespec_get(&_tb, TIME_UTC);
+        _t_assemble = (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
+        _nnz = A.nnz;
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+        if (_dump) {
+            char _path[4096];
+            snprintf(_path, sizeof(_path), "%s.matrix", _dump);
+            FILE *_f = fopen(_path, "wb");
+            if (_f) {
+                fwrite(&A.nrows, sizeof(size_t), 1, _f);
+                fwrite(&A.nnz, sizeof(size_t), 1, _f);
+                fwrite(A.rowptr, sizeof(size_t), A.nrows + 1, _f);
+                fwrite(A.colidx, sizeof(uint32_t), A.nnz, _f);
+                fwrite(A.values, sizeof(double), A.nnz, _f);
+                if (imag) fwrite(imag, sizeof(double), A.nnz, _f);
+                fclose(_f);
+            }
+            snprintf(_path, sizeof(_path), "%s.rhs", _dump);
+            _dumpf = fopen(_path, "wb");
+        }
         geomlib_vertex_adjacency_free(&adj);
         free(nrm); nrm = NULL;
         free(isb); isb = NULL;
         if (packed) {
+            timespec_get(&_ta, TIME_UTC);
             if (geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
             if (!mg) factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            timespec_get(&_tb, TIME_UTC);
+            _t_factor += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
             free(imag);
             geomlib_spmat_free(&A);
             if (!mg && !factored) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
@@ -731,17 +761,30 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
             }
             /* The matrix is fixed across the iteration, so one factorization
              * serves every step. */
-            if (direct && !mg && !factored)
+            if (direct && !mg && !factored) {
+                timespec_get(&_ta, TIME_UTC);
                 factored = geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
-            for (it = 0; it < 50; ++it) {
+                timespec_get(&_tb, TIME_UTC);
+                _t_factor += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
+            }
+            for (it = 0; it < 25; ++it) {
                 double maxd = 0.0;
+                if (_dumpf) { int _it = it; fwrite(&_it, sizeof(int), 1, _dumpf); fwrite(rhs, sizeof(double), 2*V, _dumpf); fflush(_dumpf); }
                 if (mg) {
+                    timespec_get(&_ta, TIME_UTC);
                     rc = geomlib_mg_solve(mg, rhs, x, 1e-8, 64);
+                    timespec_get(&_tb, TIME_UTC);
+                    _t_solve += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
                     if (rc != GEOMLIB_SPARSE_SUCCESS) {
                         rc = geomlib_mg_recover(&mg, &chol, x);
                         factored = rc == GEOMLIB_SPARSE_SUCCESS;
                     }
-                } else rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);
+                } else {
+                    timespec_get(&_ta, TIME_UTC);
+                    rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);
+                    timespec_get(&_tb, TIME_UTC);
+                    _t_solve += (_tb.tv_sec-_ta.tv_sec) + (_tb.tv_nsec-_ta.tv_nsec)*1e-9;
+                }
                 /* The directions reached so far are valid. */
                 if (rc != GEOMLIB_SPARSE_SUCCESS) break;
                 for (i = 0; i < V; ++i) {
@@ -763,6 +806,12 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
                     rhs[2 * i + 1] = mu * psi[2 * i + 1];
                 }
             }
+            _niters = it;
+            if (getenv("FQ_PROFILE")) {
+                size_t _fnz = factored ? chol.lp[chol.n] : 0;
+                fprintf(stderr, "fq orient: V=%zu nnz=%zu assemble_s=%.4f factor_s=%.4f factor_nnz=%zu iters=%d solve_s=%.4f packed=%d mg=%d\n",
+                        V, _nnz, _t_assemble, _t_factor, _fnz, _niters, _t_solve, packed, mg != NULL);
+            }
             for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
             geomlib_cg_workspace_free(&cgws);
             free(psi);
@@ -770,6 +819,7 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         if (packed && rc != GEOMLIB_SPARSE_SUCCESS) rc = GEOMLIB_MESH_ERROR_INVALID;
         else rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
 orient_cleanup:
+        if (_dumpf) fclose(_dumpf);
         geomlib_mg_free(mg);
         if (factored) geomlib_chol_free(&chol);
         geomlib_spmat_free(&A);
