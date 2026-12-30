@@ -26,8 +26,8 @@ typedef struct {
  * Returns GEOMLIB_SPARSE_ERROR_INVALID when a pivot is not safely positive.
  * `out` is only valid, and only needs freeing, on success. */
 int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
-/* Factor paired rotation blocks for solves only (no inverse diagonal). */
-int geomlib_chol_factor_pairs(const geomlib_spmat *a, geomlib_chol *out);
+/* Both triangles share a CSR pattern for real and imaginary parts. */
+int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out);
 /* Solve A x = b. b and x may alias. */
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x);
 /* Diagonal of the inverse of A, for about the cost of the factorization. */

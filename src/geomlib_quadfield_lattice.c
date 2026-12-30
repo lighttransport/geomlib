@@ -34,6 +34,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 /* Larger lattices only come from very noisy fields. */
 #define FQ_LATTICE_MAX_DIM 400
@@ -700,6 +703,37 @@ static int lattice_weights(fq_lattice_ctx *c)
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Even columns hold real parts and odd columns hold imaginary parts.
+ * Merge each sorted pair in place after summing duplicate contributions. */
+static int lattice_factor_complex(geomlib_spmat *a, geomlib_chol *chol)
+{
+    double *imag = (double *)malloc(a->nnz * sizeof(double));
+    size_t nz = 0;
+    if (!imag) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    for (size_t i = 0; i < a->nrows; ++i) {
+        size_t p = a->rowptr[i], end = a->rowptr[i + 1];
+        a->rowptr[i] = nz;
+        while (p < end) {
+            uint32_t j = a->colidx[p] / 2;
+            double re = 0, im = 0;
+            if (a->colidx[p] == 2 * j) re = a->values[p++];
+            if (p < end && a->colidx[p] == 2 * j + 1) im = a->values[p++];
+            a->colidx[nz] = j;
+            a->values[nz] = re;
+            imag[nz++] = im;
+        }
+    }
+    a->ncols = a->nrows;
+    a->rowptr[a->nrows] = a->nnz = nz;
+#if defined(__GLIBC__)
+    /* Release the large triplet sorting buffers before allocating L. */
+    malloc_trim(0);
+#endif
+    int rc = geomlib_chol_factor_hermitian(a, imag, chol);
+    free(imag);
+    return rc;
+}
+
 /* Harmonic map of every basis vector, and the two quadratic forms. */
 static int lattice_harmonic(fq_lattice_ctx *c)
 {
@@ -717,7 +751,11 @@ static int lattice_harmonic(fq_lattice_ctx *c)
      * most four off-diagonal entries per triangle corner. */
     if (N > SIZE_MAX / sizeof(double) || c->T > (SIZE_MAX / sizeof(double) - N) / 12)
         goto done;
-    size_t cap = N + 12 * c->T;
+    /* With no axis constraints every variable has both coordinates.
+     * A quarter turn then needs just one signed real or imaginary term. */
+    int packed = N >= 262144 && N == 2 * c->nvar;
+    size_t dim = packed ? N / 2 : N;
+    size_t cap = dim + (packed ? 6 : 12) * c->T;
     rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
     cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
     vals = (double *)malloc(cap * sizeof(double));
@@ -730,8 +768,9 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     c->s = (double *)calloc(c->n * c->n, sizeof(double));
     if (!rows || !cols || !vals || !rhs || !ledge || !lpos || !c->offs || !c->maps || !c->m || !c->s)
         goto done;
-    for (nnz = 0; nnz < N; ++nnz) {
-        rows[nnz] = cols[nnz] = (uint32_t)nnz;
+    for (nnz = 0; nnz < dim; ++nnz) {
+        rows[nnz] = (uint32_t)nnz;
+        cols[nnz] = (uint32_t)(packed ? 2 * nnz : nnz);
         vals[nnz] = 0.0;
     }
     for (v = 0; v < c->V; ++v) lpos[v] = UINT32_MAX;
@@ -743,6 +782,19 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             int a = c->var[p], b = c->var[q];
             double w = c->w[3 * t + (size_t)e];
             if (lpos[p] != UINT32_MAX || lpos[q] != UINT32_MAX) ledge[nl++] = 3 * t + (size_t)e;
+            if (packed) {
+                if (a >= 0) vals[a] += w;
+                if (b >= 0) vals[b] += w;
+                if (a >= 0 && b >= 0) {
+                    double x, y;
+                    lattice_rot(c->rot[q] - c->rot[p] + 4, 1.0, 0.0, &x, &y);
+                    uint32_t odd = y != 0.0;
+                    double g = -w * (odd ? y : x);
+                    rows[nnz] = (uint32_t)a; cols[nnz] = 2 * (uint32_t)b + odd; vals[nnz++] = g;
+                    rows[nnz] = (uint32_t)b; cols[nnz] = 2 * (uint32_t)a + odd; vals[nnz++] = odd ? -g : g;
+                }
+                continue;
+            }
             for (i = 0; i < 2; ++i) {
                 int da = a >= 0 ? c->dof[2 * (size_t)a + i] : -1, db = b >= 0 ? c->dof[2 * (size_t)b + i] : -1;
                 if (da >= 0) vals[da] += w;
@@ -770,12 +822,15 @@ static int lattice_harmonic(fq_lattice_ctx *c)
         }
     }
     if (N) {
-        if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, N, N, &A) != GEOMLIB_SPARSE_SUCCESS)
+        if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, dim, N, &A) != GEOMLIB_SPARSE_SUCCESS)
             goto done;
         free(rows); free(cols); free(vals);
         rows = cols = NULL; vals = NULL;
-        int status = geomlib_chol_factor(&A, &chol);
+        int status = packed ? lattice_factor_complex(&A, &chol) : geomlib_chol_factor(&A, &chol);
         geomlib_spmat_free(&A);
+#if defined(__GLIBC__)
+        if (packed) malloc_trim(0);
+#endif
         if (status != GEOMLIB_SPARSE_SUCCESS) {
             rc = GEOMLIB_MESH_ERROR_INVALID;
             goto done;

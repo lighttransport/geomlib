@@ -14,6 +14,7 @@
 
 #include "geomlib_cross_field_internal.h"
 #include "geomlib/geomlib_random.h"
+#include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_subdivision.h"
 #include "geomlib/geomlib_topology.h"
 
@@ -46,6 +47,33 @@
  * move must reach to be kept. */
 #define FQ_RIM_MIN_SEP 0.2
 static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad, int *changed);
+
+typedef struct {
+    geomlib_quadmesh *q;
+    const geomlib_accel *acc;
+    fq_rim *rim;
+    const geomlib_vec3 *sum;
+    const uint32_t *cnt;
+} part_projection;
+
+/* The face sums are complete. Each vertex now reads only its own sum
+ * and the shared surface index. Keep rim updates on the calling thread. */
+static void part_project_range(size_t begin, size_t end, unsigned thread_id, void *user)
+{
+    const part_projection *batch = (const part_projection *)user;
+    geomlib_quadmesh *q = batch->q;
+    const geomlib_accel *acc = batch->acc;
+    fq_rim *rim = batch->rim;
+    const geomlib_vec3 *sum = batch->sum;
+    const uint32_t *cnt = batch->cnt;
+    (void)thread_id;
+    for (size_t i = begin; i < end; ++i) {
+        if (!cnt[i] || (rim && rim->fixed[i])) continue;
+        q->vertices[i] = geomlib_vec3_mul(sum[i], 1.0f / (float)cnt[i]);
+        if (rim && rim->at[i] != SIZE_MAX) geomlib_fq_rim_project(rim, i, &q->vertices[i]);
+        else geomlib_qm_project_vertex(&q->vertices[i], acc);
+    }
+}
 
 /* Move every vertex to the mean of the squares fitted to its quads. The best
  * square of a quad has its center and the mean of its half diagonals, each
@@ -84,12 +112,11 @@ static int part_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
             sum[f[3]] = geomlib_vec3_add(sum[f[3]], geomlib_vec3_sub(c, r));
             for (k = 0; k < 4; ++k) ++cnt[f[k]];
         }
-        for (i = 0; i < n; ++i) {
-            if (!cnt[i] || (rim && rim->fixed[i])) continue;
-            q->vertices[i] = geomlib_vec3_mul(sum[i], 1.0f / (float)cnt[i]);
-            if (rim && rim->at[i] != SIZE_MAX) geomlib_fq_rim_project(rim, i, &q->vertices[i]);
-            else geomlib_qm_project_vertex(&q->vertices[i], acc);
-        }
+        part_projection batch = {q, acc, rim, sum, cnt};
+        if (!rim && n >= 65536)
+            geomlib_parallel_for(n, 1024, 8, part_project_range, &batch);
+        else
+            part_project_range(0, n, 0, &batch);
     }
     free(sum); free(cnt);
     return GEOMLIB_MESH_SUCCESS;

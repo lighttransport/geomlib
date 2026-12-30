@@ -521,13 +521,14 @@ static int orient_neighbor_cmp(const void *a, const void *b)
 }
 
 /* Assemble directly in CSR after boundary seeding has used the original
- * neighbor order. Each distinct neighbor contributes two columns per row.
+ * neighbor order. Use one complex entry or a real 2x2 block per neighbor.
  * The adjacency lists contain one occurrence per incident triangle, so
  * repeated edges must retain their multiplicity in both blocks. */
 static int orient_matrix(geomlib_vertex_adjacency *adj, size_t n, const geomlib_vec3 *pos,
                          const geomlib_vec3 *nrm, const geomlib_vec3 *t1s, const geomlib_vec3 *t2s,
-                         const float *pull, geomlib_spmat *a)
+                         const float *pull, geomlib_spmat *a, double **imag)
 {
+    const size_t stride = imag ? 1 : 2;
     size_t nnz = 0;
     for (size_t i = 0; i < n; ++i) {
         uint32_t *nb = adj->neighbors[i];
@@ -541,29 +542,35 @@ static int orient_matrix(geomlib_vertex_adjacency *adj, size_t n, const geomlib_
         }
         adj->neighbor_counts[i] = (uint32_t)degree;
         adj->face_counts[i] = (uint32_t)distinct;
-        if (nnz > SIZE_MAX / sizeof(double) - 2 ||
-            distinct > (SIZE_MAX / sizeof(double) - nnz - 2) / 4) return GEOMLIB_MESH_ERROR_MEMORY;
-        nnz += 2 + 4 * distinct;
+        if (nnz > SIZE_MAX / sizeof(double) - stride ||
+            distinct > (SIZE_MAX / sizeof(double) - nnz - stride) / (stride * stride))
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        nnz += stride + stride * stride * distinct;
     }
-    *a = geomlib_spmat_create(2 * n, 2 * n, nnz);
+    *a = geomlib_spmat_create(stride * n, stride * n, nnz);
     if (!a->rowptr) return GEOMLIB_MESH_ERROR_MEMORY;
+    if (imag) {
+        *imag = (double *)calloc(nnz, sizeof(double));
+        if (!*imag) { geomlib_spmat_free(a); return GEOMLIB_MESH_ERROR_MEMORY; }
+    }
 
     size_t at = 0;
     for (size_t i = 0; i < n; ++i) {
-        size_t width = 2 * (size_t)adj->face_counts[i] + 1;
-        a->rowptr[2 * i] = at;
-        a->rowptr[2 * i + 1] = at + width;
-        at += 2 * width;
+        size_t width = stride * adj->face_counts[i] + 1;
+        for (size_t r = 0; r < stride; ++r) {
+            a->rowptr[stride * i + r] = at;
+            at += width;
+        }
         /* Reuse the no-longer-needed face counts as row cursors. */
         adj->face_counts[i] = 0;
     }
-    a->rowptr[2 * n] = at;
+    a->rowptr[stride * n] = at;
     for (size_t i = 0; i < n; ++i) {
         const uint32_t *nb = adj->neighbors[i];
         size_t count = adj->neighbor_counts[i];
         double diag = (double)count + (0.05 + (double)pull[i]);
         size_t off = adj->face_counts[i]++;
-        for (size_t r = 2*i; r <= 2*i+1; ++r) {
+        for (size_t r = stride * i; r < stride * (i + 1); ++r) {
             size_t p = a->rowptr[r] + off;
             a->colidx[p] = (uint32_t)r;
             a->values[p] = diag;
@@ -578,6 +585,17 @@ static int orient_matrix(geomlib_vertex_adjacency *adj, size_t n, const geomlib_
             double cc = c, ss = s;
             while (k < count && nb[k] == j) { cc += c; ss += s; ++k; }
             size_t u = adj->face_counts[i], v = adj->face_counts[j];
+            if (imag) {
+                size_t p = a->rowptr[i] + u, q = a->rowptr[j] + v;
+                a->colidx[p] = j;
+                a->colidx[q] = (uint32_t)i;
+                a->values[p] = a->values[q] = -cc;
+                (*imag)[p] = -ss;
+                (*imag)[q] = ss;
+                ++adj->face_counts[i];
+                ++adj->face_counts[j];
+                continue;
+            }
             adj->face_counts[i] += 2;
             adj->face_counts[j] += 2;
             for (size_t r = 0; r < 2; ++r) {
@@ -594,9 +612,8 @@ static int orient_matrix(geomlib_vertex_adjacency *adj, size_t n, const geomlib_
     return GEOMLIB_MESH_SUCCESS;
 }
 
-int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
-                                       geomlib_orientation_field *out,
-                                       int direct)
+static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_field *out,
+                             int direct, int packed)
 {
     size_t V, i;
     geomlib_vec3 *nrm = NULL, *t1s = NULL, *t2s = NULL;
@@ -673,11 +690,20 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
         geomlib_spmat A = {0};
         geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
         double *rhs = NULL, *x = NULL;
-        rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A);
+        geomlib_chol chol;
+        int factored = 0;
+        double *imag = NULL;
+        rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A, packed ? &imag : NULL);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         geomlib_vertex_adjacency_free(&adj);
         free(nrm); nrm = NULL;
         free(isb); isb = NULL;
+        if (packed) {
+            factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            free(imag);
+            geomlib_spmat_free(&A);
+            if (!factored) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
+        }
         rhs = (double *)malloc(2 * V * sizeof(double));
         x = (double *)calloc(2 * V, sizeof(double));
         if (!rhs || !x) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
@@ -693,8 +719,7 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
         {
             double *psi = (double *)malloc(2 * V * sizeof(double));
             geomlib_cg_workspace cgws;
-            geomlib_chol chol;
-            int it, factored;
+            int it;
             memset(&cgws, 0, sizeof(cgws));
             if (!psi) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto orient_cleanup; }
             for (i = 0; i < V; ++i) {
@@ -703,10 +728,6 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             }
             /* The matrix is fixed across the iteration, so one factorization
              * serves every step. */
-            /* On large systems pack the two coordinates of each rotation
-             * into one complex unknown. Keep the real and CG fallbacks. */
-            factored = direct && V >= 4096 &&
-                       geomlib_chol_factor_pairs(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             if (direct && !factored)
                 factored = geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             for (it = 0; it < 50; ++it) {
@@ -735,11 +756,11 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             }
             for (i = 0; i < V; ++i) theta[i] = 0.25f * atan2f((float)psi[2 * i + 1], (float)psi[2 * i]);
             geomlib_cg_workspace_free(&cgws);
-            if (factored) geomlib_chol_free(&chol);
             free(psi);
         }
         rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
 orient_cleanup:
+        if (factored) geomlib_chol_free(&chol);
         geomlib_spmat_free(&A);
         free(rhs); free(x);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -757,6 +778,18 @@ done:
     free(nrm); free(t1s); free(t2s); free(theta); free(seed); free(pull);
     free(isb);
     return rc;
+}
+
+int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
+                                       geomlib_orientation_field *out,
+                                       int direct)
+{
+    /* Avoid keeping a second, real matrix during factorization. Rebuild
+     * it only when the packed solve fails, preserving the CG fallback. */
+    if (direct && mesh && mesh->vertex_count >= 4096 &&
+        orientation_field(mesh, out, direct, 1) == GEOMLIB_MESH_SUCCESS)
+        return GEOMLIB_MESH_SUCCESS;
+    return orientation_field(mesh, out, direct, 0);
 }
 
 /* ---------------------------------------------------------------------------

@@ -1626,3 +1626,45 @@ on the same 1,035,026-triangle OFF input with `--off-stdin`. The baseline
 392,454 quads, zero triangles, Euler characteristic 2 and no boundary
 edges. These are single runs on this scan. The earlier 205.74-second
 measurement used a different load and is excluded from the speedup.
+
+### Packed orientation and lattice systems on the intact scan
+
+Assemble the orientation matrix directly in complex CSR and release it
+before power iteration. Rebuild the real system if the packed path fails.
+Use the same Hermitian solver for lattice maps with at least 262,144
+degrees of freedom when both coordinates of every variable are free.
+Each quarter turn contributes a signed real or imaginary coefficient.
+For at least 131,072 complex unknowns, reducing the dissection leaf
+size from 32 to 8 cut orientation factor entries from 33,511,049 to
+32,029,650. On glibc, returning freed assembly buffers to the OS reduced
+the measured process peak from 900,632 to 811,272 KiB in instrumented
+runs. Other allocators may retain more memory. Large projection passes
+use up to eight workers while face sums keep their original order.
+
+The earlier packed lattice experiment with 32-entry leaves reduced the
+minimum scaled Jacobian. With smaller leaves, the chosen map changed
+from 392,454 to 392,478 quads (target 392,544), hash 211a24e2d4ae2898.
+Both have Euler characteristic 2, eight irregular vertices, no boundary
+and no triangles. Minimum scaled Jacobian improved from 0.474 to 0.480,
+mean scaled Jacobian fell from 0.827 to 0.825, minimum corner Jacobian
+rose from 0.675223 to 0.853812 and minimum angle rose from 65 to 70 degrees.
+
+| Distance in input edge lengths | 6aa1a75 | Packed |
+| --- | ---: | ---: |
+| Input maximum | 1.113082 | 1.033509 |
+| Output maximum | 0.834641 | 0.798264 |
+| Input mean | 0.014096 | 0.014096 |
+| Output mean | 0.007438 | 0.007441 |
+| Crease maximum | 1.113082 | 0.927408 |
+| Crease mean | 0.190966 | 0.187704 |
+
+Strict, backend-enabled and backend-disabled builds each passed 268 tests.
+All 27 selected sanitizer tests and 231 WebAssembly checks passed. The
+408 and 960 generated comparisons, 732 scan patches, 12 CAD cases and
+15 larger samples matched the prior results excluding time and RSS.
+
+In sequential native runs under a 2 GiB address-space limit on Fumane
+index 12 (1,035,026 triangles, OFF via standard input, no distance pass),
+wall time including I/O fell from 111.62 to 73.05 seconds and peak RSS
+from 1,026,968 to 811,396 KiB. Process user time increased from 108.34
+to 111.45 seconds with parallel projection. These are single runs.

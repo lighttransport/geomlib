@@ -41,7 +41,7 @@ static size_t chol_bfs(const geomlib_spmat *a, const uint32_t *label, uint32_t l
 
 /* Nested dissection. perm[lo, hi) holds the vertices of a pending block; its
  * separator moves to the end of the range and the two halves are pushed. */
-static int chol_order(const geomlib_spmat *a, uint32_t *perm, uint32_t *twin)
+static int chol_order(const geomlib_spmat *a, uint32_t *perm, uint32_t *twin, size_t leaf)
 {
     size_t n = a->nrows, i, sp = 0;
     uint32_t *label = (uint32_t *)malloc(n * sizeof(uint32_t));
@@ -85,7 +85,7 @@ static int chol_order(const geomlib_spmat *a, uint32_t *perm, uint32_t *twin)
         lo = stack[2 * sp];
         hi = stack[2 * sp + 1];
         m = hi - lo;
-        if (m <= CHOL_LEAF) continue;
+        if (m <= leaf) continue;
         lab = next_label++;
         for (i = lo; i < hi; ++i) label[perm[i]] = lab;
 
@@ -322,7 +322,9 @@ static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol 
     if (!f.perm || !f.lp || !f.work || !inv || !parent || !anc || !mark ||
         !stack || !fill)
         goto done;
-    rc = chol_order(a, f.perm, inv);
+    /* Complex entries cost two doubles. Subdivide large systems further
+     * to limit fill and the number of distinct row indices. */
+    rc = chol_order(a, f.perm, inv, imag && n >= 131072 ? 8 : CHOL_LEAF);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
     rc = GEOMLIB_SPARSE_ERROR_MEMORY;
     for (i = 0; i < n; ++i) inv[f.perm[i]] = (uint32_t)i;
@@ -466,48 +468,10 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
     return chol_factor(a, NULL, out);
 }
 
-/* Validate and pack sorted CSR blocks [r -s; s r]. Missing entries
- * are zeros. A nonconforming block must use the ordinary real solver. */
-int geomlib_chol_factor_pairs(const geomlib_spmat *a, geomlib_chol *out)
+int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out)
 {
-    if (!a || !out || !a->rowptr || !a->colidx || !a->values || a->nrows >= CHOL_NONE ||
-        a->nnz != a->rowptr[a->nrows])
-        return GEOMLIB_SPARSE_ERROR_INVALID;
-    size_t n = a->nrows / 2, nz = 0;
-    int rc = GEOMLIB_SPARSE_ERROR_INVALID;
-    if (!n || 2 * n != a->nrows || a->ncols != a->nrows) return rc;
-    geomlib_spmat h = geomlib_spmat_create(n, n, a->nnz / 2);
-    double *imag = (double *)calloc(a->nnz / 2, sizeof(double));
-    if (!h.rowptr || !imag) {
-        rc = GEOMLIB_SPARSE_ERROR_MEMORY;
-        goto done;
-    }
-    for (size_t i = 0; i < n; ++i) {
-        size_t p = a->rowptr[2 * i], q = a->rowptr[2 * i + 1], end = a->rowptr[2 * i + 2];
-        size_t mid = q;
-        while (p < mid && q < end) {
-            uint32_t j = a->colidx[p] / 2;
-            double r = 0, s = 0, t = 0, u = 0;
-            if (a->colidx[q] / 2 != j || j >= n || nz >= h.nnz || (nz > h.rowptr[i] && h.colidx[nz - 1] >= j))
-                goto done;
-            if (a->colidx[p] == 2 * j) r = a->values[p++];
-            if (p < mid && a->colidx[p] == 2 * j + 1) s = -a->values[p++];
-            if (a->colidx[q] == 2 * j) t = a->values[q++];
-            if (q < end && a->colidx[q] == 2 * j + 1) u = a->values[q++];
-            if (r != u || s != t || (j == i && s != 0)) goto done;
-            h.colidx[nz] = j;
-            h.values[nz] = r;
-            imag[nz++] = s;
-        }
-        if (p != mid || q != end) goto done;
-        h.rowptr[i + 1] = nz;
-    }
-    h.nnz = nz;
-    rc = chol_factor(&h, imag, out);
-done:
-    geomlib_spmat_free(&h);
-    free(imag);
-    return rc;
+    if (!imag) return GEOMLIB_SPARSE_ERROR_INVALID;
+    return chol_factor(a, imag, out);
 }
 
 static void chol_solve_pairs(geomlib_chol *f, const double *b, double *x)

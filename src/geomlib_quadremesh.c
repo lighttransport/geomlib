@@ -24,6 +24,7 @@
 #include "geomlib_quad_internal.h"
 
 #include "geomlib/geomlib_accel.h"
+#include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_topology.h"
 #include "geomlib_premesh.h"
 
@@ -676,18 +677,37 @@ void geomlib_qm_project_vertex(geomlib_vec3 *v, const geomlib_accel *acc)
     }
 }
 
+typedef struct {
+    geomlib_quadmesh *qm;
+    const uint8_t *locked;
+    const geomlib_accel *acc;
+    size_t *hints;
+} qm_projection;
+
+static void qm_project_range(size_t begin, size_t end, unsigned thread_id, void *user)
+{
+    const qm_projection *batch = (const qm_projection *)user;
+    geomlib_vec3 *vertices = batch->qm->vertices;
+    (void)thread_id;
+    for (size_t i = begin; i < end; ++i) {
+        uint32_t hint;
+        geomlib_vec3 pt;
+        if (batch->locked && batch->locked[i]) continue;
+        hint = (uint32_t)batch->hints[i];
+        if (geomlib_accel_project_hint(batch->acc, vertices[i], &pt, &hint) && qm_finite_vec(pt))
+            vertices[i] = pt;
+        batch->hints[i] = hint;
+    }
+}
+
 static void qm_project_step(geomlib_quadmesh *qm, const uint8_t *locked,
                             const geomlib_accel *acc, size_t *hints)
 {
-    for (size_t i = 0; i < qm->vertex_count; ++i) {
-        uint32_t hint;
-        geomlib_vec3 pt;
-        if (locked && locked[i]) continue;
-        hint = (uint32_t)hints[i];
-        if (geomlib_accel_project_hint(acc, qm->vertices[i], &pt, &hint) && qm_finite_vec(pt))
-            qm->vertices[i] = pt;
-        hints[i] = hint;
-    }
+    qm_projection batch = {qm, locked, acc, hints};
+    if (qm->vertex_count >= 65536)
+        geomlib_parallel_for(qm->vertex_count, 1024, 8, qm_project_range, &batch);
+    else
+        qm_project_range(0, qm->vertex_count, 0, &batch);
 }
 
 void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,

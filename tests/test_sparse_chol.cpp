@@ -35,10 +35,11 @@ struct Triplets {
 };
 
 /* Relative max-norm residual over several right-hand sides, one factor. */
-static double worst_residual(const geomlib_spmat &a, bool paired = false)
+static double worst_residual(const geomlib_spmat &a, const geomlib_spmat *packed = nullptr,
+                             const double *imag = nullptr)
 {
     geomlib_chol f;
-    int rc = paired ? geomlib_chol_factor_pairs(&a, &f) : geomlib_chol_factor(&a, &f);
+    int rc = packed ? geomlib_chol_factor_hermitian(packed, imag, &f) : geomlib_chol_factor(&a, &f);
     if (rc != GEOMLIB_SPARSE_SUCCESS) return 1e300;
     size_t n = a.nrows;
     std::vector<double> b(n), x(n), ax(n);
@@ -80,13 +81,19 @@ int main()
     {
         /* A positive shift and conjugate edge blocks. Include pure
          * imaginary edges, dense tails and an incomplete final block. */
-        Triplets t;
+        Triplets t, real, imag;
         const size_t n = 91;
         for (size_t i = 0; i < n; ++i) {
+            real.add(i, i, 40.0);
+            imag.add(i, i, 0.0);
             t.add(2*i, 2*i, 40.0);
             t.add(2*i+1, 2*i+1, 40.0);
             for (size_t j = i + 1; j < n && j <= i + 9; ++j) {
                 double s = std::sin(double(i+j));
+                real.add(i, j, j == i + 1 ? 0.0 : -0.5);
+                real.add(j, i, j == i + 1 ? 0.0 : -0.5);
+                imag.add(i, j, s);
+                imag.add(j, i, -s);
                 if (j != i + 1) {
                     for (size_t r = 0; r < 2; ++r) {
                         t.add(2*i+r, 2*j+r, -0.5);
@@ -100,11 +107,14 @@ int main()
             }
         }
         geomlib_spmat a = t.build(2*n);
-        check(worst_residual(a, true) < 1e-12, "paired rotation residual and in-place solve");
-        a.values[0] += 1.0;
+        geomlib_spmat h = real.build(n), im = imag.build(n);
+        check(worst_residual(a, &h, im.values) < 1e-12, "packed rotation residual and in-place solve");
         geomlib_chol f = {};
-        check(geomlib_chol_factor_pairs(&a, &f) == GEOMLIB_SPARSE_ERROR_INVALID,
-              "unequal diagonal entries need the real solver");
+        check(geomlib_chol_factor_hermitian(&h, nullptr, &f) == GEOMLIB_SPARSE_ERROR_INVALID,
+              "missing imaginary array");
+        geomlib_spmat_free(&h);
+        geomlib_spmat_free(&im);
+        a.values[0] += 1.0;
         check(worst_residual(a) < 1e-12, "real solver still accepts unpaired matrix");
         geomlib_spmat_free(&a);
     }
