@@ -845,12 +845,25 @@ static void orient_matching(orient_conn *c, const float *theta)
     }
 }
 
+typedef struct orient_remainder {
+    double fraction;
+    uint32_t vertex;
+} orient_remainder;
+
+static int orient_remainder_cmp(const void *pa, const void *pb)
+{
+    const orient_remainder *a = (const orient_remainder *)pa;
+    const orient_remainder *b = (const orient_remainder *)pb;
+    if (a->fraction != b->fraction) return a->fraction > b->fraction ? -1 : 1;
+    return (a->vertex > b->vertex) - (a->vertex < b->vertex);
+}
+
 /* Recompute the index: r_v = K_v + H_v, then carry the 4*chi charge with a
  * largest-remainder rounding. */
 static void orient_round_index(orient_conn *c, int64_t expect)
 {
     size_t v, j;
-    double *frac = (double *)malloc((c->V ? c->V : 1) * sizeof(double));
+    orient_remainder *frac = (orient_remainder *)calloc(c->V ? c->V : 1, sizeof(*frac));
     int64_t sum = 0;
     if (!frac) return;
     for (v = 0; v < c->V; ++v) {
@@ -859,17 +872,23 @@ static void orient_round_index(orient_conn *c, int64_t expect)
         for (j = 0; j < c->cnt[v]; ++j) K += c->kdir[c->voff[v] + j];
         r = (double)K + c->holo[v];
         c->q[v] = (int32_t)floor(r);
-        frac[v] = r - (double)c->q[v];
+        frac[v].fraction = r - (double)c->q[v];
+        frac[v].vertex = (uint32_t)v;
         sum += c->q[v];
     }
     sum = expect - sum;
-    while (sum > 0) {
+    /* Repeated maxima cost O(V^2) on a noisy scan. Rank once, breaking
+     * equal remainders by the same first-vertex rule as the small case. */
+    if (sum > 16) {
+        qsort(frac, c->V, sizeof(*frac), orient_remainder_cmp);
+        for (v = 0; v < c->V && (int64_t)v < sum; ++v) ++c->q[frac[v].vertex];
+    } else while (sum > 0) {
         size_t best = 0;
         for (v = 1; v < c->V; ++v)
-            if (frac[v] > frac[best]) best = v;
-        if (frac[best] < 0.0) break;
+            if (frac[v].fraction > frac[best].fraction) best = v;
+        if (frac[best].fraction < 0.0) break;
         c->q[best] += 1;
-        frac[best] = -1.0;
+        frac[best].fraction = -1.0;
         --sum;
     }
     free(frac);
