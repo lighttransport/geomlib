@@ -674,12 +674,14 @@ static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_r
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Take the quads of the first good map, else of the best one. `work` and `bd` are only
- * needed for a surface with a boundary. Round 0 takes the maps without folds, round 1 the
+/* Take the quads of the first good map, else of the best one. For closed
+ * parts, work is the original projection surface and lazy_acc caches its
+ * index across attempts. Round 0 takes the maps without folds, round 1 the
  * others, except those that `seen` has unfolded. */
 static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, size_t np, fq_lattice *lat,
                          long long chi, double want, const geomlib_quadremesh_params *p, const geomlib_accel *acc,
-                         const geomlib_trimesh *work, const fq_boundary *bd, int first, int rounds, const fq_lattice *seen,
+                         geomlib_accel **lazy_acc, const geomlib_trimesh *work, const fq_boundary *bd,
+                         int first, int rounds, const fq_lattice *seen,
                          geomlib_quadmesh *out, double *score_out, int pin)
 {
     int rc = GEOMLIB_MESH_ERROR_INVALID, round, debug = getenv("FQ_DEBUG") != NULL;
@@ -749,7 +751,16 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
                 free(u);
             }
             if (prc == GEOMLIB_MESH_SUCCESS && bd) prc = part_polish_open(&q, p, acc, work, bd);
-            else if (prc == GEOMLIB_MESH_SUCCESS) prc = part_polish(&q, p, acc, NULL);
+            else if (prc == GEOMLIB_MESH_SUCCESS) {
+                /* The pullback workspace is gone before building the surface index. */
+                if (!*lazy_acc) *lazy_acc = geomlib_accel_create(work, GEOMLIB_ACCEL_BUILTIN);
+                if (!*lazy_acc) {
+                    free(moved);
+                    geomlib_quadmesh_free(&q);
+                    return GEOMLIB_MESH_ERROR_MEMORY;
+                }
+                prc = part_polish(&q, p, *lazy_acc, NULL);
+            }
             if (prc == GEOMLIB_MESH_SUCCESS) prc = geomlib_quadmesh_validate(&q, &st);
             if (prc == GEOMLIB_MESH_SUCCESS) {
                 double min_corner = 1.0;
@@ -846,13 +857,14 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
                                  FQ_PART_MAX_MAPS, potential, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     part_profile(&last, "lattice");
-    /* Projection only starts after the large sparse factors are gone.
-     * Keep the index on the original surface even if work was refined. */
-    if (!*acc) *acc = geomlib_accel_create(source, GEOMLIB_ACCEL_BUILTIN);
-    if (!*acc) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
-    part_profile(&last, "index");
-    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, *acc, NULL, NULL, 0, 2, NULL, out, score_out, 0);
-    part_profile(&last, "pullback_and_polish");
+    free(potential); potential = NULL;
+    free(alpha); alpha = NULL;
+    free(cones); cones = NULL;
+    free(seams); seams = NULL;
+    free(orig); orig = NULL;
+    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, NULL, acc, source, NULL,
+                       0, 2, NULL, out, score_out, 0);
+    part_profile(&last, "pullback_index_and_polish");
 done:
     if (debug)
         fprintf(stderr, "fq: closed attempt chi=%lld miq=%d cones=%zu seams=%zu rc=%d\n", chi, miq, ncone, ns, rc);
@@ -1208,7 +1220,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, part_search 
         }
         rc = s->rc;
         if (rc == GEOMLIB_MESH_SUCCESS) {
-            rc = part_try_maps(&s->cut, s->pairs, s->np, &s->lat, s->chi, want, p, acc, &s->work, &s->bd,
+            rc = part_try_maps(&s->cut, s->pairs, s->np, &s->lat, s->chi, want, p, acc, NULL, &s->work, &s->bd,
                                unfold, unfold + 1, plan[k].seen >= 0 ? &setup[plan[k].seen].lat : NULL, &q, &score,
                                plan[k].pin);
             if (getenv("FQ_DEBUG"))

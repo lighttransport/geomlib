@@ -35,12 +35,6 @@ typedef struct fq_pb_seam {
     fq_pb_xf g;
 } fq_pb_seam;
 
-typedef struct fq_pb_adj {
-    uint32_t to;
-    int32_t k, tx, ty;
-    int32_t next;
-} fq_pb_adj;
-
 typedef struct fq_pb_outedge {
     uint32_t lo, hi;
     uint8_t dir;
@@ -60,18 +54,6 @@ static int32_t fq_pb_rot_i(int32_t k, int32_t x, int32_t y, int32_t *rx, int32_t
         default: *rx = y; *ry = -x; break;
     }
     return 0;
-}
-
-static fq_pb_xf fq_pb_compose(fq_pb_xf g2, fq_pb_xf g1)
-{
-    fq_pb_xf r;
-    int32_t rx, ry;
-    int32_t k2 = ((g2.k % 4) + 4) % 4;
-    fq_pb_rot_i(k2, g1.tx, g1.ty, &rx, &ry);
-    r.k = (k2 + ((g1.k % 4) + 4) % 4) & 3;
-    r.tx = rx + g2.tx;
-    r.ty = ry + g2.ty;
-    return r;
 }
 
 static fq_pb_xf fq_pb_inv(fq_pb_xf g)
@@ -256,7 +238,7 @@ static int fq_pb_outedge_cmp(const void *pa, const void *pb)
     return 0;
 }
 
-static size_t fq_pb_dsu_find(size_t *par, size_t x)
+static size_t fq_pb_dsu_find(uint32_t *par, size_t x)
 {
     size_t r = x;
     while (par[r] != r) r = par[r];
@@ -268,7 +250,7 @@ static size_t fq_pb_dsu_find(size_t *par, size_t x)
     return r;
 }
 
-static int fq_pb_dsu_union(size_t *par, size_t a, size_t b)
+static int fq_pb_dsu_union(uint32_t *par, size_t a, size_t b)
 {
     size_t ra = fq_pb_dsu_find(par, a);
     size_t rb = fq_pb_dsu_find(par, b);
@@ -297,24 +279,26 @@ static size_t fq_pb_find_pt(const fq_pb_pt *a, const size_t *start,
     return SIZE_MAX;
 }
 
-static int fq_pb_add_adj(fq_pb_adj **arr, size_t *n, size_t *cap,
-                         int32_t *head, uint32_t from, uint32_t to, fq_pb_xf g)
+/* turn[x] maps a parent cell's corner order to that of x. Translation
+ * is implicit in the two cell origins. Compress both the path and its
+ * accumulated quarter turns, preserving the original union root order. */
+static size_t fq_pb_cell_root(uint32_t *par, uint8_t *turn, size_t x)
 {
-    if (*n >= *cap) {
-        size_t nc = *cap ? *cap * 2 : 1024;
-        fq_pb_adj *na = (fq_pb_adj *)realloc(*arr, nc * sizeof(fq_pb_adj));
-        if (!na) return 0;
-        *arr = na;
-        *cap = nc;
+    size_t r = x;
+    unsigned k = 0;
+    while (par[r] != r) {
+        k += turn[r];
+        r = par[r];
     }
-    (*arr)[*n].to = to;
-    (*arr)[*n].k = g.k;
-    (*arr)[*n].tx = g.tx;
-    (*arr)[*n].ty = g.ty;
-    (*arr)[*n].next = head[from];
-    head[from] = (int32_t)(*n);
-    ++(*n);
-    return 1;
+    while (par[x] != r) {
+        size_t next = par[x];
+        unsigned step = turn[x];
+        turn[x] = (uint8_t)(k & 3u);
+        par[x] = r;
+        k -= step;
+        x = next;
+    }
+    return r;
 }
 
 /* Only seam crossings need directed lookups. Search the half-edges
@@ -393,7 +377,13 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                          geomlib_vec3 **out_verts, size_t *out_nverts,
                          uint32_t **out_quads, size_t *out_nquads)
 {
+    if (!cut || !cut->indices || !cut->vertices || !u || !v || !cut->triangle_count ||
+        !cut->vertex_count || (np > 0 && !pairs))
+        return GEOMLIB_MESH_ERROR_INVALID;
     size_t V = cut->vertex_count, T = cut->triangle_count;
+    if (T > UINT32_MAX || T > (SIZE_MAX / sizeof(fq_pb_pt) - 16) / 8 ||
+        V > SIZE_MAX / (2 * sizeof(double)) || np > SIZE_MAX / (2 * sizeof(fq_pb_seam)))
+        return GEOMLIB_MESH_ERROR_MEMORY;
     double *U = NULL;
     fq_pb_cell *cells = NULL;
     fq_pb_pt *pts = NULL;
@@ -403,14 +393,9 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
     fq_pb_he *hes = NULL;
     fq_pb_seam *seams = NULL;
     size_t ns = 0;
-    size_t *fpar = NULL, *vpar = NULL;
-    int32_t *fhead = NULL;
-    fq_pb_adj *adj = NULL;
-    size_t nadj = 0, cadj = 0;
-    size_t *first = NULL, *nextp = NULL;
-    int32_t *fk = NULL, *ftx = NULL, *fty = NULL;
-    uint8_t *fvis = NULL;
-    uint32_t *queue = NULL;
+    uint32_t *fpar = NULL, *vpar = NULL;
+    uint8_t *turn = NULL;
+    uint32_t *first = NULL, *nextp = NULL;
     uint32_t *vmap = NULL;
     geomlib_vec3 *overts = NULL;
     uint32_t *oquads = NULL;
@@ -419,9 +404,6 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
     int rc = GEOMLIB_MESH_ERROR_MEMORY;
     int accepted = 0;
 
-    (void)V;
-    if (!cut || !u || !v || T == 0 || (np > 0 && !pairs))
-        return GEOMLIB_MESH_ERROR_INVALID;
     U = (double *)malloc((V ? 2 * V : 1) * sizeof(double));
     cells = (fq_pb_cell *)malloc(capf * sizeof(fq_pb_cell));
     pts = (fq_pb_pt *)malloc(cappt * sizeof(fq_pb_pt));
@@ -442,6 +424,7 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
         iv[1] = cut->indices[3 * t + 1];
         iv[2] = cut->indices[3 * t + 2];
         for (int m = 0; m < 3; ++m) {
+            if (iv[m] >= V) { rc = GEOMLIB_MESH_ERROR_INVALID; goto cleanup; }
             P[m][0] = U[2 * (size_t)iv[m]];
             P[m][1] = U[2 * (size_t)iv[m] + 1];
         }
@@ -466,6 +449,7 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
                 double a = fq_pb_clip_area(ix, iy, P);
                 if (a > 1e-14) {
                     if (nf >= capf) {
+                        if (capf > SIZE_MAX / (2 * sizeof(fq_pb_cell))) goto cleanup;
                         size_t nc = capf * 2;
                         fq_pb_cell *na = (fq_pb_cell *)realloc(cells, nc * sizeof(fq_pb_cell));
                         if (!na) goto cleanup;
@@ -480,6 +464,7 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             for (iy = lo1; iy <= hi1; ++iy) {
                 if (fq_pb_point_in_tri((double)ix, (double)iy, P)) {
                     if (npt >= cappt) {
+                        if (cappt > SIZE_MAX / (2 * sizeof(fq_pb_pt))) goto cleanup;
                         size_t nc = cappt * 2;
                         fq_pb_pt *na = (fq_pb_pt *)realloc(pts, nc * sizeof(fq_pb_pt));
                         if (!na) goto cleanup;
@@ -491,28 +476,50 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             }
         }
     }
+    /* UINT32_MAX terminates cell lists and marks unmapped vertices. */
+    if (nf > UINT32_MAX || npt > UINT32_MAX || nf > SIZE_MAX / (4 * sizeof(uint32_t)))
+        goto cleanup;
     fc_start[T] = nf;
     pt_start[T] = npt;
-
-    fpar = (size_t *)malloc((nf ? nf : 1) * sizeof(size_t));
-    vpar = (size_t *)malloc((npt ? npt : 1) * sizeof(size_t));
-    fhead = (int32_t *)malloc((nf ? nf : 1) * sizeof(int32_t));
-    if (!fpar || !vpar || !fhead) goto cleanup;
-    for (size_t i = 0; i < nf; ++i) { fpar[i] = i; fhead[i] = -1; }
-    for (size_t i = 0; i < npt; ++i) vpar[i] = i;
 
     hes = (fq_pb_he *)malloc((T ? 3 * T : 1) * sizeof(fq_pb_he));
     seams = (fq_pb_seam *)malloc((np ? 2 * np : 1) * sizeof(fq_pb_seam));
     if (!hes || !seams) goto cleanup;
+    /* Bucket by the smaller endpoint, then sort only the edges within
+     * each bucket. This preserves the global order used by seam lookup. */
+    size_t *ends = (size_t *)calloc(V, sizeof(size_t));
+    if (!ends) goto cleanup;
     for (size_t t = 0; t < T; ++t) {
+        const uint32_t *f = cut->indices + 3 * t;
         for (int m = 0; m < 3; ++m) {
-            fq_pb_he *h = &hes[3 * t + (size_t)m];
-            h->a = cut->indices[3 * t + (size_t)m];
-            h->b = cut->indices[3 * t + (size_t)((m + 1) % 3)];
+            uint32_t a = f[m], b = f[(m + 1) % 3];
+            ++ends[a < b ? a : b];
+        }
+    }
+    for (size_t i = 1; i < V; ++i) ends[i] += ends[i - 1];
+    for (size_t t = 0; t < T; ++t) {
+        const uint32_t *f = cut->indices + 3 * t;
+        for (int m = 0; m < 3; ++m) {
+            uint32_t a = f[m], b = f[(m + 1) % 3];
+            fq_pb_he *h = &hes[--ends[a < b ? a : b]];
+            h->a = a;
+            h->b = b;
             h->tri = (uint32_t)t;
         }
     }
-    qsort(hes, 3 * T, sizeof(fq_pb_he), fq_pb_he_cmp);
+    for (size_t i = 0; i < V; ++i) {
+        size_t count = (i + 1 < V ? ends[i + 1] : 3 * T) - ends[i];
+        if (count > 1) qsort(hes + ends[i], count, sizeof(*hes), fq_pb_he_cmp);
+    }
+    free(ends);
+
+    fpar = (uint32_t *)malloc((nf ? nf : 1) * sizeof(uint32_t));
+    vpar = (uint32_t *)malloc((npt ? npt : 1) * sizeof(uint32_t));
+    turn = (uint8_t *)calloc(nf ? nf : 1, 1);
+    if (!fpar || !vpar || !turn) goto cleanup;
+    for (size_t i = 0; i < nf; ++i) fpar[i] = i;
+    for (size_t i = 0; i < npt; ++i) vpar[i] = i;
+
     for (size_t pi = 0; pi < np; ++pi) {
         const fq_seam_pair *p = &pairs[pi];
         int k = ((p->k % 4) + 4) % 4;
@@ -547,7 +554,7 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
         uint32_t alo = hes[hi].a < hes[hi].b ? hes[hi].a : hes[hi].b;
         uint32_t ahi = hes[hi].a < hes[hi].b ? hes[hi].b : hes[hi].a;
         uint32_t t1, t2;
-        fq_pb_xf g12, g21;
+        fq_pb_xf g12;
         double eax, eay, ebx, eby;
         while (hj < 3 * T) {
             uint32_t blo = hes[hj].a < hes[hj].b ? hes[hj].a : hes[hj].b;
@@ -560,7 +567,6 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             t2 = hes[hi + 1].tri;
             if (t1 == t2) { hi = hj; continue; }
             g12.k = 0; g12.tx = 0; g12.ty = 0;
-            g21 = g12;
             eax = U[2 * (size_t)alo]; eay = U[2 * (size_t)alo + 1];
             ebx = U[2 * (size_t)ahi]; eby = U[2 * (size_t)ahi + 1];
         } else if (hj - hi == 1) {
@@ -578,7 +584,6 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             t2 = hes[h2].tri;
             if (t1 == t2) { seam_miss++; hi = hj; continue; }
             g12 = g;
-            g21 = fq_pb_inv(g);
             eax = U[2 * (size_t)h->a]; eay = U[2 * (size_t)h->a + 1];
             ebx = U[2 * (size_t)h->b]; eby = U[2 * (size_t)h->b + 1];
         } else {
@@ -594,10 +599,13 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             fq_pb_tf_cell(g12, cells[p1].ix, cells[p1].iy, &cix, &ciy);
             p2 = fq_pb_find_cell(cells, fc_start, t2, cix, ciy);
             if (p2 != SIZE_MAX) {
-                fq_pb_dsu_union(fpar, p1, p2);
-                if (!fq_pb_add_adj(&adj, &nadj, &cadj, fhead, (uint32_t)p1, (uint32_t)p2, g12) ||
-                    !fq_pb_add_adj(&adj, &nadj, &cadj, fhead, (uint32_t)p2, (uint32_t)p1, g21))
-                    goto cleanup;
+                size_t a = fq_pb_cell_root(fpar, turn, p1);
+                size_t b = fq_pb_cell_root(fpar, turn, p2);
+                unsigned k = (turn[p1] + (unsigned)g12.k - turn[p2]) & 3u;
+                if (a != b) {
+                    fpar[b] = a;
+                    turn[b] = (uint8_t)k;
+                } else if (k) ++incon;
             }
         }
         /* Vertex pieces on the shared edge. */
@@ -616,23 +624,17 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
     free(seams); seams = NULL;
 
     free(fc_start); fc_start = NULL;
-    first = (size_t *)malloc((nf ? nf : 1) * sizeof(size_t));
-    fk = (int32_t *)calloc(nf ? nf : 1, sizeof(int32_t));
-    ftx = (int32_t *)calloc(nf ? nf : 1, sizeof(int32_t));
-    fty = (int32_t *)calloc(nf ? nf : 1, sizeof(int32_t));
-    fvis = (uint8_t *)calloc(nf ? nf : 1, 1);
-    queue = (uint32_t *)malloc((nf ? nf : 1) * sizeof(uint32_t));
+    first = (uint32_t *)malloc((nf ? nf : 1) * sizeof(uint32_t));
     vmap = (uint32_t *)malloc((npt ? npt : 1) * sizeof(uint32_t));
     overts = (geomlib_vec3 *)malloc((npt ? npt : 1) * sizeof(geomlib_vec3));
     oquads = (uint32_t *)malloc((nf ? 4 * nf : 1) * sizeof(uint32_t));
-    if (!first || !fk || !ftx || !fty ||
-        !fvis || !queue || !vmap || !overts || !oquads) goto cleanup;
+    if (!first || !vmap || !overts || !oquads) goto cleanup;
     for (size_t i = 0; i < npt; ++i) vmap[i] = UINT32_MAX;
     /* Flatten the cell sets before reusing their parents as list links.
      * Prepend in reverse to preserve the original corner selection order. */
     for (size_t i = 0; i < nf; ++i) {
-        first[i] = SIZE_MAX;
-        fpar[i] = fq_pb_dsu_find(fpar, i);
+        first[i] = UINT32_MAX;
+        fpar[i] = fq_pb_cell_root(fpar, turn, i);
     }
     nextp = fpar;
     for (size_t i = nf; i-- > 0;) {
@@ -641,35 +643,8 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
         first[root] = i;
     }
     for (size_t r = 0; r < nf; ++r) {
-        size_t rep;
-        size_t qh = 0, qt = 0;
-        int32_t rcx, rcy;
-        if (first[r] == SIZE_MAX) continue;
-        rep = first[r];
-        fvis[rep] = 1;
-        fk[rep] = 0; ftx[rep] = 0; fty[rep] = 0;
-        queue[qt++] = (uint32_t)rep;
-        while (qh < qt) {
-            uint32_t pc = queue[qh++];
-            int32_t a;
-            for (a = fhead[pc]; a >= 0; a = adj[a].next) {
-                uint32_t nb = adj[a].to;
-                fq_pb_xf gpc, gab, gnb;
-                /* Every adjacency was inserted together with a cell union. */
-                gpc.k = fk[pc]; gpc.tx = ftx[pc]; gpc.ty = fty[pc];
-                gab.k = adj[a].k; gab.tx = adj[a].tx; gab.ty = adj[a].ty;
-                gnb = fq_pb_compose(gab, gpc);
-                if (!fvis[nb]) {
-                    fvis[nb] = 1;
-                    fk[nb] = gnb.k; ftx[nb] = gnb.tx; fty[nb] = gnb.ty;
-                    queue[qt++] = nb;
-                } else if (fk[nb] != gnb.k || ftx[nb] != gnb.tx || fty[nb] != gnb.ty) {
-                    ++incon;
-                }
-            }
-        }
-        rcx = cells[rep].ix;
-        rcy = cells[rep].iy;
+        if (first[r] == UINT32_MAX) continue;
+        size_t rep = first[r];
         {
             static const int32_t offx[4] = {0, 1, 1, 0};
             static const int32_t offy[4] = {0, 0, 1, 1};
@@ -680,13 +655,11 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             for (int j = 0; j < 4; ++j) {
                 int found = 0;
                 size_t pc;
-                int32_t apx = rcx + offx[j], apy = rcy + offy[j];
-                for (pc = first[r]; pc != SIZE_MAX; pc = nextp[pc]) {
-                    fq_pb_xf f;
-                    int32_t lx, ly;
+                for (pc = first[r]; pc != UINT32_MAX; pc = nextp[pc]) {
+                    unsigned corner = ((unsigned)j + turn[pc] - turn[rep]) & 3u;
+                    int32_t lx = cells[pc].ix + offx[corner];
+                    int32_t ly = cells[pc].iy + offy[corner];
                     size_t id, vr;
-                    f.k = fk[pc]; f.tx = ftx[pc]; f.ty = fty[pc];
-                    fq_pb_map_pt(f, apx, apy, &lx, &ly);
                     id = fq_pb_find_pt(pts, pt_start, cells[pc].tri, lx, ly);
                     if (id == SIZE_MAX) continue;
                     vr = fq_pb_dsu_find(vpar, id);
@@ -726,6 +699,16 @@ int geomlib_fq_pb_extract(const geomlib_trimesh *cut,
             ++nquads;
         }
     }
+    /* Topology validation needs only the emitted mesh. */
+    free(U); U = NULL;
+    free(cells); cells = NULL;
+    free(pts); pts = NULL;
+    free(pt_start); pt_start = NULL;
+    free(fpar); fpar = NULL;
+    free(vpar); vpar = NULL;
+    free(turn); turn = NULL;
+    free(first); first = NULL;
+    free(vmap); vmap = NULL;
     {
         fq_pb_outedge *edges;
         size_t bnd = 0, nm = 0, ori_bad = 0, ne = 0;
@@ -790,9 +773,9 @@ cleanup:
     free(U); free(cells); free(pts);
     free(fc_start); free(pt_start);
     free(hes); free(seams);
-    free(fpar); free(vpar); free(fhead); free(adj);
+    free(fpar); free(vpar); free(turn);
     free(first);
-    free(fk); free(ftx); free(fty); free(fvis); free(queue); free(vmap);
+    free(vmap);
     free(overts); free(oquads);
     return rc;
 }

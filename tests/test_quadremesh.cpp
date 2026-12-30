@@ -3754,6 +3754,50 @@ static void test_corner_jacobian(void)
     }
 }
 
+/* Two copies of a diagonal split one unit cell across a rotated seam.
+ * Reversing triangle order also changes the representative frame. */
+static void test_rotated_pullback()
+{
+    geomlib_vec3 vertices[] = {{0,0,0}, {1,0,0}, {1,1,0}, {0,0,0}, {1,1,0}, {0,1,0}};
+    uint32_t indices[] = {0,1,2, 3,4,5, 0,1,2};
+    geomlib_trimesh cut = {};
+    cut.vertex_count = 6;
+    cut.triangle_count = 2;
+    cut.vertices = vertices;
+    for (int order = 0; order < 2; ++order) {
+        cut.indices = indices + 3 * order;
+        for (int k = 0; k < 4; ++k) {
+            fq_seam_pair seam = {2,0,4,3,2,0,k};
+            double u[6], v[6];
+            for (int i = 0; i < 6; ++i) {
+                double x = vertices[i].x, y = vertices[i].y;
+                if (i >= 3) {
+                    for (int j = 0; j < k; ++j) {
+                        double tmp = x;
+                        x = -y;
+                        y = tmp;
+                    }
+                    x += 13;
+                    y -= 7;
+                }
+                u[i] = 0.5 * x;
+                v[i] = 0.5 * y;
+            }
+            geomlib_quadmesh q = {};
+            int rc = geomlib_fq_pb_extract(&cut, u, v, &seam, 1, 1, 1,
+                                           &q.vertices, &q.vertex_count, &q.quads, &q.quad_count);
+            bool ok = rc == GEOMLIB_MESH_SUCCESS && q.vertex_count == 4 && q.quad_count == 1;
+            double area2 = 0;
+            if (ok) for (int j = 0; j < 4; ++j) {
+                geomlib_vec3 a = q.vertices[q.quads[j]], b = q.vertices[q.quads[(j + 1) % 4]];
+                area2 += a.x * b.y - a.y * b.x;
+            }
+            check(ok && area2 == 2.0, "rotated seam preserves unit cell winding and area");
+            geomlib_quadmesh_free(&q);
+        }
+    }
+}
+
 /* A fan just off a grid intersection leaves thin cell pieces. Translating
  * it by an integer must not remove any of the four quads. */
 static void test_translated_pullback()
@@ -3807,7 +3851,7 @@ int main(int argc, char **argv)
         test_hard_seam_p4();
         test_open_cone_cut_graph();
     }
-    if (test_group("p5_field")) test_translated_pullback();
+    if (test_group("p5_field")) { test_translated_pullback(); test_rotated_pullback(); }
     if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
     if (test_group("p5_torus")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(false, miq);
     if (test_group("p5_torus_fine")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(true, miq);

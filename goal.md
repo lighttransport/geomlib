@@ -1718,3 +1718,29 @@ A separate direct run took 73.31 s including I/O and peaked at 794,756
 KiB, retaining hash 211a24e2d4ae2898. The previous 73.05 s / 811,396 KiB
 run was on the same input. Treat the timing difference as noise. The
 direct peak now occurs in orientation.
+
+### Pullback without a directed adjacency graph
+
+Track parent-to-child quarter turns in the cell disjoint sets. On union
+the rotation from root A to root B is the rotation from A to its piece,
+plus the seam turn, minus the rotation from B to its piece, modulo four.
+Each cell origin supplies the translation. Path compression accumulates
+turns and the first piece still determines corner order. The debug
+inconsistency count now counts conflicting cycle closures. Bucket half
+edges by smaller endpoint before local sorting, use checked 32-bit list
+indices and release piece data before topology validation. Build the
+closed surface projection index after successful extraction.
+
+Three alternating standalone replays of the same Fumane index 12 cut,
+UVs and seam pairs gave median wall time 3.12 to 2.42 s and median
+peak RSS 369,724 to 149,128 KiB versus ab2aeba, including replay I/O.
+Vertex and quad buffers matched byte for byte. The separate full direct
+runs took 71.50 and 71.64 s including I/O, peaking at 794,900 and
+794,768 KiB during orientation. Both produced hash 211a24e2d4ae2898.
+No measurable end-to-end improvement yet. The full iterative run has
+not been repeated with this change.
+
+All 25 remeshing tests passed in each of four native configurations,
+including rotated seams in both triangle orders. All 231 WebAssembly
+checks passed. Results matched on 960 generated cases, 408 holdouts,
+732 patches, 15 larger samples and 12 CAD fixtures.
