@@ -3066,7 +3066,7 @@ static void test_lattice_select(void)
     fq_lattice lat;
     std::memset(&lat, 0, sizeof lat);
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = geomlib_fq_lattice_maps(&work, &cut, orig, cones.data(), pairs, np, &bd, NULL, want, 1, 0, 8, &lat);
+        rc = geomlib_fq_lattice_maps(&work, &cut, orig, cones.data(), pairs, np, &bd, NULL, want, 1, 0, 8, NULL, &lat);
     check(rc == GEOMLIB_MESH_SUCCESS && np == nseam && lat.count >= 1 && lat.count <= 8,
           "lattice: torus-hole gives 1..8 maps");
     check(lat.conformal > 0.0 && lat.dim > 0, "lattice: maps exist only with a conformal plane");

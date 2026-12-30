@@ -225,7 +225,7 @@ done:
     return rc;
 }
 
-int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone)
+int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone, double **potential)
 {
     const double q = 0.5 * 3.14159265358979323846;
     size_t V = m->vertex_count, T = m->triangle_count, i, j, v, nloop = 0;
@@ -236,6 +236,7 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
     fq_cone_solver s;
     int rc = GEOMLIB_MESH_ERROR_MEMORY, sweep, moved = 1;
     memset(&s, 0, sizeof(s));
+    *potential = NULL;
     if (ncone == 0) return GEOMLIB_MESH_SUCCESS;
     for (v = 0, j = 0; v < V; ++v) {
         total += cones[v];
@@ -313,6 +314,13 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
     }
     memset(cones, 0, V * sizeof(int32_t));
     for (j = 0; j < ncone; ++j) cones[at[j]] = (int32_t)sign;
+    /* The closed lattice needs one more solve with this exact matrix.
+     * If the optional buffer is unavailable it can still factor afresh. */
+    *potential = (double *)malloc(V * sizeof(double));
+    if (*potential) {
+        for (v = 0; v < V; ++v) rhs[v] = k[v] - q * cones[v];
+        cones_solve(&s, rhs, *potential);
+    }
     if (getenv("FQ_DEBUG")) {
         fprintf(stderr, "fq: cones placed in %d sweeps:", sweep);
         for (j = 0; j < ncone; ++j) fprintf(stderr, " %u", at[j]);

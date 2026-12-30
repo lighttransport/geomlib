@@ -1588,3 +1588,41 @@ changed on cubes, spheres, genus-two shapes and an ellipsoid. Different
 accepted maps sometimes changed counts and lowered minimum Jacobians
 (e.g. 0.691 to 0.637). All changed rows passed the gates and reproduced
 exactly on rerun.
+
+### Paired orientation and shared cone solve (2026-12-30)
+
+The previous full scan profile spent 70 CPU seconds on orientation
+factorization and solves. Each 2 by 2 rotation block represents a single
+complex entry. For direct orientation with at least 4,096 vertices, verify
+the block form and solve a Hermitian positive-definite system, retaining
+the real Cholesky and CG fallbacks. The factor on the million-triangle
+scan has 33,511,049 complex entries vs 129,745,015 real entries. The
+numeric step batches four columns with a shared tail. The standalone
+orientation comparison matched all 1,552,545 float components. Different
+arithmetic order can change rounding on other meshes.
+
+Using the same complex solver for lattice maps changed the selected map
+to 392,662 quads and reduced the minimum scaled Jacobian from 0.474 to
+0.472. Keep the real lattice solve. Accumulate its diagonal in triangle
+order and release the CSR matrix before solving the basis vectors. The
+closed cone stage now solves for the final potential before releasing its
+factor, saving a second factorization of the same 517,514-row matrix.
+Postpone building the original surface index until map extraction.
+
+The strict, backend-enabled and backend-disabled builds passed 268 tests
+each. All 27 selected sanitizer tests and 231 WebAssembly checks passed.
+The 408 and 960 generated comparisons, 732 scan patches, 12 CAD rows
+and 15 larger samples matched the previous revision excluding time and
+RSS. The full scan retained hash ff2d93eb050967d0 and all reported
+distances, including a maximum of 1.113082 input edge lengths on creases.
+The distance run during concurrent tests measured 154.39 seconds for
+remeshing, with a process peak of 1,027,596 KiB.
+
+After testing finished, ran the two optimized native binaries sequentially
+on the same 1,035,026-triangle OFF input with `--off-stdin`. The baseline
+018aa5c ran first. Remesh wall time fell from 154.94 to 103.75 seconds
+(33%), process user time from 151.38 to 101.39 seconds and peak RSS from
+1,507,756 to 1,027,608 KiB (32%). All non-timing fields matched, including
+392,454 quads, zero triangles, Euler characteristic 2 and no boundary
+edges. These are single runs on this scan. The earlier 205.74-second
+measurement used a different load and is excluded from the speedup.

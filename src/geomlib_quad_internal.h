@@ -225,8 +225,9 @@ typedef struct fq_lattice {
 } fq_lattice;
 
 /* Move the given cones, all of the same sign, to where a flat metric with quarter
- * turns around every loop needs the least change of size. */
-int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone);
+ * turns around every loop needs the least change of size. The caller owns
+ * the optional potential returned for reuse in the closed lattice solve. */
+int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncone, double **potential);
 
 /* The same for an open surface, for as many cones inside as the corners of the boundary
  * ask for. `cones` gets the corners as well. */
@@ -252,7 +253,7 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv);
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
                             const fq_boundary *bd, const float *alpha, double want, int even, int floor_sides,
-                            size_t max_maps, fq_lattice *out);
+                            size_t max_maps, const double *potential, fq_lattice *out);
 void geomlib_fq_lattice_free(fq_lattice *lat);
 
 /* Points inside the cut mesh that the map wraps more than once. All triangles around

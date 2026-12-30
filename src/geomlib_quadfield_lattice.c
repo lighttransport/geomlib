@@ -259,7 +259,7 @@ static uint32_t lattice_run_end(const fq_lattice_ctx *c, size_t r)
  * is conserved at every node. An arc counts as a chain whose other side is a straight
  * line along the x axis. */
 static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const int32_t *cones,
-                         fq_seam_pair *pairs, size_t np)
+                         fq_seam_pair *pairs, size_t np, const double *potential)
 {
     const double pi = 3.14159265358979323846;
     size_t T = c->T, nv = work->vertex_count, t, i, ch, qh = 0, qt = 0, ne = c->nchain + c->narc;
@@ -282,7 +282,11 @@ static int lattice_turns(fq_lattice_ctx *c, const geomlib_trimesh *work, const i
         if (c->bd && c->bd->loop[i] >= 0) b[i] -= pi;
         b[i] -= 0.5 * pi * cones[i];
     }
-    {
+    if (potential) {
+        memcpy(x, potential, nv * sizeof(double));
+        rc = GEOMLIB_MESH_ERROR_INVALID;
+        for (i = 0; i < nv; ++i) if (!isfinite(x[i])) goto done;
+    } else {
         double *wi = (double *)malloc(3 * T * sizeof(double));
         int src;
         if (!wi) goto done;
@@ -705,12 +709,18 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     size_t *ledge = NULL; /* corners whose opposite edge touches the cut */
     geomlib_spmat A;
     geomlib_chol chol;
-    int e, have_a = 0, have_f = 0, rc = GEOMLIB_MESH_ERROR_MEMORY;
+    int e, have_f = 0, rc = GEOMLIB_MESH_ERROR_MEMORY;
 
     memset(&A, 0, sizeof(A));
-    rows = (uint32_t *)malloc(36 * c->T * sizeof(uint32_t));
-    cols = (uint32_t *)malloc(36 * c->T * sizeof(uint32_t));
-    vals = (double *)malloc(36 * c->T * sizeof(double));
+    /* Accumulate diagonal contributions in encounter order. A quarter
+     * turn has only two nonzeros, so an edge and its transpose add at
+     * most four off-diagonal entries per triangle corner. */
+    if (N > SIZE_MAX / sizeof(double) || c->T > (SIZE_MAX / sizeof(double) - N) / 12)
+        goto done;
+    size_t cap = N + 12 * c->T;
+    rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    vals = (double *)malloc(cap * sizeof(double));
     rhs = (double *)malloc((N ? N : 1) * sizeof(double));
     ledge = (size_t *)malloc(3 * c->T * sizeof(size_t));
     lpos = (uint32_t *)malloc(c->V * sizeof(uint32_t));
@@ -720,6 +730,10 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     c->s = (double *)calloc(c->n * c->n, sizeof(double));
     if (!rows || !cols || !vals || !rhs || !ledge || !lpos || !c->offs || !c->maps || !c->m || !c->s)
         goto done;
+    for (nnz = 0; nnz < N; ++nnz) {
+        rows[nnz] = cols[nnz] = (uint32_t)nnz;
+        vals[nnz] = 0.0;
+    }
     for (v = 0; v < c->V; ++v) lpos[v] = UINT32_MAX;
     for (i = 0; i < c->nloop; ++i) lpos[c->loop[i]] = (uint32_t)i;
     for (t = 0; t < c->T; ++t) {
@@ -731,8 +745,8 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             if (lpos[p] != UINT32_MAX || lpos[q] != UINT32_MAX) ledge[nl++] = 3 * t + (size_t)e;
             for (i = 0; i < 2; ++i) {
                 int da = a >= 0 ? c->dof[2 * (size_t)a + i] : -1, db = b >= 0 ? c->dof[2 * (size_t)b + i] : -1;
-                if (da >= 0) { rows[nnz] = cols[nnz] = (uint32_t)da; vals[nnz++] = w; }
-                if (db >= 0) { rows[nnz] = cols[nnz] = (uint32_t)db; vals[nnz++] = w; }
+                if (da >= 0) vals[da] += w;
+                if (db >= 0) vals[db] += w;
             }
             if (a >= 0 && b >= 0) {
                 /* -w * R^(rot q - rot p) in block (a, b), its transpose in (b, a) */
@@ -743,6 +757,11 @@ static int lattice_harmonic(fq_lattice_ctx *c)
                         double g = i == 0 ? x : y;
                         int ra = c->dof[2 * (size_t)a + i], rb = c->dof[2 * (size_t)b + j];
                         if (g == 0.0 || ra < 0 || rb < 0) continue;
+                        if (ra == rb) {
+                            vals[ra] -= w * g;
+                            vals[ra] -= w * g;
+                            continue;
+                        }
                         rows[nnz] = (uint32_t)ra; cols[nnz] = (uint32_t)rb; vals[nnz++] = -w * g;
                         rows[nnz] = (uint32_t)rb; cols[nnz] = (uint32_t)ra; vals[nnz++] = -w * g;
                     }
@@ -753,10 +772,11 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     if (N) {
         if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, N, N, &A) != GEOMLIB_SPARSE_SUCCESS)
             goto done;
-        have_a = 1;
         free(rows); free(cols); free(vals);
         rows = cols = NULL; vals = NULL;
-        if (geomlib_chol_factor(&A, &chol) != GEOMLIB_SPARSE_SUCCESS) {
+        int status = geomlib_chol_factor(&A, &chol);
+        geomlib_spmat_free(&A);
+        if (status != GEOMLIB_SPARSE_SUCCESS) {
             rc = GEOMLIB_MESH_ERROR_INVALID;
             goto done;
         }
@@ -835,7 +855,6 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     rc = GEOMLIB_MESH_SUCCESS;
 done:
     if (have_f) geomlib_chol_free(&chol);
-    if (have_a) geomlib_spmat_free(&A);
     free(rows); free(cols); free(vals); free(rhs); free(ledge); free(lpos);
     return rc;
 }
@@ -1696,7 +1715,7 @@ size_t geomlib_fq_count_folds(const geomlib_trimesh *cut, const double *uv)
 int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *cut,
                             const uint32_t *orig, const int32_t *cones, fq_seam_pair *pairs, size_t np,
                             const fq_boundary *bd, const float *alpha, double want, int even, int floor_sides,
-                            size_t max_maps, fq_lattice *out)
+                            size_t max_maps, const double *potential, fq_lattice *out)
 {
     fq_lattice_ctx c;
     fq_lattice_point *pts = NULL;
@@ -1716,7 +1735,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     c.V = cut->vertex_count;
     c.T = cut->triangle_count;
     rc = lattice_topology(&c, pairs, np, cones, norig);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_turns(&c, work, cones, pairs, np);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_turns(&c, work, cones, pairs, np, potential);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_unknowns(&c, cones, norig);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_basis(&c);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = lattice_weights(&c);

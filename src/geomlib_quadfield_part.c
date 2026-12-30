@@ -750,7 +750,8 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
 
 /* One field on one connected closed part. */
 static int closed_attempt(const geomlib_trimesh *work, long long chi, double want, int miq,
-                          const geomlib_quadremesh_params *p, const geomlib_accel *acc,
+                          const geomlib_quadremesh_params *p, const geomlib_trimesh *source,
+                          geomlib_accel **acc,
                           geomlib_quadmesh *out, double *score_out)
 {
     geomlib_orientation_field field = {0};
@@ -760,6 +761,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     int32_t *cones = NULL;
     uint32_t *seams = NULL, *orig = NULL;
     float *alpha = NULL;
+    double *potential = NULL;
     size_t ncone = 0, ns = 0, np = 0;
     int rc, debug = getenv("FQ_DEBUG") != NULL;
 
@@ -774,7 +776,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
         rc = geomlib_compute_cut_graph(work, &seams, &ns);
     } else {
         rc = geomlib_field_cones_internal(work, &field, &cones, &ncone, 0);
-        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_place_cones(work, cones, ncone);
+        if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_place_cones(work, cones, ncone, &potential);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_graph_through_cones(work, cones, &seams, &ns);
     }
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -786,14 +788,20 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     alpha = (float *)malloc(cut.triangle_count * sizeof(float));
     if (!alpha) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     geomlib_fq_field_angles(&cut, orig, field.directions, alpha);
+    geomlib_orientation_field_free(&field);
     rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want, 0, 0,
-                                 FQ_PART_MAX_MAPS, &lat);
+                                 FQ_PART_MAX_MAPS, potential, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, acc, NULL, NULL, 0, 2, NULL, out, score_out, 0);
+    /* Projection only starts after the large sparse factors are gone.
+     * Keep the index on the original surface even if work was refined. */
+    if (!*acc) *acc = geomlib_accel_create(source, GEOMLIB_ACCEL_BUILTIN);
+    if (!*acc) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, *acc, NULL, NULL, 0, 2, NULL, out, score_out, 0);
 done:
     if (debug)
         fprintf(stderr, "fq: closed attempt chi=%lld miq=%d cones=%zu seams=%zu rc=%d\n", chi, miq, ncone, ns, rc);
     geomlib_fq_lattice_free(&lat);
+    free(potential);
     free(alpha);
     free(pairs); free(cones); free(seams); free(orig);
     geomlib_trimesh_free(&cut);
@@ -891,7 +899,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
     if (rc == GEOMLIB_MESH_SUCCESS && s->np != s->nseam) rc = GEOMLIB_MESH_ERROR_INVALID;
     if (rc == GEOMLIB_MESH_SUCCESS)
         rc = geomlib_fq_lattice_maps(&s->work, &s->cut, orig, cones, s->pairs, s->np, &s->bd, NULL, want, even, floor_sides,
-                                     FQ_PART_MAX_MAPS, &s->lat);
+                                     FQ_PART_MAX_MAPS, NULL, &s->lat);
     free(cones); free(seams); free(orig);
     s->rc = rc;
 }
@@ -2573,19 +2581,19 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
     /* No all-quad sphere of valence 3 and 4 has fewer faces than a cube. */
     want = area / (quad * quad);
     if (chi == 2 && want < 6.0) want = 6.0;
-    acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
-    if (!acc) return GEOMLIB_MESH_ERROR_MEMORY;
     rc = part_refine(part, &fine, &work);
     if (rc == GEOMLIB_MESH_SUCCESS) {
         for (k = 0; k < 2; ++k) {
             rc = closed_attempt(work, chi, want, k ? !p->use_miq : p->use_miq != 0,
-                                p, acc, out, &score);
+                                p, part, &acc, out, &score);
             if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) break;
         }
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && p->smoothing_iterations > 0)
             part_closed_dents(out, acc, quad, want, chi);
-        if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY)
-            rc = part_pairing(part, quad, p, acc, 1, 0, out);
+        if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY) {
+            if (!acc) acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+            rc = acc ? part_pairing(part, quad, p, acc, 1, 0, out) : GEOMLIB_MESH_ERROR_MEMORY;
+        }
     }
     if (rc == GEOMLIB_MESH_SUCCESS && chi <= 0 && part->triangle_count <= 4096 && want >= 32 && want <= 512 &&
         out->quad_count > FQ_OPEN_MAX_RATIO * want && p->project_to_surface && p->smoothing_iterations > 0 &&
