@@ -703,7 +703,12 @@ int geomlib_orientation_field_internal(const geomlib_trimesh *mesh,
             }
             /* The matrix is fixed across the iteration, so one factorization
              * serves every step. */
-            factored = direct && geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            /* On large systems pack the two coordinates of each rotation
+             * into one complex unknown. Keep the real and CG fallbacks. */
+            factored = direct && V >= 4096 &&
+                       geomlib_chol_factor_pairs(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            if (direct && !factored)
+                factored = geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
                 rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);

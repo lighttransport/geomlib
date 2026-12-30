@@ -35,10 +35,11 @@ struct Triplets {
 };
 
 /* Relative max-norm residual over several right-hand sides, one factor. */
-static double worst_residual(const geomlib_spmat &a)
+static double worst_residual(const geomlib_spmat &a, bool paired = false)
 {
     geomlib_chol f;
-    if (geomlib_chol_factor(&a, &f) != GEOMLIB_SPARSE_SUCCESS) return 1e300;
+    int rc = paired ? geomlib_chol_factor_pairs(&a, &f) : geomlib_chol_factor(&a, &f);
+    if (rc != GEOMLIB_SPARSE_SUCCESS) return 1e300;
     size_t n = a.nrows;
     std::vector<double> b(n), x(n), ax(n);
     double worst = 0.0;
@@ -76,6 +77,37 @@ static Triplets grid(size_t nu, size_t nv, bool wrap, size_t base)
 
 int main()
 {
+    {
+        /* A positive shift and conjugate edge blocks. Include pure
+         * imaginary edges, dense tails and an incomplete final block. */
+        Triplets t;
+        const size_t n = 91;
+        for (size_t i = 0; i < n; ++i) {
+            t.add(2*i, 2*i, 40.0);
+            t.add(2*i+1, 2*i+1, 40.0);
+            for (size_t j = i + 1; j < n && j <= i + 9; ++j) {
+                double s = std::sin(double(i+j));
+                if (j != i + 1) {
+                    for (size_t r = 0; r < 2; ++r) {
+                        t.add(2*i+r, 2*j+r, -0.5);
+                        t.add(2*j+r, 2*i+r, -0.5);
+                    }
+                }
+                t.add(2*i, 2*j+1, -s);
+                t.add(2*i+1, 2*j, s);
+                t.add(2*j, 2*i+1, s);
+                t.add(2*j+1, 2*i, -s);
+            }
+        }
+        geomlib_spmat a = t.build(2*n);
+        check(worst_residual(a, true) < 1e-12, "paired rotation residual and in-place solve");
+        a.values[0] += 1.0;
+        geomlib_chol f = {};
+        check(geomlib_chol_factor_pairs(&a, &f) == GEOMLIB_SPARSE_ERROR_INVALID,
+              "unequal diagonal entries need the real solver");
+        check(worst_residual(a) < 1e-12, "real solver still accepts unpaired matrix");
+        geomlib_spmat_free(&a);
+    }
     {
         geomlib_spmat a = grid(40, 30, false, 0).build(1200);
         check(worst_residual(a) < 1e-11, "open grid residual");

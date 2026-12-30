@@ -18,13 +18,16 @@ typedef struct {
     size_t *skip;   /* row index for entry p in column j is li[p - skip[j]] */
     uint32_t *li;   /* row indices; the diagonal is first in each column */
     double *lx;
-    double *work;   /* length n */
+    double *work;   /* length n, or 2n for paired factors */
+    int paired;     /* lx and work store interleaved real and imaginary values */
 } geomlib_chol;
 
 /* Factor a symmetric positive-definite CSR matrix (both triangles stored).
  * Returns GEOMLIB_SPARSE_ERROR_INVALID when a pivot is not safely positive.
  * `out` is only valid, and only needs freeing, on success. */
 int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
+/* Factor paired rotation blocks for solves only (no inverse diagonal). */
+int geomlib_chol_factor_pairs(const geomlib_spmat *a, geomlib_chol *out);
 /* Solve A x = b. b and x may alias. */
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x);
 /* Diagonal of the inverse of A, for about the cost of the factorization. */

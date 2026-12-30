@@ -204,7 +204,96 @@ static size_t chol_row_pattern(const geomlib_spmat *a, const uint32_t *perm,
     return top;
 }
 
-int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
+static inline void chol_complex_update(double *x, const double *const col[4], size_t p, const double re[4],
+                                       const double im[4])
+{
+    double a = x[0], b = x[1];
+    for (size_t t = 0; t < 4; ++t) {
+        double u = col[t][2 * p], v = col[t][2 * p + 1];
+        a -= re[t] * u + im[t] * v;
+        b -= im[t] * u - re[t] * v;
+    }
+    x[0] = a;
+    x[1] = b;
+}
+
+/* The upper triangle of each row is unused. The lower entries are
+ * complex values stored as consecutive real and imaginary coordinates. */
+static int chol_hermitian_numeric(const geomlib_spmat *a, const double *imag, geomlib_chol *f,
+                                  const uint32_t *inv, const uint32_t *parent, uint32_t *mark,
+                                  uint32_t *stack, size_t *fill, double eps, const uint32_t *block_end)
+{
+    double *x = f->work;
+    size_t n = f->n;
+    for (size_t i = 0; i < n; ++i) {
+        size_t top = chol_row_pattern(a, f->perm, inv, parent, mark, stack, i);
+        uint32_t old = f->perm[i];
+        double d = 0.0;
+        for (size_t k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
+            uint32_t j = inv[a->colidx[k]];
+            if (j < i) {
+                x[2 * j] = a->values[k];
+                x[2 * j + 1] = imag[k];
+            } else if (j == i)
+                d = a->values[k];
+        }
+        for (; top < n; ++top) {
+            size_t j = stack[top], b = f->lp[j], end = fill[j];
+            /* Consecutive columns sharing a pattern have identical tails.
+             * Solve the leading four rows before streaming each tail once. */
+            if (block_end[j] - j >= 4 && n - top >= 4 && stack[top + 1] == j + 1 && stack[top + 2] == j + 2 &&
+                stack[top + 3] == j + 3) {
+                double re[4], im[4];
+                const double *col[4];
+                size_t len = end - b, dense = block_end[j] - j;
+                const uint32_t *rows = f->li + (b - f->skip[j]);
+                if (dense > len) dense = len;
+                for (size_t t = 0; t < 4; ++t) {
+                    size_t h = j + t, first = f->lp[h];
+                    double r = x[2 * h] / f->lx[2 * first], s = x[2 * h + 1] / f->lx[2 * first];
+                    x[2 * h] = x[2 * h + 1] = 0.0;
+                    col[t] = f->lx + 2 * (first - t);
+                    for (size_t p = t + 1; p < 4; ++p) {
+                        double u = col[t][2 * p], v = col[t][2 * p + 1];
+                        x[2 * (j + p)] -= r * u + s * v;
+                        x[2 * (j + p) + 1] -= s * u - r * v;
+                    }
+                    d -= r * r + s * s;
+                    re[t] = f->lx[2 * fill[h]] = r;
+                    im[t] = f->lx[2 * fill[h] + 1] = s;
+                    ++fill[h];
+                }
+                for (size_t p = 4; p < dense; ++p) chol_complex_update(x + 2 * (j + p), col, p, re, im);
+                for (size_t p = dense; p < len; ++p) chol_complex_update(x + 2 * rows[p], col, p, re, im);
+                f->li[end - f->skip[j]] = (uint32_t)i;
+                top += 3;
+                continue;
+            }
+            double r = x[2 * j] / f->lx[2 * b], s = x[2 * j + 1] / f->lx[2 * b];
+            x[2 * j] = x[2 * j + 1] = 0.0;
+            /* x[k] -= L(i,j) * conjugate(L(k,j)). */
+            for (size_t p = b + 1; p < end; ++p) {
+                size_t k = f->li[p - f->skip[j]];
+                double u = f->lx[2 * p], v = f->lx[2 * p + 1];
+                x[2 * k] -= r * u + s * v;
+                x[2 * k + 1] -= s * u - r * v;
+            }
+            d -= r * r + s * s;
+            f->li[end - f->skip[j]] = (uint32_t)i;
+            f->lx[2 * end] = r;
+            f->lx[2 * end + 1] = s;
+            ++fill[j];
+        }
+        if (!(d > eps) || !isfinite(d)) return GEOMLIB_SPARSE_ERROR_INVALID;
+        f->li[fill[i] - f->skip[i]] = (uint32_t)i;
+        f->lx[2 * fill[i]] = sqrt(d);
+        f->lx[2 * fill[i] + 1] = 0.0;
+        ++fill[i];
+    }
+    return GEOMLIB_SPARSE_SUCCESS;
+}
+
+static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol *out)
 {
     size_t n, i, k;
     uint32_t *inv = NULL, *parent = NULL, *anc = NULL, *mark = NULL, *stack = NULL;
@@ -220,9 +309,10 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
     n = a->nrows;
     memset(&f, 0, sizeof(f));
     f.n = n;
+    f.paired = imag != NULL;
     f.perm = (uint32_t *)malloc(n * sizeof(uint32_t));
     f.lp = (size_t *)calloc(n + 1, sizeof(size_t));
-    f.work = (double *)calloc(n, sizeof(double));
+    f.work = (double *)calloc(n, imag ? 2 * sizeof(double) : sizeof(double));
     inv = (uint32_t *)malloc(n * sizeof(uint32_t));
     parent = (uint32_t *)malloc(n * sizeof(uint32_t));
     anc = (uint32_t *)malloc(n * sizeof(uint32_t));
@@ -259,7 +349,7 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
         for (; top < n; ++top) ++f.lp[stack[top] + 1];
     }
     for (i = 0; i < n; ++i) {
-        if (f.lp[i + 1] > SIZE_MAX / sizeof(double) - f.lp[i]) goto done;
+        if (f.lp[i + 1] > SIZE_MAX / sizeof(double) / (imag ? 2 : 1) - f.lp[i]) goto done;
         f.lp[i + 1] += f.lp[i];
         fill[i] = f.lp[i];
         mark[i] = CHOL_NONE;
@@ -282,7 +372,7 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
     for (i = n - 1; i > 0; --i)
         anc[i - 1] = f.skip[i] == f.skip[i - 1] ? (uint32_t)i : anc[i];
     f.li = (uint32_t *)malloc((f.lp[n] - f.skip[n - 1]) * sizeof(uint32_t));
-    f.lx = (double *)malloc(f.lp[n] * sizeof(double));
+    f.lx = (double *)malloc(f.lp[n] * sizeof(double) * (imag ? 2 : 1));
     if (!f.li || !f.lx) goto done;
 
     for (i = 0; i < n; ++i)
@@ -290,6 +380,11 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
             if (a->colidx[k] == i && a->values[k] > maxd) maxd = a->values[k];
     eps = 1e-14 * maxd;
 
+    if (imag) {
+        rc = chol_hermitian_numeric(a, imag, &f, inv, parent, mark, stack, fill, eps, anc);
+        if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
+        goto success;
+    }
     /* Row i of L solves L(0:i,0:i) l = A(0:i,i). */
     x = f.work;
     for (i = 0; i < n; ++i) {
@@ -356,6 +451,7 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
         f.li[fill[i] - f.skip[i]] = (uint32_t)i;
         f.lx[fill[i]++] = sqrt(d);
     }
+success:
     *out = f;
     memset(&f, 0, sizeof(f));
     rc = GEOMLIB_SPARSE_SUCCESS;
@@ -365,8 +461,94 @@ done:
     return rc;
 }
 
+int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
+{
+    return chol_factor(a, NULL, out);
+}
+
+/* Validate and pack sorted CSR blocks [r -s; s r]. Missing entries
+ * are zeros. A nonconforming block must use the ordinary real solver. */
+int geomlib_chol_factor_pairs(const geomlib_spmat *a, geomlib_chol *out)
+{
+    if (!a || !out || !a->rowptr || !a->colidx || !a->values || a->nrows >= CHOL_NONE ||
+        a->nnz != a->rowptr[a->nrows])
+        return GEOMLIB_SPARSE_ERROR_INVALID;
+    size_t n = a->nrows / 2, nz = 0;
+    int rc = GEOMLIB_SPARSE_ERROR_INVALID;
+    if (!n || 2 * n != a->nrows || a->ncols != a->nrows) return rc;
+    geomlib_spmat h = geomlib_spmat_create(n, n, a->nnz / 2);
+    double *imag = (double *)calloc(a->nnz / 2, sizeof(double));
+    if (!h.rowptr || !imag) {
+        rc = GEOMLIB_SPARSE_ERROR_MEMORY;
+        goto done;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        size_t p = a->rowptr[2 * i], q = a->rowptr[2 * i + 1], end = a->rowptr[2 * i + 2];
+        size_t mid = q;
+        while (p < mid && q < end) {
+            uint32_t j = a->colidx[p] / 2;
+            double r = 0, s = 0, t = 0, u = 0;
+            if (a->colidx[q] / 2 != j || j >= n || nz >= h.nnz || (nz > h.rowptr[i] && h.colidx[nz - 1] >= j))
+                goto done;
+            if (a->colidx[p] == 2 * j) r = a->values[p++];
+            if (p < mid && a->colidx[p] == 2 * j + 1) s = -a->values[p++];
+            if (a->colidx[q] == 2 * j) t = a->values[q++];
+            if (q < end && a->colidx[q] == 2 * j + 1) u = a->values[q++];
+            if (r != u || s != t || (j == i && s != 0)) goto done;
+            h.colidx[nz] = j;
+            h.values[nz] = r;
+            imag[nz++] = s;
+        }
+        if (p != mid || q != end) goto done;
+        h.rowptr[i + 1] = nz;
+    }
+    h.nnz = nz;
+    rc = chol_factor(&h, imag, out);
+done:
+    geomlib_spmat_free(&h);
+    free(imag);
+    return rc;
+}
+
+static void chol_solve_pairs(geomlib_chol *f, const double *b, double *x)
+{
+    double *w = f->work;
+    for (size_t i = 0; i < f->n; ++i) {
+        w[2 * i] = b[2 * f->perm[i]];
+        w[2 * i + 1] = b[2 * f->perm[i] + 1];
+    }
+    for (size_t i = 0; i < f->n; ++i) {
+        double diag = f->lx[2 * f->lp[i]];
+        double r = w[2 * i] / diag, s = w[2 * i + 1] / diag;
+        w[2 * i] = r;
+        w[2 * i + 1] = s;
+        for (size_t p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) {
+            size_t k = f->li[p - f->skip[i]];
+            double u = f->lx[2 * p], v = f->lx[2 * p + 1];
+            w[2 * k] -= u * r - v * s;
+            w[2 * k + 1] -= u * s + v * r;
+        }
+    }
+    for (size_t i = f->n; i-- > 0;) {
+        double r = w[2 * i], s = w[2 * i + 1];
+        for (size_t p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) {
+            size_t k = f->li[p - f->skip[i]];
+            double u = f->lx[2 * p], v = f->lx[2 * p + 1];
+            r -= u * w[2 * k] + v * w[2 * k + 1];
+            s -= u * w[2 * k + 1] - v * w[2 * k];
+        }
+        w[2 * i] = r / f->lx[2 * f->lp[i]];
+        w[2 * i + 1] = s / f->lx[2 * f->lp[i]];
+    }
+    for (size_t i = 0; i < f->n; ++i) {
+        x[2 * f->perm[i]] = w[2 * i];
+        x[2 * f->perm[i] + 1] = w[2 * i + 1];
+    }
+}
+
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x)
 {
+    if (f->paired) { chol_solve_pairs(f, b, x); return; }
     size_t n = f->n, i, p;
     double *w = f->work;
     for (i = 0; i < n; ++i) w[i] = b[f->perm[i]];
@@ -387,6 +569,7 @@ void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x)
  * (Takahashi, Fagan and Chin 1973). */
 int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d)
 {
+    if (f->paired) return GEOMLIB_SPARSE_ERROR_INVALID;
     size_t n = f->n, j, p, q, nnz = f->lp[n];
     double *z = (double *)malloc((nnz ? nnz : 1) * sizeof(double));
     size_t *at = (size_t *)malloc((n ? n : 1) * sizeof(size_t)); /* place in the current column */
