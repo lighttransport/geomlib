@@ -1,5 +1,8 @@
 /* BVH robustness: scale-independent ray hits and exact closest points. */
 #include <geomlib/geomlib.h>
+extern "C" {
+#include "../src/geomlib_closest_internal.h"
+}
 #include <math.h>
 #include <stdio.h>
 #include <float.h>
@@ -9,6 +12,23 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
 
 int main() {
+    /* At a shared vertex several triangles attain zero. A hint must
+     * not override the original traversal's first hit. */
+    {
+        geomlib_trimesh m;
+        geomlib_create_sphere(&m, 1.0f, 8, 4);
+        geomlib_bvh bvh;
+        CHECK(geomlib_bvh_build(&bvh, &m, GEOMLIB_BVH_QUALITY_MEDIUM) == 0);
+        for (size_t i = 0; i < m.triangle_count; ++i) {
+            geomlib_vec3 q = m.vertices[m.indices[3 * i]], c, h;
+            uint32_t prim, hint = (uint32_t)i;
+            CHECK(geomlib_bvh_closest_point(&bvh, q, &c, NULL, &prim));
+            CHECK(geomlib_bvh_project_hint(&bvh, q, &h, &hint));
+            CHECK(prim == hint && c.x == h.x && c.y == h.y && c.z == h.z);
+        }
+        geomlib_bvh_free(&bvh);
+        geomlib_trimesh_free(&m);
+    }
     /* Tiny geometry (1e-4 units) and a short, unnormalized ray direction:
      * the old absolute parallel test (|a| < 1e-8) rejected every hit. */
     for (float s : {1e-4f, 1.0f, 1e4f}) {
@@ -38,7 +58,13 @@ int main() {
             if (i < 200) {
                 geomlib_vec3 q = geomlib_vec3_mul(geomlib_sample_sphere_volume(&rng), 2.0f * s), c;
                 float d = 0.0f, best = INFINITY;
-                CHECK(geomlib_bvh_closest_point(&bvh, q, &c, &d, NULL));
+                uint32_t prim;
+                CHECK(geomlib_bvh_closest_point(&bvh, q, &c, &d, &prim));
+                for (uint32_t hint : {prim, (uint32_t)i, UINT32_MAX}) {
+                    geomlib_vec3 hinted;
+                    CHECK(geomlib_bvh_project_hint(&bvh, q, &hinted, &hint));
+                    CHECK(hint == prim && hinted.x == c.x && hinted.y == c.y && hinted.z == c.z);
+                }
                 for (size_t k = 0; k < m.triangle_count; ++k) {
                     const uint32_t *tri = &m.indices[3 * k];
                     geomlib_vec3 p = geomlib_closest_point_triangle(q, m.vertices[tri[0]], m.vertices[tri[1]],

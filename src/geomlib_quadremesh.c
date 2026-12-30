@@ -20,6 +20,7 @@
  * C11, no external dependencies, wasm32 safe.
  */
 
+#include "geomlib_closest_internal.h"
 #include "geomlib_quad_internal.h"
 
 #include "geomlib/geomlib_accel.h"
@@ -675,6 +676,20 @@ void geomlib_qm_project_vertex(geomlib_vec3 *v, const geomlib_accel *acc)
     }
 }
 
+static void qm_project_step(geomlib_quadmesh *qm, const uint8_t *locked,
+                            const geomlib_accel *acc, size_t *hints)
+{
+    for (size_t i = 0; i < qm->vertex_count; ++i) {
+        uint32_t hint;
+        geomlib_vec3 pt;
+        if (locked && locked[i]) continue;
+        hint = (uint32_t)hints[i];
+        if (geomlib_accel_project_hint(acc, qm->vertices[i], &pt, &hint) && qm_finite_vec(pt))
+            qm->vertices[i] = pt;
+        hints[i] = hint;
+    }
+}
+
 void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
                      int laplacian_iters, int planarize_iters,
                      const geomlib_accel *acc)
@@ -771,6 +786,8 @@ void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
         return;
     }
 
+    /* Reuse the ring cursors for the previous projection per vertex. */
+    if (acc) memset(fill, 0xff, V * sizeof(*fill));
     /* Tangential Laplacian smoothing. */
     {
         int it;
@@ -788,12 +805,7 @@ void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
                 tmp[i] = geomlib_vec3_lerp(qm->vertices[i], avg, 0.5f);
             }
             memcpy(qm->vertices, tmp, V * sizeof(geomlib_vec3));
-            if (acc) {
-                for (i = 0; i < V; ++i) {
-                    if (locked && locked[i]) continue;
-                    geomlib_qm_project_vertex(&qm->vertices[i], acc);
-                }
-            }
+            if (acc) qm_project_step(qm, locked, acc, fill);
         }
     }
 
@@ -832,12 +844,7 @@ void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,
             }
             memcpy(qm->vertices, tmp, V * sizeof(geomlib_vec3));
             if (!any) break;
-            if (acc) {
-                for (i = 0; i < V; ++i) {
-                    if (locked && locked[i]) continue;
-                    geomlib_qm_project_vertex(&qm->vertices[i], acc);
-                }
-            }
+            if (acc) qm_project_step(qm, locked, acc, fill);
         }
     }
 

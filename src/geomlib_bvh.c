@@ -5,6 +5,7 @@
  * BVH and Ray Tracing Implementation
  */
 
+#include "geomlib_closest_internal.h"
 #include "geomlib/geomlib_bvh.h"
 #include "geomlib/geomlib_montecarlo.h"
 #include "geomlib_closest_triangle.h"
@@ -706,7 +707,7 @@ static double point_box_dist2(const geomlib_aabb *b, geomlib_vec3 q) {
 /* Nearest-first closest-point search from `root`; on stack overflow the
  * subtree is searched recursively instead of being dropped. */
 static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, double *best2,
-                         geomlib_vec3 *best_pt, uint32_t *best_prim) {
+                         geomlib_vec3 *best_pt, uint32_t *best_prim, uint32_t seed) {
     uint32_t stack[BVH_STACK];
     double stack_d[BVH_STACK];
     int sp = 0;
@@ -717,10 +718,20 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
         --sp;
         if (stack_d[sp] > *best2) continue;
         node = &bvh->nodes[stack[sp]];
+visit:
         if (node->is_leaf) {
             uint32_t i;
             for (i = 0; i < node->data.leaf.primitive_count; i++) {
                 uint32_t prim = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
+                if (prim == seed) {
+                    /* The seed is already projected. Until the first hit,
+                     * best2 is its inclusive bound and best_pt its point. */
+                    if (*best_prim == UINT32_MAX) {
+                        *best_prim = prim;
+                        if (*best2 == 0.0) return;
+                    }
+                    continue;
+                }
                 const uint32_t *tri = &bvh->mesh->indices[prim * 3];
                 /* A leaf can span several disjoint triangles. Skip the
                  * extended-precision projection when the individual
@@ -734,7 +745,7 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
                                             bvh->mesh->vertices[tri[2]]);
                 double dx = (double)pt.x - q.x, dy = (double)pt.y - q.y, dz = (double)pt.z - q.z;
                 double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < *best2) {
+                if (d2 < *best2 || (d2 == *best2 && *best_prim == UINT32_MAX)) {
                     *best2 = d2;
                     *best_pt = pt;
                     *best_prim = prim;
@@ -750,14 +761,39 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
             if (dr < dl) { near_n = r; far_n = l; near_d = dr; far_d = dl; }
             if (far_d <= *best2) {
                 if (sp < BVH_STACK) { stack[sp] = far_n; stack_d[sp++] = far_d; }
-                else closest_from(bvh, q, far_n, best2, best_pt, best_prim);
+                else closest_from(bvh, q, far_n, best2, best_pt, best_prim, seed);
             }
             if (near_d <= *best2) {
-                if (sp < BVH_STACK) { stack[sp] = near_n; stack_d[sp++] = near_d; }
-                else closest_from(bvh, q, near_n, best2, best_pt, best_prim);
+                node = &bvh->nodes[near_n];
+                goto visit;
             }
         }
     }
+}
+
+bool geomlib_bvh_project_hint(const geomlib_bvh *bvh, geomlib_vec3 q, geomlib_vec3 *pt,
+                              uint32_t *hint)
+{
+    double bound = DBL_MAX;
+    uint32_t seed = UINT32_MAX;
+    if (!bvh->node_count) return false;
+    if (*hint < bvh->mesh->triangle_count) {
+        const uint32_t *tri = bvh->mesh->indices + 3 * (size_t)*hint;
+        const geomlib_vec3 *v = bvh->mesh->vertices;
+        geomlib_vec3 p = cp_triangle(q, v[tri[0]], v[tri[1]], v[tri[2]]);
+        double dx = (double)p.x - q.x, dy = (double)p.y - q.y, dz = (double)p.z - q.z;
+        double d2 = dx * dx + dy * dy + dz * dz;
+        /* Admit the first equal-distance hit in normal traversal order. */
+        if (d2 < DBL_MAX) {
+            bound = d2;
+            seed = *hint;
+            *pt = p;
+        }
+    }
+    *hint = UINT32_MAX;
+    closest_from(bvh, q, 0, &bound, pt, hint, seed);
+    if (*hint != UINT32_MAX) return true;
+    return geomlib_bvh_closest_point(bvh, q, pt, NULL, hint);
 }
 
 bool geomlib_bvh_closest_point(
@@ -773,7 +809,7 @@ bool geomlib_bvh_closest_point(
     if (!bvh || bvh->node_count == 0 || !closest_out) {
         return false;
     }
-    closest_from(bvh, query, 0, &best2, &pt, &prim);
+    closest_from(bvh, query, 0, &best2, &pt, &prim, UINT32_MAX);
     *closest_out = pt;
     if (distance_out) {
         double dx = (double)pt.x - query.x, dy = (double)pt.y - query.y, dz = (double)pt.z - query.z;

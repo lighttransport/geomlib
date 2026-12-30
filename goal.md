@@ -1505,3 +1505,46 @@ The two cuts ran in pairs during regression testing. An earlier trial
 with less contention measured 2.783 / 1.679 and 20.233 / 12.596 seconds.
 The intact mesh used separate runs with the same driver and optimized
 build settings. These are stage measurements, not whole remesh timings.
+
+### Block updates, ordering and coherent projections (2026-12-30)
+
+Compared against 7ac2a25. The numeric Cholesky step solves groups of four
+consecutive columns in the same supernode, then applies the four updates
+to each shared destination in order. This saves three gathers and scatters
+per destination on the sparse tail. Short groups use the existing kernel.
+Nested dissection skips the second adjacency scan when consecutive BFS
+entries have identical external neighbors. This uses the inverse permutation
+workspace before it is populated and leaves the permutation and fill unchanged.
+
+On the intact 1,035,026-triangle OFF input the repeated orientation comparison
+took 108.05 vs 84.75 CPU seconds and 1,340,196 vs 1,340,116 KiB peak RSS.
+All 517,515 directions matched byte for byte. Other tests ran concurrently.
+The combined build also took 98.65 seconds during a rebuild. The blocked
+kernel alone measured 78.66 seconds on the intact scan and 8.74 on the
+262,144 cut. The isolated ordering stage on the intact scan measured
+4.12 and 4.08 vs 3.29 and 3.29 CPU seconds. Gains depend on contention.
+
+Two alternatives lost on the 262,144 cut. Using layers derived from distance
+to both ends took 9.28 seconds and 293,828 KiB. Removing one peripheral sweep
+took 9.50 seconds and 288,800 KiB, against 8.74 and 285,400 KiB for the
+blocked kernel with original ordering. Neither alternative was retained.
+
+During relaxation each vertex reuses its previous triangle as a BVH upper
+bound, stored in the ring construction scratch. Walk the nearer child
+directly and defer the farther one. A hint cannot win a tie ahead of the
+ordinary traversal. Projecting the seed twice lost on the smallest cut,
+so reuse its point when the traversal reaches that triangle.
+
+| Open cut triangles | CLI user seconds before / after | Peak KiB before / after |
+| ---: | ---: | ---: |
+| 16,384 | 4.12 / 3.89 | 10,808 / 11,008 |
+| 65,536 | 18.25 / 17.15 | 31,344 / 31,112 |
+| 262,144 | 81.48 / 75.71 | 103,816 / 103,712 |
+
+One simultaneous pair per cut alongside the test suites. Every non-timing
+field matched. Wall time varied, including 24.81 vs 25.66 seconds for the
+middle cut. Peak memory on the smallest cut rose by 200 KiB.
+
+The full intact scan remesh reached the 1,200-second wall limit after
+1,023.95 user seconds and a peak of 1,507,224 KiB so far. It emitted no
+mesh, leaving end-to-end quality and final memory use unmeasured.

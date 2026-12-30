@@ -1,4 +1,5 @@
 /* Ray-query acceleration facade. See geomlib_accel.h. */
+#include "geomlib_closest_internal.h"
 #include "geomlib/geomlib_accel.h"
 #include "geomlib/geomlib_parallel.h"
 
@@ -213,4 +214,13 @@ bool geomlib_accel_closest_point(const geomlib_accel *a, geomlib_vec3 q,
     }
 #endif
     return geomlib_bvh_closest_point(&a->bvh, q, closest, dist, prim);
+}
+
+bool geomlib_accel_project_hint(const geomlib_accel *a, geomlib_vec3 q, geomlib_vec3 *pt,
+                                uint32_t *hint)
+{
+#if defined(GEOMLIB_HAVE_LIGHTRT)
+    if (a->lrt) return geomlib_accel_closest_point(a, q, pt, NULL, hint);
+#endif
+    return geomlib_bvh_project_hint(&a->bvh, q, pt, hint);
 }
