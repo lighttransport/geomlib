@@ -1744,3 +1744,11 @@ All 25 remeshing tests passed in each of four native configurations,
 including rotated seams in both triangle orders. All 231 WebAssembly
 checks passed. Results matched on 960 generated cases, 408 holdouts,
 732 patches, 15 larger samples and 12 CAD fixtures.
+
+### 2026-12-31: orientation power iteration cap
+
+Reduced the fixed 50-iteration power loop in `orientation_field` to 25 iterations.
+Fumane index 12: orientation wall 21.29 -> 17.11 s, total 73.01 -> 66.47 s,
+peak unchanged ~795 MiB, hash unchanged 211a24e2d4ae2898, quality unchanged.
+Full strict suite 268/268 passed. Added FQ_PROFILE orientation timing and
+FQ_ORIENT_DUMP operator/RHS capture.
