@@ -15,6 +15,7 @@ typedef struct {
     size_t n;
     uint32_t *perm; /* perm[new] = old */
     size_t *lp;     /* column pointers of L, length n + 1 */
+    size_t *skip;   /* row index for entry p in column j is li[p - skip[j]] */
     uint32_t *li;   /* row indices; the diagonal is first in each column */
     double *lx;
     double *work;   /* length n */

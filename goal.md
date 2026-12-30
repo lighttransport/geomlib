@@ -1480,3 +1480,28 @@ One paired run per cut alongside tests. All non-timing fields matched,
 including hashes and existing quality warnings. Memory did increase on
 the middle cut. Timing depends on machine load and these cuts exercise
 the pairing fallback, so the reductions need not apply to other meshes.
+
+### Shared Cholesky column patterns (2026-12-30)
+
+For a column whose elimination-tree parent is the next column, the
+parent's pattern contains all rows below the child's diagonal. Equal
+lengths after removing the diagonal imply equal patterns. Store that
+suffix once and update the consecutive rows of the diagonal block
+directly during numeric factorization. Keep the permutation, arithmetic
+order and double precision. The extra offset costs one size_t per
+column, so a diagonal matrix uses more storage.
+
+Direct orientation on cached OFF meshes compared with 65a0c9c. CPU
+seconds cover the solve including assembly, excluding file I/O. Peak
+RSS covers the process. All direction buffers matched byte for byte.
+
+| Triangles | CPU seconds before / after | Peak KiB before / after |
+| ---: | ---: | ---: |
+| 65,536 | 3.035 / 2.480 | 82,020 / 64,088 |
+| 262,144 | 22.168 / 16.137 | 375,804 / 285,352 |
+| 1,035,026 | 195.441 / 117.765 | 1,805,876 / 1,340,468 |
+
+The two cuts ran in pairs during regression testing. An earlier trial
+with less contention measured 2.783 / 1.679 and 20.233 / 12.596 seconds.
+The intact mesh used separate runs with the same driver and optimized
+build settings. These are stage measurements, not whole remesh timings.

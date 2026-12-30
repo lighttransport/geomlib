@@ -116,6 +116,31 @@ int main()
         geomlib_spmat_free(&a);
     }
     {
+        /* I plus the complete graph Laplacian has a dense factor and
+         * inverse (I + 11^T)/(n+1). Every column shares one index list. */
+        const size_t n = 24;
+        Triplets t;
+        for (size_t i = 0; i < n; ++i) {
+            t.add(i, i, 1.0);
+            for (size_t j = 0; j < i; ++j) t.edge(i, j, 1.0);
+        }
+        geomlib_spmat a = t.build(n);
+        geomlib_chol f = {};
+        check(worst_residual(a) < 1e-11, "shared row indices residual");
+        int rc = geomlib_chol_factor(&a, &f);
+        check(rc == GEOMLIB_SPARSE_SUCCESS, "dense factor");
+        if (rc == GEOMLIB_SPARSE_SUCCESS) {
+            check(f.lp[n] - f.skip[n - 1] == n, "one shared row list");
+            double d[n] = {};
+            bool ok = geomlib_chol_inverse_diagonal(&f, d) == GEOMLIB_SPARSE_SUCCESS;
+            for (size_t i = 0; i < n; ++i)
+                ok = ok && std::fabs(d[i] - 2.0 / (n + 1)) < 1e-12;
+            check(ok, "shared row indices inverse diagonal");
+            geomlib_chol_free(&f);
+        }
+        geomlib_spmat_free(&a);
+    }
+    {
         /* Singular (pure Laplacian) and indefinite systems are rejected. */
         Triplets s, d;
         for (size_t i = 1; i < 100; ++i) s.edge(i - 1, i, 1.0);

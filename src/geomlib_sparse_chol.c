@@ -240,12 +240,29 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
         for (; top < n; ++top) ++f.lp[stack[top] + 1];
     }
     for (i = 0; i < n; ++i) {
+        if (f.lp[i + 1] > SIZE_MAX / sizeof(double) - f.lp[i]) goto done;
         f.lp[i + 1] += f.lp[i];
         fill[i] = f.lp[i];
         mark[i] = CHOL_NONE;
     }
-    if (f.lp[n] > SIZE_MAX / sizeof(double)) goto done;
-    f.li = (uint32_t *)malloc(f.lp[n] * sizeof(uint32_t));
+    /* The rows below a diagonal are a subset of its parent's rows.
+     * If the next column is the parent and has exactly one fewer row,
+     * its entire pattern is the suffix of this one. Share those indices
+     * while retaining separate numerical values. Reuse anc for the end
+     * of each consecutive diagonal block. */
+    f.skip = (size_t *)malloc(n * sizeof(size_t));
+    if (!f.skip) goto done;
+    f.skip[0] = 0;
+    for (i = 1; i < n; ++i) {
+        size_t len = f.lp[i + 1] - f.lp[i];
+        f.skip[i] = f.skip[i - 1];
+        if (parent[i - 1] == i && f.lp[i] - f.lp[i - 1] == len + 1)
+            f.skip[i] += len;
+    }
+    anc[n - 1] = (uint32_t)n;
+    for (i = n - 1; i > 0; --i)
+        anc[i - 1] = f.skip[i] == f.skip[i - 1] ? (uint32_t)i : anc[i];
+    f.li = (uint32_t *)malloc((f.lp[n] - f.skip[n - 1]) * sizeof(uint32_t));
     f.lx = (double *)malloc(f.lp[n] * sizeof(double));
     if (!f.li || !f.lx) goto done;
 
@@ -270,9 +287,12 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
             size_t p, end = fill[j];
             double lij = x[j] / f.lx[f.lp[j]];
             x[j] = 0.0;
-            for (p = f.lp[j] + 1; p < end; ++p) x[f.li[p]] -= f.lx[p] * lij;
+            size_t first = f.lp[j] + 1, dense = anc[j] - j - 1;
+            if (dense > end - first) dense = end - first;
+            for (p = 0; p < dense; ++p) x[j + 1 + p] -= f.lx[first + p] * lij;
+            for (p = first + dense; p < end; ++p) x[f.li[p - f.skip[j]]] -= f.lx[p] * lij;
             d -= lij * lij;
-            f.li[end] = (uint32_t)i;
+            f.li[end - f.skip[j]] = (uint32_t)i;
             f.lx[end] = lij;
             fill[j] = end + 1;
         }
@@ -280,7 +300,7 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
             rc = GEOMLIB_SPARSE_ERROR_INVALID;
             goto done;
         }
-        f.li[fill[i]] = (uint32_t)i;
+        f.li[fill[i] - f.skip[i]] = (uint32_t)i;
         f.lx[fill[i]++] = sqrt(d);
     }
     *out = f;
@@ -300,11 +320,11 @@ void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x)
     for (i = 0; i < n; ++i) {
         double y = w[i] / f->lx[f->lp[i]];
         w[i] = y;
-        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) w[f->li[p]] -= f->lx[p] * y;
+        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) w[f->li[p - f->skip[i]]] -= f->lx[p] * y;
     }
     for (i = n; i-- > 0;) {
         double s = w[i];
-        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) s -= f->lx[p] * w[f->li[p]];
+        for (p = f->lp[i] + 1; p < f->lp[i + 1]; ++p) s -= f->lx[p] * w[f->li[p - f->skip[i]]];
         w[i] = s / f->lx[f->lp[i]];
     }
     for (i = 0; i < n; ++i) x[f->perm[i]] = w[i];
@@ -322,12 +342,12 @@ int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d)
     for (j = n; j-- > 0;) {
         size_t b = f->lp[j], e = f->lp[j + 1];
         double s = 1.0 / f->lx[b];
-        for (p = b; p < e; ++p) { at[f->li[p]] = p; z[p] = 0.0; }
+        for (p = b; p < e; ++p) { at[f->li[p - f->skip[j]]] = p; z[p] = 0.0; }
         for (p = b + 1; p < e; ++p) {
-            size_t k = f->li[p];
+            size_t k = f->li[p - f->skip[j]];
             /* Column k of the inverse holds all pairs of rows of column j from k on. */
             for (q = f->lp[k]; q < f->lp[k + 1]; ++q) {
-                size_t i = at[f->li[q]];
+                size_t i = at[f->li[q - f->skip[k]]];
                 if (i == SIZE_MAX) continue;
                 z[i] -= f->lx[p] * z[q];
                 if (i != p) z[p] -= f->lx[i] * z[q];
@@ -336,7 +356,7 @@ int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d)
         for (p = b + 1; p < e; ++p) z[p] *= s;
         for (p = b + 1; p < e; ++p) z[b] -= f->lx[p] * z[p];
         z[b] = (z[b] + s) * s;
-        for (p = b; p < e; ++p) at[f->li[p]] = SIZE_MAX;
+        for (p = b; p < e; ++p) at[f->li[p - f->skip[j]]] = SIZE_MAX;
         d[f->perm[j]] = z[b];
     }
     free(z); free(at);
@@ -346,6 +366,6 @@ int geomlib_chol_inverse_diagonal(const geomlib_chol *f, double *d)
 void geomlib_chol_free(geomlib_chol *f)
 {
     if (!f) return;
-    free(f->perm); free(f->lp); free(f->li); free(f->lx); free(f->work);
+    free(f->perm); free(f->lp); free(f->skip); free(f->li); free(f->lx); free(f->work);
     memset(f, 0, sizeof(*f));
 }
