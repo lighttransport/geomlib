@@ -19,13 +19,16 @@
 /* Breadth-first search from `start` over vertices labelled `lab`, appending to
  * `queue`. Marks visited vertices with their level. Returns the count. */
 static size_t chol_bfs(const geomlib_spmat *a, const uint32_t *label, uint32_t lab,
-                       uint32_t *level, uint32_t start, uint32_t *queue)
+                       uint32_t *level, uint32_t start, uint32_t *queue, const uint32_t *twin)
 {
     size_t head = 0, tail = 0, k;
     queue[tail++] = start;
     level[start] = 0;
     while (head < tail) {
         uint32_t v = queue[head++];
+        /* Both rows are already discovered. The first scanned all their
+         * common neighbors, so the second cannot add a queue entry. */
+        if (head > 1 && twin[v] == queue[head - 2]) continue;
         for (k = a->rowptr[v]; k < a->rowptr[v + 1]; ++k) {
             uint32_t w = a->colidx[k];
             if (label[w] != lab || level[w] != CHOL_NONE) continue;
@@ -38,7 +41,7 @@ static size_t chol_bfs(const geomlib_spmat *a, const uint32_t *label, uint32_t l
 
 /* Nested dissection. perm[lo, hi) holds the vertices of a pending block; its
  * separator moves to the end of the range and the two halves are pushed. */
-static int chol_order(const geomlib_spmat *a, uint32_t *perm)
+static int chol_order(const geomlib_spmat *a, uint32_t *perm, uint32_t *twin)
 {
     size_t n = a->nrows, i, sp = 0;
     uint32_t *label = (uint32_t *)malloc(n * sizeof(uint32_t));
@@ -53,6 +56,22 @@ static int chol_order(const geomlib_spmat *a, uint32_t *perm)
     if (!label || !level || !queue || !lcount || !stack) goto done;
     for (i = 0; i < n; ++i) {
         perm[i] = (uint32_t)i;
+        twin[i] = CHOL_NONE;
+        /* Two coordinates per vertex often have identical neighbors
+         * except for the diagonal. Reuse the future inverse permutation. */
+        if (i & 1) {
+            size_t p = a->rowptr[i - 1], q = a->rowptr[i], end = a->rowptr[i + 1];
+            while (p < a->rowptr[i] && q < end) {
+                uint32_t u = a->colidx[p], v = a->colidx[q];
+                if (u != v && !(u == i - 1 && v == i)) break;
+                ++p;
+                ++q;
+            }
+            if (p == a->rowptr[i] && q == end) {
+                twin[i] = (uint32_t)(i - 1);
+                twin[i - 1] = (uint32_t)i;
+            }
+        }
         level[i] = CHOL_NONE;
     }
     stack[0] = 0;
@@ -70,7 +89,7 @@ static int chol_order(const geomlib_spmat *a, uint32_t *perm)
         lab = next_label++;
         for (i = lo; i < hi; ++i) label[perm[i]] = lab;
 
-        count = chol_bfs(a, label, lab, level, perm[lo], queue);
+        count = chol_bfs(a, label, lab, level, perm[lo], queue, twin);
         if (count < m) {
             /* Disconnected: lay the components out contiguously. */
             size_t begin = 0;
@@ -81,7 +100,7 @@ static int chol_order(const geomlib_spmat *a, uint32_t *perm)
             for (i = lo; i < hi; ++i) {
                 size_t got;
                 if (level[perm[i]] != CHOL_NONE) continue;
-                got = chol_bfs(a, label, lab, level, perm[i], queue + begin);
+                got = chol_bfs(a, label, lab, level, perm[i], queue + begin, twin);
                 stack[2 * sp] = lo + begin;
                 stack[2 * sp + 1] = lo + begin + got;
                 ++sp;
@@ -98,7 +117,7 @@ static int chol_order(const geomlib_spmat *a, uint32_t *perm)
         for (pass = 0; pass < 2; ++pass) {
             uint32_t far = queue[m - 1];
             for (i = 0; i < m; ++i) level[queue[i]] = CHOL_NONE;
-            chol_bfs(a, label, lab, level, far, queue);
+            chol_bfs(a, label, lab, level, far, queue, twin);
         }
         nlev = (size_t)level[queue[m - 1]] + 1;
         if (nlev < 3) {
@@ -213,7 +232,7 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
     if (!f.perm || !f.lp || !f.work || !inv || !parent || !anc || !mark ||
         !stack || !fill)
         goto done;
-    rc = chol_order(a, f.perm);
+    rc = chol_order(a, f.perm, inv);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
     rc = GEOMLIB_SPARSE_ERROR_MEMORY;
     for (i = 0; i < n; ++i) inv[f.perm[i]] = (uint32_t)i;
@@ -285,6 +304,40 @@ int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
         for (; top < n; ++top) {
             uint32_t j = stack[top];
             size_t p, end = fill[j];
+            /* Solve four consecutive columns of one supernode in order.
+             * Their filled tails coincide, so each destination needs just
+             * one gather and scatter. Preserve subtraction order. */
+            if (anc[j] - j >= 4 && n - top >= 4 && stack[top + 1] == j + 1 &&
+                stack[top + 2] == j + 2 && stack[top + 3] == j + 3) {
+                double coeff[4];
+                const double *col[4];
+                size_t len = end - f.lp[j], dense = anc[j] - j;
+                const uint32_t *rows = f.li + (f.lp[j] - f.skip[j]);
+                if (dense > len) dense = len;
+                for (size_t r = 0; r < 4; ++r) {
+                    size_t b = f.lp[j + r];
+                    double v = x[j + r] / f.lx[b];
+                    x[j + r] = 0.0;
+                    for (p = r + 1; p < 4; ++p) x[j + p] -= f.lx[b + p - r] * v;
+                    d -= v * v;
+                    coeff[r] = v;
+                    col[r] = f.lx + (b - r);
+                    f.lx[fill[j + r]++] = v;
+                }
+                for (p = 4; p < dense; ++p) {
+                    double v = x[j + p];
+                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
+                    x[j + p] = v;
+                }
+                for (; p < len; ++p) {
+                    double v = x[rows[p]];
+                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
+                    x[rows[p]] = v;
+                }
+                f.li[end - f.skip[j]] = (uint32_t)i;
+                top += 3;
+                continue;
+            }
             double lij = x[j] / f.lx[f.lp[j]];
             x[j] = 0.0;
             size_t first = f.lp[j] + 1, dense = anc[j] - j - 1;
