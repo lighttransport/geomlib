@@ -148,7 +148,7 @@ double geomlib_fq_rim_segment(const fq_rim *r, size_t k, geomlib_vec3 x, geomlib
 void geomlib_fq_rim_project(fq_rim *r, size_t v, geomlib_vec3 *x);
 
 int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_params *params,
-                    float rim_cos, geomlib_quadmesh *output);
+                    float rim_cos, const geomlib_accel *source, geomlib_quadmesh *output);
 int geomlib_qm_copy_trimesh(const geomlib_trimesh *in, geomlib_trimesh *out);
 
 /* Shape of a triangle, 0 when it is flat. */

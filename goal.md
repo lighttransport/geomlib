@@ -1452,3 +1452,31 @@ positive signed volume and the same genus. Row 0 has two components of
 genus one. Rows 1–10 each have one component with genus 2, 2, 4, 0, 11,
 0, 3, 2, 7 and 1 respectively. Row 11 still returns error 2. These
 checks do not exclude geometric self-intersections.
+
+### Orientation matrix and open smoothing (2026-12-30)
+
+Compared with 1eac33e using the same optimized native build and cached
+OFF inputs. The orientation solve now assembles sorted CSR rows directly
+from the vertex adjacency after seeding. It keeps repeated triangle-edge
+weights, skips self edges and frees adjacency and normals before solving.
+On 1,035,026 triangles the complete direct orientation solve produced
+byte-identical directions for all 517,515 vertices. Peak process RSS fell
+from 2,474,964 to 1,805,876 KiB (27%). Solve CPU time was 198.9 vs 195.4 s.
+This measures orientation alone. A 22 CPU second sample overstated the
+memory reduction because the factor continued to grow after sampling.
+
+Open pairing reuses the source surface index. Relaxation continues through
+iterations 2, 5, 10 and 15 with a single trial position buffer, keeping the
+best positions independently. Jagged rim trials discard impossible face
+counts before smoothing and shrink the corner list after filtering.
+
+| Input triangles | CLI user seconds before / after | Peak KiB before / after |
+| ---: | ---: | ---: |
+| 16,384 | 5.79 / 3.94 | 11,584 / 11,012 |
+| 65,536 | 25.92 / 17.70 | 30,492 / 31,304 |
+| 262,144 | 111.49 / 78.53 | 108,648 / 103,776 |
+
+One paired run per cut alongside tests. All non-timing fields matched,
+including hashes and existing quality warnings. Memory did increase on
+the middle cut. Timing depends on machine load and these cuts exercise
+the pairing fallback, so the reductions need not apply to other meshes.

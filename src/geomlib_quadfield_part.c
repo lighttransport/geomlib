@@ -898,7 +898,7 @@ static void open_setup_build(const geomlib_trimesh *w, double quad, fq_corners c
 
 /* The pairing method, which keeps the topology of every surface. */
 static int part_pairing(const geomlib_trimesh *part, double quad,
-                          const geomlib_quadremesh_params *p, const geomlib_accel *closed_acc, int one_sided,
+                          const geomlib_quadremesh_params *p, const geomlib_accel *acc, int closed, int one_sided,
                           geomlib_quadmesh *out)
 {
     int attempt, rc = GEOMLIB_MESH_ERROR_INVALID;
@@ -910,7 +910,7 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
         geomlib_quadmesh_stats st;
         pp.output_mode = GEOMLIB_QUAD_OUTPUT_MIXED;
         pp.target_edge_length = 0.0f;
-        rc = geomlib_remesh_to_quads(part, &pp, out);
+        rc = geomlib_qm_pair(part, &pp, 0.0f, acc, out);
         if (rc == GEOMLIB_MESH_SUCCESS) {
             int vr = geomlib_quadmesh_validate(out, &st);
             int ok = vr == GEOMLIB_MESH_SUCCESS ||
@@ -925,18 +925,18 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
         pp.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
         /* The split into quads halves the edges. */
         pp.target_edge_length = attempt == 0 ? (float)(2.0 * quad) : 0.0f;
-        rc = geomlib_remesh_to_quads(part, &pp, out);
+        rc = geomlib_qm_pair(part, &pp, 0.0f, acc, out);
         if (rc == GEOMLIB_MESH_SUCCESS) {
             rc = geomlib_quadmesh_validate(out, &st);
-            if (rc == GEOMLIB_MESH_ERROR_DEGENERATE && closed_acc &&
+            if (rc == GEOMLIB_MESH_ERROR_DEGENERATE && closed &&
                 p->project_to_surface && p->smoothing_iterations > 0) {
-                rc = part_fit_corners(out, closed_acc, NULL, quad, 1);
+                rc = part_fit_corners(out, acc, NULL, quad, 1);
                 if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_quadmesh_validate(out, &st);
             }
             /* A one-sided surface has no orientation to keep. */
             if (rc == GEOMLIB_MESH_ERROR_INVALID && one_sided && st.is_manifold && st.min_scaled_jacobian > 1e-6f)
                 rc = GEOMLIB_MESH_SUCCESS;
-            if (rc == GEOMLIB_MESH_SUCCESS && ((closed_acc && st.boundary_edges) || out->triangle_count))
+            if (rc == GEOMLIB_MESH_SUCCESS && ((closed && st.boundary_edges) || out->triangle_count))
                 rc = GEOMLIB_MESH_ERROR_INVALID;
         }
         if (getenv("FQ_DEBUG")) fprintf(stderr, "fq: pairing %d rc=%d\n", attempt, rc);
@@ -1016,7 +1016,8 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
 {
     static const int steps[] = {2, 5, 10, 15};
     geomlib_quadmesh_stats st, best_st;
-    geomlib_quadmesh best = {0};
+    geomlib_quadmesh trial;
+    size_t bytes;
     uint8_t *locked;
     float base;
     size_t i;
@@ -1027,32 +1028,29 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
     locked = part_boundary_vertices(q);
     if (!locked) return;
     base = st.min_scaled_jacobian;
-    best_st = st;
-    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
-        geomlib_quadmesh cand = part_clone_mesh(q);
-        if (!cand.vertices) continue;
-        geomlib_qm_relax(&cand, locked, steps[i], 0, p->project_to_surface ? acc : NULL);
-        if (geomlib_quadmesh_compute_stats(&cand, &best_st) == GEOMLIB_MESH_SUCCESS &&
-            best_st.min_scaled_jacobian > base) {
-            geomlib_quadmesh_free(&best);
-            best = cand;
-            base = best_st.min_scaled_jacobian;
-        } else {
-            geomlib_quadmesh_free(&cand);
+    /* Relaxation only changes positions. Continue from each checkpoint
+     * even when its score lost, keeping the best positions in q. */
+    trial = *q;
+    bytes = q->vertex_count * sizeof(*q->vertices);
+    trial.vertices = (geomlib_vec3 *)malloc(bytes);
+    if (trial.vertices) {
+        memcpy(trial.vertices, q->vertices, bytes);
+        for (i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+            int extra = steps[i] - (i ? steps[i - 1] : 0);
+            geomlib_qm_relax(&trial, locked, extra, 0, p->project_to_surface ? acc : NULL);
+            if (geomlib_quadmesh_compute_stats(&trial, &best_st) == GEOMLIB_MESH_SUCCESS &&
+                best_st.min_scaled_jacobian > base) {
+                memcpy(q->vertices, trial.vertices, bytes);
+                base = best_st.min_scaled_jacobian;
+            }
         }
-    }
-    free(locked);
-    if (best.vertices) {
-        geomlib_quadmesh_free(q);
-        *q = best;
+        free(trial.vertices);
     }
     /* Local corner moves on interior vertices can open the remaining flat quads. */
-    if (p->project_to_surface && acc && geomlib_quadmesh_compute_stats(q, &st) == GEOMLIB_MESH_SUCCESS &&
-        st.min_scaled_jacobian <= 0.2f) {
+    if (p->project_to_surface && acc && base <= 0.2f) {
         fq_rim rim;
         geomlib_quadmesh cand = part_clone_mesh(q);
-        locked = part_boundary_vertices(q);
-        if (cand.vertices && locked) {
+        if (cand.vertices) {
             memset(&rim, 0, sizeof(rim));
             rim.fixed = locked;
             rim.at = (size_t *)malloc((q->vertex_count ? q->vertex_count : 1) * sizeof(size_t));
@@ -1068,8 +1066,8 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
                 free(rim.at);
             } else geomlib_quadmesh_free(&cand);
         } else geomlib_quadmesh_free(&cand);
-        free(locked);
     }
+    free(locked);
 }
 
 static double part_area(const geomlib_trimesh *part)
@@ -1177,7 +1175,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, part_search 
     if (rc != GEOMLIB_MESH_ERROR_MEMORY) {
         if (out->quad_count) rc = GEOMLIB_MESH_SUCCESS;
         else if (search == PART_BALANCE_RIM) rc = GEOMLIB_MESH_ERROR_INVALID;
-        else rc = part_pairing(part, quad, p, NULL, !two_sided, out);
+        else rc = part_pairing(part, quad, p, acc, 0, !two_sided, out);
     }
     if (rc == GEOMLIB_MESH_SUCCESS && out->quad_count) part_improve_open(out, p, acc, quad);
     geomlib_accel_free(acc);
@@ -2063,6 +2061,11 @@ static int part_try_jagged(const geomlib_trimesh *part, double quad, double area
     chi = (long long)part->vertex_count - (long long)(part->triangle_count + count) / 2;
     sharp = part_sharp_rim(part, edges, count);
     if (sharp < (part->triangle_count >= FQ_LARGE_PATCH ? 96u : 32u) || 3 * sharp < count) goto done;
+    /* Only the compacted sharp corners are needed during pairing. */
+    {
+        qm_corner *compact = (qm_corner *)realloc(edges, sharp * sizeof(*edges));
+        if (compact) edges = compact;
+    }
     acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
     if (!acc) goto done;
     /* The all-quad split halves the edge length. Allow extra room
@@ -2072,10 +2075,17 @@ static int part_try_jagged(const geomlib_trimesh *part, double quad, double area
         geomlib_quadmesh q = {0};
         geomlib_quadmesh_stats st;
         fq_open_quality quality;
+        double ratio;
         pp.target_edge_length = (float)(2.0 * quad * plan[i].scale);
-        if (geomlib_qm_pair(part, &pp, plan[i].straight_cos, &q) != GEOMLIB_MESH_SUCCESS) continue;
+        if (geomlib_qm_pair(part, &pp, plan[i].straight_cos, acc, &q) != GEOMLIB_MESH_SUCCESS) continue;
+        /* Smoothing cannot change the face count checked by part_wants_retry. */
+        ratio = (double)q.quad_count * quad * quad / area;
+        if (q.triangle_count || ratio < FQ_OPEN_MIN_RATIO || ratio > FQ_OPEN_MAX_RATIO) {
+            geomlib_quadmesh_free(&q);
+            continue;
+        }
         part_improve_open(&q, p, acc, quad);
-        if (!q.triangle_count && geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
+        if (geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
             /* The split doubles the premesh rim. Unless at least 5%
              * of its edges were removed, prefer the field solve. This keeps
              * regular toothed grids on the field path. */
@@ -2575,7 +2585,7 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && p->smoothing_iterations > 0)
             part_closed_dents(out, acc, quad, want, chi);
         if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY)
-            rc = part_pairing(part, quad, p, acc, 0, out);
+            rc = part_pairing(part, quad, p, acc, 1, 0, out);
     }
     if (rc == GEOMLIB_MESH_SUCCESS && chi <= 0 && part->triangle_count <= 4096 && want >= 32 && want <= 512 &&
         out->quad_count > FQ_OPEN_MAX_RATIO * want && p->project_to_surface && p->smoothing_iterations > 0 &&

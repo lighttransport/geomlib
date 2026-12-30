@@ -875,7 +875,7 @@ geomlib_quadremesh_params geomlib_quadremesh_params_default(void)
 }
 
 int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_params *params,
-                    float rim_cos, geomlib_quadmesh *output)
+                    float rim_cos, const geomlib_accel *source, geomlib_quadmesh *output)
 {
     geomlib_quadremesh_params def = geomlib_quadremesh_params_default();
     const geomlib_quadremesh_params *p = params ? params : &def;
@@ -887,7 +887,8 @@ int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_param
     qm_graph graph;
     uint8_t *locked = NULL;
     geomlib_quadmesh mixed;
-    geomlib_accel *acc = NULL;
+    geomlib_accel *owned = NULL;
+    const geomlib_accel *acc = NULL;
     size_t i, k;
     size_t T;
     size_t nquads, ntris;
@@ -1147,7 +1148,8 @@ int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_param
      * all-quad projection), so build it after the matching peak. */
     if (p->project_to_surface || p->smoothing_iterations > 0 ||
         p->planarize_iterations > 0) {
-        acc = geomlib_accel_create(input, GEOMLIB_ACCEL_BUILTIN);
+        if (!source) owned = geomlib_accel_create(input, GEOMLIB_ACCEL_BUILTIN);
+        acc = source ? source : owned;
     }
 
     geomlib_qm_relax(&mixed, locked, p->smoothing_iterations,
@@ -1180,7 +1182,7 @@ cleanup:
         free(tris);
         memset(output, 0, sizeof(*output));
     }
-    if (acc) geomlib_accel_free(acc);
+    if (owned) geomlib_accel_free(owned);
     free(locked);
     free(mt.match);
     free(mt.match_cand);
@@ -1195,5 +1197,5 @@ int geomlib_remesh_to_quads(const geomlib_trimesh *input,
                             const geomlib_quadremesh_params *params,
                             geomlib_quadmesh *output)
 {
-    return geomlib_qm_pair(input, params, 0.0f, output);
+    return geomlib_qm_pair(input, params, 0.0f, NULL, output);
 }
