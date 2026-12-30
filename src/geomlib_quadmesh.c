@@ -7,8 +7,6 @@
 
 #include "geomlib_quad_internal.h"
 
-#include "geomlib/geomlib_quality.h"
-
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
@@ -39,39 +37,30 @@ static bool qm_valid_face(const uint32_t *idx, size_t n, size_t vertex_count)
     return true;
 }
 
+/* Same edge order, thresholds and radius arithmetic as
+ * geomlib_compute_triangle_quality. Most callers need only shape, so
+ * avoid the angle calculations and optionally reuse lengths for aspect. */
+static float qm_triangle_metrics(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c, float *aspect)
+{
+    geomlib_vec3 ab = geomlib_vec3_sub(b, a);
+    geomlib_vec3 bc = geomlib_vec3_sub(c, b);
+    geomlib_vec3 ca = geomlib_vec3_sub(a, c);
+    float x = geomlib_vec3_length(ab), y = geomlib_vec3_length(bc), z = geomlib_vec3_length(ca);
+    float area = geomlib_vec3_length(geomlib_vec3_cross(ab, geomlib_vec3_negate(ca))) * 0.5f;
+    if (aspect) {
+        float lo = fminf(x, fminf(y, z));
+        float hi = fmaxf(x, fmaxf(y, z));
+        *aspect = lo > 1e-12f ? hi / lo : FLT_MAX;
+    }
+    if (area < 1e-14f) return 0.0f;
+    float inner = (2.0f * area) / (x + y + z);
+    float outer = (x * y * z) / (4.0f * area);
+    return outer > 1e-10f ? (inner / outer) * 2.0f : 0.0f;
+}
+
 float geomlib_qm_tri_shape(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
 {
-    geomlib_quality_thresholds th = geomlib_quality_thresholds_default();
-    geomlib_triangle_quality q;
-    th.min_area_threshold = 1e-14f;
-    q = geomlib_compute_triangle_quality(a, b, c, &th);
-    return q.shape_measure;
-}
-
-static float qm_tri_min_angle(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
-{
-    float a0 = qm_angle_deg(b, a, c);
-    float a1 = qm_angle_deg(a, b, c);
-    float a2 = qm_angle_deg(a, c, b);
-    return fminf(a0, fminf(a1, a2));
-}
-
-static float qm_tri_max_angle(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
-{
-    float a0 = qm_angle_deg(b, a, c);
-    float a1 = qm_angle_deg(a, b, c);
-    float a2 = qm_angle_deg(a, c, b);
-    return fmaxf(a0, fmaxf(a1, a2));
-}
-
-static float qm_tri_aspect(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c)
-{
-    float l0 = geomlib_vec3_length(geomlib_vec3_sub(a, b));
-    float l1 = geomlib_vec3_length(geomlib_vec3_sub(b, c));
-    float l2 = geomlib_vec3_length(geomlib_vec3_sub(c, a));
-    float lo = fminf(l0, fminf(l1, l2));
-    float hi = fmaxf(l0, fmaxf(l1, l2));
-    return (lo > 1e-12f) ? hi / lo : FLT_MAX;
+    return qm_triangle_metrics(a, b, c, NULL);
 }
 
 static float qm_quad_planarity(const geomlib_vec3 *p, geomlib_vec3 *normal_out)
@@ -249,18 +238,15 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
         sum_plan += plan;
         plan_n++;
         {
-            float q0 = geomlib_qm_tri_shape(p[0], p[1], p[2]);
-            float q1 = geomlib_qm_tri_shape(p[0], p[2], p[3]);
+            float a0, a1;
+            float q0 = qm_triangle_metrics(p[0], p[1], p[2], &a0);
+            float q1 = qm_triangle_metrics(p[0], p[2], p[3], &a1);
             float jac = fminf(q0, q1);
             min_jac = fminf(min_jac, jac);
             sum_jac += jac;
             jac_n++;
-            min_aspect = fminf(min_aspect,
-                               fminf(qm_tri_aspect(p[0], p[1], p[2]),
-                                     qm_tri_aspect(p[0], p[2], p[3])));
-            max_aspect = fmaxf(max_aspect,
-                               fmaxf(qm_tri_aspect(p[0], p[1], p[2]),
-                                     qm_tri_aspect(p[0], p[2], p[3])));
+            min_aspect = fminf(min_aspect, fminf(a0, a1));
+            max_aspect = fmaxf(max_aspect, fmaxf(a0, a1));
         }
         for (i = 0; i < 4; ++i) {
             float ang = qm_angle_deg(p[(i + 3) % 4], p[i], p[(i + 1) % 4]);
@@ -273,16 +259,18 @@ int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
     for (f = 0; f < m->triangle_count; ++f) {
         geomlib_vec3 p[3];
         for (i = 0; i < 3; ++i) p[i] = m->vertices[m->triangles[f * 3 + i]];
-        {
-            float jac = geomlib_qm_tri_shape(p[0], p[1], p[2]);
-            min_jac = fminf(min_jac, jac);
-            sum_jac += jac;
-            jac_n++;
-        }
-        min_ang = fminf(min_ang, qm_tri_min_angle(p[0], p[1], p[2]));
-        max_ang = fmaxf(max_ang, qm_tri_max_angle(p[0], p[1], p[2]));
-        min_aspect = fminf(min_aspect, qm_tri_aspect(p[0], p[1], p[2]));
-        max_aspect = fmaxf(max_aspect, qm_tri_aspect(p[0], p[1], p[2]));
+        float aspect;
+        float jac = qm_triangle_metrics(p[0], p[1], p[2], &aspect);
+        float a0 = qm_angle_deg(p[1], p[0], p[2]);
+        float a1 = qm_angle_deg(p[0], p[1], p[2]);
+        float a2 = qm_angle_deg(p[0], p[2], p[1]);
+        min_jac = fminf(min_jac, jac);
+        sum_jac += jac;
+        jac_n++;
+        min_ang = fminf(min_ang, fminf(a0, fminf(a1, a2)));
+        max_ang = fmaxf(max_ang, fmaxf(a0, fmaxf(a1, a2)));
+        min_aspect = fminf(min_aspect, aspect);
+        max_aspect = fmaxf(max_aspect, aspect);
     }
     stats->min_scaled_jacobian = (jac_n ? min_jac : 0.0f);
     stats->mean_scaled_jacobian = (jac_n ? sum_jac / (float)jac_n : 0.0f);

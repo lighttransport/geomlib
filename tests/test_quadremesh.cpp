@@ -13,6 +13,7 @@
 #include <geomlib/geomlib_distance.h>
 #include <geomlib/geomlib_parameterization.h>
 #include <geomlib/geomlib_quadremesh.h>
+#include <geomlib/geomlib_quality.h>
 #include <geomlib/geomlib_subdivision.h>
 #include "test_groups.h"
 #include <geomlib/geomlib_random.h>
@@ -394,6 +395,18 @@ static void check_mixed(const char *label, const geomlib_trimesh *in,
 
 static void test_grid(void)
 {
+    /* The remesher skips angle and sliver statistics when it only
+     * needs shape. Compare the specialized calculation with the full
+     * quality routine on flat, near-threshold and ordinary triangles. */
+    geomlib_quality_thresholds th = geomlib_quality_thresholds_default();
+    th.min_area_threshold = 1e-14f;
+    bool same = true;
+    for (float h : {0.0f, 1e-14f, 2e-14f, 1e-6f, 0.37f, 1.0f, 8.0f}) {
+        geomlib_vec3 a = {0, 0, 0}, b = {1, 0, 0}, c = {0.25f, h, 0};
+        same = same && geomlib_qm_tri_shape(a, b, c) ==
+                       geomlib_compute_triangle_quality(a, b, c, &th).shape_measure;
+    }
+    check(same, "triangle shape matches full quality calculation");
     geomlib_trimesh grid = make_grid(5);
     geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
     p.max_dihedral = 1.0f;
