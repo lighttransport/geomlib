@@ -722,6 +722,13 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
             for (i = 0; i < node->data.leaf.primitive_count; i++) {
                 uint32_t prim = bvh->primitive_indices[node->data.leaf.primitive_offset + i];
                 const uint32_t *tri = &bvh->mesh->indices[prim * 3];
+                /* A leaf can span several disjoint triangles. Skip the
+                 * extended-precision projection when the individual
+                 * bounds already exclude a closer point. */
+                if (*best2 < DBL_MAX) {
+                    geomlib_aabb bounds = compute_triangle_bounds(bvh->mesh, prim);
+                    if (point_box_dist2(&bounds, q) > *best2) continue;
+                }
                 geomlib_vec3 pt = cp_triangle(q, bvh->mesh->vertices[tri[0]],
                                             bvh->mesh->vertices[tri[1]],
                                             bvh->mesh->vertices[tri[2]]);
@@ -731,6 +738,7 @@ static void closest_from(const geomlib_bvh *bvh, geomlib_vec3 q, uint32_t root, 
                     *best2 = d2;
                     *best_pt = pt;
                     *best_prim = prim;
+                    if (d2 == 0.0) return;
                 }
             }
         } else {
