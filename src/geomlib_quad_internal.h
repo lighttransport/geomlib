@@ -10,6 +10,7 @@
 
 #include "geomlib/geomlib_accel.h"
 #include "geomlib/geomlib_cross_field.h"
+#include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quadremesh.h"
 
@@ -164,6 +165,15 @@ void geomlib_qm_edgeset_free(qm_edgeset *set);
 int geomlib_qm_build_edges(const geomlib_trimesh *m, qm_edgeset *out);
 
 void geomlib_qm_project_vertex(geomlib_vec3 *v, const geomlib_accel *acc);
+
+/* Share dispatch policy across independent surface projection passes. */
+static inline void qm_project_batch(size_t count, geomlib_parallel_fn project, void *batch)
+{
+    if (count >= 65536)
+        geomlib_parallel_for(count, 1024, 8, project, batch);
+    else
+        project(0, count, 0, batch);
+}
 
 /* Laplacian relaxation followed by best-fit-plane projection of quads. */
 void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,

@@ -324,7 +324,7 @@ static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol 
         goto done;
     /* Complex entries cost two doubles. Subdivide large systems further
      * to limit fill and the number of distinct row indices. */
-    rc = chol_order(a, f.perm, inv, imag && n >= 131072 ? 8 : CHOL_LEAF);
+    rc = chol_order(a, f.perm, inv, imag && n >= GEOMLIB_CHOL_LARGE_COMPLEX ? 8 : CHOL_LEAF);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
     rc = GEOMLIB_SPARSE_ERROR_MEMORY;
     for (i = 0; i < n; ++i) inv[f.perm[i]] = (uint32_t)i;

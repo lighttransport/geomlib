@@ -24,7 +24,6 @@
 #include "geomlib_quad_internal.h"
 
 #include "geomlib/geomlib_accel.h"
-#include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_topology.h"
 #include "geomlib_premesh.h"
 
@@ -704,10 +703,7 @@ static void qm_project_step(geomlib_quadmesh *qm, const uint8_t *locked,
                             const geomlib_accel *acc, size_t *hints)
 {
     qm_projection batch = {qm, locked, acc, hints};
-    if (qm->vertex_count >= 65536)
-        geomlib_parallel_for(qm->vertex_count, 1024, 8, qm_project_range, &batch);
-    else
-        qm_project_range(0, qm->vertex_count, 0, &batch);
+    qm_project_batch(qm->vertex_count, qm_project_range, &batch);
 }
 
 void geomlib_qm_relax(geomlib_quadmesh *qm, const uint8_t *locked,

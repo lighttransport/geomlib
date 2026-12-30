@@ -11,6 +11,9 @@
 
 #include "geomlib/geomlib_sparse.h"
 
+/* Threshold in complex unknowns, each representing two real coordinates. */
+#define GEOMLIB_CHOL_LARGE_COMPLEX 131072u
+
 typedef struct {
     size_t n;
     uint32_t *perm; /* perm[new] = old */

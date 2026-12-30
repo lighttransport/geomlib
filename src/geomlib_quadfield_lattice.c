@@ -753,7 +753,7 @@ static int lattice_harmonic(fq_lattice_ctx *c)
         goto done;
     /* With no axis constraints every variable has both coordinates.
      * A quarter turn then needs just one signed real or imaginary term. */
-    int packed = N >= 262144 && N == 2 * c->nvar;
+    int packed = c->nvar >= GEOMLIB_CHOL_LARGE_COMPLEX && N == 2 * c->nvar;
     size_t dim = packed ? N / 2 : N;
     size_t cap = dim + (packed ? 6 : 12) * c->T;
     rows = (uint32_t *)malloc(cap * sizeof(uint32_t));

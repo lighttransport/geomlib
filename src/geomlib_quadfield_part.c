@@ -14,7 +14,6 @@
 
 #include "geomlib_cross_field_internal.h"
 #include "geomlib/geomlib_random.h"
-#include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_subdivision.h"
 #include "geomlib/geomlib_topology.h"
 
@@ -113,10 +112,10 @@ static int part_fit_squares(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
             for (k = 0; k < 4; ++k) ++cnt[f[k]];
         }
         part_projection batch = {q, acc, rim, sum, cnt};
-        if (!rim && n >= 65536)
-            geomlib_parallel_for(n, 1024, 8, part_project_range, &batch);
-        else
+        if (rim)
             part_project_range(0, n, 0, &batch);
+        else
+            qm_project_batch(n, part_project_range, &batch);
     }
     free(sum); free(cnt);
     return GEOMLIB_MESH_SUCCESS;
