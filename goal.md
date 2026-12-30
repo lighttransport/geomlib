@@ -1548,3 +1548,43 @@ middle cut. Peak memory on the smallest cut rose by 200 KiB.
 The full intact scan remesh reached the 1,200-second wall limit after
 1,023.95 user seconds and a peak of 1,507,224 KiB so far. It emitted no
 mesh, leaving end-to-end quality and final memory use unmeasured.
+
+### Complete million-triangle remesh (2026-12-30)
+
+The 1,035,026-triangle closed scan timed out after 1,200 wall seconds at
+c70592e. On the same OFF input, the optimized strict native sweep with
+`--off-stdin` completed the remesh in 205.74 seconds (207.42 for the
+process, 182.42 user seconds, peak RSS 1,507,220 KiB). A second final build
+run with distance sampling and debug logging took 267.00 remeshing seconds
+under heavier load. Both returned hash ff2d93eb050967d0. The baseline has
+no final mesh or completion time, so no exact speedup is available.
+
+- Field-index construction on the saved 517,515 directions took 150.56 vs
+  1.45 CPU seconds with byte-identical indices. For more than 16 units
+  of charge, sort fractional remainders once, breaking ties by vertex ID.
+  This uses a larger temporary record. Rounding alone was insufficient.
+  All eight maps failed extraction and the MIQ retry was still repairing
+  the field at the 900-second trial limit.
+- The first map lost two corners because the polygon area calculation
+  subtracted large UV products. Accumulating relative to the cell origin
+  recovered both. No topology or quality threshold changed. A translated
+  four-triangle fan reproduces the failure in the earlier implementation.
+- Removed segment unions with no consumer, reused flattened parent storage
+  for cell links and searched sorted half-edges for seam partners. First-map
+  replay, including loading, went from 5.09 user seconds and 598,424 KiB
+  (invalid) to 3.61 and 369,584 KiB (valid). Peak RSS for the entire pipeline
+  was essentially unchanged from the earlier partial run.
+
+The first map now passes. It gives 392,454 quads for 392,544 requested,
+zero triangles, zero boundary edges, Euler characteristic 2, eight irregular
+vertices, minimum scaled Jacobian 0.474, minimum corner Jacobian 0.675 and
+mean angle deviation 0.2 degrees. Sampled mean / maximum distances in mean
+input edge lengths were 0.0141 / 1.1131 forward and 0.0074 / 0.8346 reverse.
+The sampled crease maximum was 1.1131. These are samples, not error bounds.
+
+All 408 regression rows, 732 patches, 12 CAD rows and 15 larger distance
+rows matched excluding timing and RSS. In the 960-case sweep, 13 outputs
+changed on cubes, spheres, genus-two shapes and an ellipsoid. Different
+accepted maps sometimes changed counts and lowered minimum Jacobians
+(e.g. 0.691 to 0.637). All changed rows passed the gates and reproduced
+exactly on rerun.

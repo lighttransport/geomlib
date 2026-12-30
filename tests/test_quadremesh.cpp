@@ -3754,6 +3754,29 @@ static void test_corner_jacobian(void)
     }
 }
 
+/* A fan just off a grid intersection leaves thin cell pieces. Translating
+ * it by an integer must not remove any of the four quads. */
+static void test_translated_pullback()
+{
+    uint32_t indices[] = {0,1,4, 1,2,4, 2,3,4, 3,0,4};
+    geomlib_vec3 vertices[] = {{0,0,0}, {2,0,0}, {2,2,0}, {0,2,0}, {1,1,0}};
+    geomlib_trimesh cut = {};
+    cut.vertex_count = 5;
+    cut.triangle_count = 4;
+    cut.vertices = vertices;
+    cut.indices = indices;
+    for (double a : {0.0, 512.0}) {
+        double u[] = {a, a+1, a+1, a, a+0.5+1e-6};
+        double v[] = {a, a, a+1, a+1, a+0.5+3e-7};
+        geomlib_quadmesh q = {};
+        int rc = geomlib_fq_pb_extract(&cut, u, v, nullptr, 0, 1, 1,
+                                      &q.vertices, &q.vertex_count, &q.quads, &q.quad_count);
+        check(rc == GEOMLIB_MESH_SUCCESS && q.vertex_count == 9 && q.quad_count == 4,
+              "translated pullback preserves thin corners");
+        geomlib_quadmesh_free(&q);
+    }
+}
+
 int main(int argc, char **argv)
 {
     test_groups_init(argc, argv);
@@ -3784,6 +3807,7 @@ int main(int argc, char **argv)
         test_hard_seam_p4();
         test_open_cone_cut_graph();
     }
+    if (test_group("p5_field")) test_translated_pullback();
     if (test_group("p5_field") || test_group("p5_miq")) test_hard_seam_p5();
     if (test_group("p5_torus")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(false, miq);
     if (test_group("p5_torus_fine")) for (int miq = 0; miq < 2; ++miq) test_p5_torus_grid(true, miq);
