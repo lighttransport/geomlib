@@ -26,6 +26,7 @@
 
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib_sparse_chol.h"
+#include "geomlib_mg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,51 +69,119 @@ double geomlib_fq_edge_angle(const geomlib_trimesh *m, size_t t, int a, int b)
 
 typedef struct fq_cone_solver {
     geomlib_chol chol;
+    geomlib_mg *mg;
     size_t n; /* all vertices but the last */
     int ready;
 } fq_cone_solver;
 
-static int cones_factor(const geomlib_trimesh *m, const double *w, fq_cone_solver *s)
+static int cones_column_cmp(const void *a, const void *b)
 {
-    size_t T = m->triangle_count, n = m->vertex_count - 1, nnz = 0, t;
-    uint32_t *rows = (uint32_t *)malloc(12 * T * sizeof(uint32_t));
-    uint32_t *cols = (uint32_t *)malloc(12 * T * sizeof(uint32_t));
-    double *vals = (double *)malloc(12 * T * sizeof(double));
-    geomlib_spmat a;
-    int e, rc = GEOMLIB_MESH_ERROR_MEMORY;
-    if (!rows || !cols || !vals) goto done;
-    for (t = 0; t < T; ++t)
-        for (e = 0; e < 3; ++e) {
-            uint32_t p = m->indices[3 * t + (size_t)((e + 1) % 3)], q = m->indices[3 * t + (size_t)((e + 2) % 3)];
-            double x = w[3 * t + (size_t)e];
-            if (p < n) { rows[nnz] = p; cols[nnz] = p; vals[nnz++] = x; }
-            if (q < n) { rows[nnz] = q; cols[nnz] = q; vals[nnz++] = x; }
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Each free vertex contributes one diagonal and two neighbors per
+ * incident triangle. Compact sorted rows before allocating values. */
+int geomlib_fq_pattern(const geomlib_trimesh *m, size_t n, const int *var, geomlib_spmat *a)
+{
+    size_t t = m->triangle_count, nz = 0;
+    if (!n || n > UINT32_MAX || n > SIZE_MAX / sizeof(double) || t > (SIZE_MAX / sizeof(double) - n) / 6)
+        return 0;
+    a->nrows = a->ncols = n;
+    a->rowptr = calloc(n + 1, sizeof(size_t));
+    a->colidx = malloc((n + 6 * t) * sizeof(uint32_t));
+    if (!a->rowptr || !a->colidx) return 0;
+    for (size_t k = 0; k < 3 * t; ++k) {
+        uint32_t i = var ? (uint32_t)var[m->indices[k]] : m->indices[k];
+        if (i < n) a->rowptr[i + 1] += 2;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        a->rowptr[i + 1] += a->rowptr[i] + 1;
+        a->colidx[a->rowptr[i]] = (uint32_t)i;
+    }
+    size_t total = a->rowptr[n];
+    /* Fill backwards, leaving the diagonal at the start of each row. */
+    for (size_t k = 0; k < 3 * t; k += 3) {
+        const uint32_t *f = m->indices + k;
+        uint32_t ids[3];
+        for (size_t j = 0; j < 3; ++j) ids[j] = var ? (uint32_t)var[f[j]] : f[j];
+        f = ids;
+        for (size_t j = 0; j < 3; ++j) {
+            size_t i = f[j];
+            if (i >= n) continue;
+            a->colidx[--a->rowptr[i + 1]] = f[(j + 1) % 3];
+            a->colidx[--a->rowptr[i + 1]] = f[(j + 2) % 3];
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        size_t begin = a->rowptr[i + 1] - 1;
+        size_t end = i + 1 < n ? a->rowptr[i + 2] - 1 : total;
+        qsort(a->colidx + begin, end - begin, sizeof(uint32_t), cones_column_cmp);
+        a->rowptr[i] = nz;
+        for (size_t p = begin; p < end && a->colidx[p] < n; ++p)
+            if (nz == a->rowptr[i] || a->colidx[p] != a->colidx[nz - 1])
+                a->colidx[nz++] = a->colidx[p];
+    }
+    a->nnz = a->rowptr[n] = nz;
+    a->values = calloc(nz, sizeof(double));
+    return a->values != NULL;
+}
+
+size_t geomlib_fq_slot(const geomlib_spmat *a, size_t i, size_t j)
+{
+    size_t lo = a->rowptr[i], hi = a->rowptr[i + 1];
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (a->colidx[mid] < j) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static int cones_factor(const geomlib_trimesh *m, const double *w, fq_cone_solver *s, int iterative)
+{
+    size_t n = m->vertex_count - 1;
+    geomlib_spmat a = {0};
+    if (!geomlib_fq_pattern(m, n, NULL, &a)) {
+        geomlib_spmat_free(&a);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t t = 0; t < m->triangle_count; ++t)
+        for (size_t e = 0; e < 3; ++e) {
+            uint32_t p = m->indices[3*t + (e+1)%3], q = m->indices[3*t + (e+2)%3];
+            double x = w[3*t + e];
+            if (p < n) a.values[geomlib_fq_slot(&a, p, p)] += x;
+            if (q < n) a.values[geomlib_fq_slot(&a, q, q)] += x;
             if (p < n && q < n) {
-                rows[nnz] = p; cols[nnz] = q; vals[nnz++] = -x;
-                rows[nnz] = q; cols[nnz] = p; vals[nnz++] = -x;
+                a.values[geomlib_fq_slot(&a, p, q)] += -x;
+                a.values[geomlib_fq_slot(&a, q, p)] += -x;
             }
         }
-    if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, n, n, &a) != GEOMLIB_SPARSE_SUCCESS) goto done;
-    rc = geomlib_chol_factor(&a, &s->chol) == GEOMLIB_SPARSE_SUCCESS ? GEOMLIB_MESH_SUCCESS
-                                                                    : GEOMLIB_MESH_ERROR_INVALID;
+    if (iterative) s->mg = geomlib_mg_take(&a, NULL);
+    if (!s->mg) s->ready = geomlib_chol_factor(&a, &s->chol) == GEOMLIB_SPARSE_SUCCESS;
     geomlib_spmat_free(&a);
     s->n = n;
-    s->ready = rc == GEOMLIB_MESH_SUCCESS;
-done:
-    free(rows); free(cols); free(vals);
-    return rc;
+    return s->ready || s->mg ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
 }
 
 /* Solution of L x = b with mean zero; the sum of b must be zero. */
-static void cones_solve(fq_cone_solver *s, const double *b, double *x)
+static int cones_solve(fq_cone_solver *s, const double *b, double *x)
 {
     size_t i;
     double mean = 0.0;
-    geomlib_chol_solve(&s->chol, b, x);
+    if (s->mg) {
+        memset(x, 0, s->n * sizeof(double));
+        if (geomlib_mg_solve(s->mg, b, x, 1e-10, 192) != GEOMLIB_SPARSE_SUCCESS) {
+            if (geomlib_mg_recover(&s->mg, &s->chol, x) != GEOMLIB_SPARSE_SUCCESS)
+                return GEOMLIB_MESH_ERROR_INVALID;
+            s->ready = 1;
+        }
+    } else geomlib_chol_solve(&s->chol, b, x);
     x[s->n] = 0.0;
     for (i = 0; i <= s->n; ++i) mean += x[i];
     mean /= (double)(s->n + 1);
     for (i = 0; i <= s->n; ++i) x[i] -= mean;
+    return GEOMLIB_MESH_SUCCESS;
 }
 
 /* For every independent loop: the turn that the curvature and the triangles give
@@ -214,7 +283,8 @@ static int cones_loops(const geomlib_trimesh *m, const double *w, const double *
         }
         base[found] = turn / (0.5 * 3.14159265358979323846);
         for (v = 0; v < V; ++v) base[found] += f[v] * u[v] / (0.5 * 3.14159265358979323846);
-        cones_solve(s, f, h + found * V);
+        rc = cones_solve(s, f, h + found * V);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         ++found;
     }
     rc = found == nloop ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
@@ -257,7 +327,7 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
     if (!w || !k || !g || !h || !base || !at) goto done;
     u = k + V; rhs = u + V; pot = rhs + V;
     geomlib_fq_connection_weights(m, w, k);
-    rc = cones_factor(m, w, &s);
+    rc = cones_factor(m, w, &s, geomlib_mg_enabled());
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     /* u: potential of the curvature. g: of a unit cone at each current place. */
     {
@@ -265,12 +335,14 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
         for (v = 0; v < V; ++v) mean += k[v];
         mean /= (double)V;
         for (v = 0; v < V; ++v) rhs[v] = k[v] - mean;
-        cones_solve(&s, rhs, u);
+        rc = cones_solve(&s, rhs, u);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         for (v = 0, j = 0; v < V; ++v) if (cones[v]) at[j++] = (uint32_t)v;
         for (j = 0; j < ncone; ++j) {
             for (v = 0; v < V; ++v) rhs[v] = -1.0 / (double)V;
             rhs[at[j]] += 1.0;
-            cones_solve(&s, rhs, g + j * V);
+            rc = cones_solve(&s, rhs, g + j * V);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         }
     }
     if (nloop) {
@@ -309,7 +381,8 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
             moved = 1;
             for (v = 0; v < V; ++v) rhs[v] = -1.0 / (double)V;
             rhs[best] += 1.0;
-            cones_solve(&s, rhs, g + j * V);
+            rc = cones_solve(&s, rhs, g + j * V);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         }
     }
     memset(cones, 0, V * sizeof(int32_t));
@@ -319,7 +392,8 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
     *potential = (double *)malloc(V * sizeof(double));
     if (*potential) {
         for (v = 0; v < V; ++v) rhs[v] = k[v] - q * cones[v];
-        cones_solve(&s, rhs, *potential);
+        rc = cones_solve(&s, rhs, *potential);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
     if (getenv("FQ_DEBUG")) {
         fprintf(stderr, "fq: cones placed in %d sweeps:", sweep);
@@ -334,6 +408,7 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
     }
     rc = GEOMLIB_MESH_SUCCESS;
 done:
+    geomlib_mg_free(s.mg);
     if (s.ready) geomlib_chol_free(&s.chol);
     free(w); free(k); free(g); free(h); free(base); free(at);
     return rc;
@@ -445,7 +520,8 @@ static int cones_open_loops(const geomlib_trimesh *m, const fq_boundary *bd, con
         }
         base[found] = turn / quarter;
         for (v = 0; v < V; ++v) base[found] += f[v] * u[v] / quarter;
-        cones_solve(s, f, h + found * V);
+        rc = cones_solve(s, f, h + found * V);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         ++found;
     }
     rc = found == nloop ? GEOMLIB_MESH_SUCCESS : GEOMLIB_MESH_ERROR_INVALID;
@@ -487,7 +563,7 @@ int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32
     u = k + V; rhs = u + V; pot = rhs + V; self = pot + V; room = self + V;
     geomlib_fq_connection_weights(m, w, k);
     for (i = 0; i < bd->nb; ++i) k[bd->vert[i]] -= pi + q * bd->corner[bd->vert[i]];
-    rc = cones_factor(m, w, &s);
+    rc = cones_factor(m, w, &s, 0);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {   /* Energy of a unit cone at every vertex. The part that only comes from the size
          * of the triangles around it, log(1 / size) / 2 pi, is taken out. */
@@ -512,7 +588,8 @@ int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32
         for (v = 0; v < V; ++v) mean += k[v];
         mean /= (double)V;
         for (v = 0; v < V; ++v) rhs[v] = k[v] - mean;
-        cones_solve(&s, rhs, u);
+        rc = cones_solve(&s, rhs, u);
+        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
     if (nloop) {
         rc = cones_open_loops(m, bd, w, u, &s, nloop, base, h);
@@ -586,7 +663,8 @@ int geomlib_fq_open_cones(const geomlib_trimesh *m, const fq_boundary *bd, int32
             moved = 1;
             for (v = 0; v < V; ++v) rhs[v] = -1.0 / (double)V;
             rhs[best] += 1.0;
-            cones_solve(&s, rhs, g + j * V);
+            rc = cones_solve(&s, rhs, g + j * V);
+            if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         }
         placed = n;
     }

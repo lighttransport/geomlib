@@ -30,6 +30,7 @@
 
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib_sparse_chol.h"
+#include "geomlib_mg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -703,37 +704,6 @@ static int lattice_weights(fq_lattice_ctx *c)
     return GEOMLIB_MESH_SUCCESS;
 }
 
-/* Even columns hold real parts and odd columns hold imaginary parts.
- * Merge each sorted pair in place after summing duplicate contributions. */
-static int lattice_factor_complex(geomlib_spmat *a, geomlib_chol *chol)
-{
-    double *imag = (double *)malloc(a->nnz * sizeof(double));
-    size_t nz = 0;
-    if (!imag) return GEOMLIB_SPARSE_ERROR_MEMORY;
-    for (size_t i = 0; i < a->nrows; ++i) {
-        size_t p = a->rowptr[i], end = a->rowptr[i + 1];
-        a->rowptr[i] = nz;
-        while (p < end) {
-            uint32_t j = a->colidx[p] / 2;
-            double re = 0, im = 0;
-            if (a->colidx[p] == 2 * j) re = a->values[p++];
-            if (p < end && a->colidx[p] == 2 * j + 1) im = a->values[p++];
-            a->colidx[nz] = j;
-            a->values[nz] = re;
-            imag[nz++] = im;
-        }
-    }
-    a->ncols = a->nrows;
-    a->rowptr[a->nrows] = a->nnz = nz;
-#if defined(__GLIBC__)
-    /* Release the large triplet sorting buffers before allocating L. */
-    malloc_trim(0);
-#endif
-    int rc = geomlib_chol_factor_hermitian(a, imag, chol);
-    free(imag);
-    return rc;
-}
-
 /* Harmonic map of every basis vector, and the two quadratic forms. */
 static int lattice_harmonic(fq_lattice_ctx *c)
 {
@@ -743,6 +713,8 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     size_t *ledge = NULL; /* corners whose opposite edge touches the cut */
     geomlib_spmat A;
     geomlib_chol chol;
+    geomlib_mg *mg = NULL;
+    double *imag = NULL;
     int e, have_f = 0, rc = GEOMLIB_MESH_ERROR_MEMORY;
 
     memset(&A, 0, sizeof(A));
@@ -755,10 +727,17 @@ static int lattice_harmonic(fq_lattice_ctx *c)
      * A quarter turn then needs just one signed real or imaginary term. */
     int packed = c->nvar >= GEOMLIB_CHOL_LARGE_COMPLEX && N == 2 * c->nvar;
     size_t dim = packed ? N / 2 : N;
-    size_t cap = dim + (packed ? 6 : 12) * c->T;
-    rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
-    cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
-    vals = (double *)malloc(cap * sizeof(double));
+    size_t cap = dim + 12 * c->T;
+    if (packed) {
+        if (!geomlib_fq_pattern(c->cut, dim, c->var, &A)) goto done;
+        imag = calloc(A.nnz, sizeof(double));
+        if (!imag) goto done;
+    } else {
+        rows = (uint32_t *)malloc(cap * sizeof(uint32_t));
+        cols = (uint32_t *)malloc(cap * sizeof(uint32_t));
+        vals = (double *)malloc(cap * sizeof(double));
+        if (!rows || !cols || !vals) goto done;
+    }
     rhs = (double *)malloc((N ? N : 1) * sizeof(double));
     ledge = (size_t *)malloc(3 * c->T * sizeof(size_t));
     lpos = (uint32_t *)malloc(c->V * sizeof(uint32_t));
@@ -766,11 +745,11 @@ static int lattice_harmonic(fq_lattice_ctx *c)
     c->maps = (double *)calloc(c->n * 2 * c->V, sizeof(double));
     c->m = (double *)calloc(c->n * c->n, sizeof(double));
     c->s = (double *)calloc(c->n * c->n, sizeof(double));
-    if (!rows || !cols || !vals || !rhs || !ledge || !lpos || !c->offs || !c->maps || !c->m || !c->s)
+    if (!rhs || !ledge || !lpos || !c->offs || !c->maps || !c->m || !c->s)
         goto done;
-    for (nnz = 0; nnz < dim; ++nnz) {
+    for (nnz = 0; !packed && nnz < dim; ++nnz) {
         rows[nnz] = (uint32_t)nnz;
-        cols[nnz] = (uint32_t)(packed ? 2 * nnz : nnz);
+        cols[nnz] = (uint32_t)nnz;
         vals[nnz] = 0.0;
     }
     for (v = 0; v < c->V; ++v) lpos[v] = UINT32_MAX;
@@ -783,15 +762,16 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             double w = c->w[3 * t + (size_t)e];
             if (lpos[p] != UINT32_MAX || lpos[q] != UINT32_MAX) ledge[nl++] = 3 * t + (size_t)e;
             if (packed) {
-                if (a >= 0) vals[a] += w;
-                if (b >= 0) vals[b] += w;
+                if (a >= 0) A.values[geomlib_fq_slot(&A, a, a)] += w;
+                if (b >= 0) A.values[geomlib_fq_slot(&A, b, b)] += w;
                 if (a >= 0 && b >= 0) {
                     double x, y;
                     lattice_rot(c->rot[q] - c->rot[p] + 4, 1.0, 0.0, &x, &y);
                     uint32_t odd = y != 0.0;
                     double g = -w * (odd ? y : x);
-                    rows[nnz] = (uint32_t)a; cols[nnz] = 2 * (uint32_t)b + odd; vals[nnz++] = g;
-                    rows[nnz] = (uint32_t)b; cols[nnz] = 2 * (uint32_t)a + odd; vals[nnz++] = odd ? -g : g;
+                    double *values = odd ? imag : A.values;
+                    values[geomlib_fq_slot(&A, a, b)] += g;
+                    values[geomlib_fq_slot(&A, b, a)] += odd ? -g : g;
                 }
                 continue;
             }
@@ -821,12 +801,30 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             }
         }
     }
+    /* After assembly only cut-adjacent weights enter the basis solves
+     * and energy forms. ledge is strictly increasing, so compact in place. */
+    if (nl) {
+        for (i = 0; i < nl; ++i) c->w[i] = c->w[ledge[i]];
+        double *weights = realloc(c->w, nl * sizeof(double));
+        if (weights) c->w = weights;
+        size_t *edges = realloc(ledge, nl * sizeof(size_t));
+        if (edges) ledge = edges;
+    } else {
+        free(c->w); c->w = NULL;
+        free(ledge); ledge = NULL;
+    }
     if (N) {
-        if (geomlib_spmat_from_triplets(rows, cols, vals, nnz, dim, N, &A) != GEOMLIB_SPARSE_SUCCESS)
+        if (!packed && geomlib_spmat_from_triplets(rows, cols, vals, nnz, dim, N, &A) != GEOMLIB_SPARSE_SUCCESS)
             goto done;
         free(rows); free(cols); free(vals);
         rows = cols = NULL; vals = NULL;
-        int status = packed ? lattice_factor_complex(&A, &chol) : geomlib_chol_factor(&A, &chol);
+#if defined(__GLIBC__)
+        if (packed) malloc_trim(0);
+#endif
+        if (packed && geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
+        int status = mg ? GEOMLIB_SPARSE_SUCCESS :
+                     packed ? geomlib_chol_factor_hermitian(&A, imag, &chol) : geomlib_chol_factor(&A, &chol);
+        free(imag); imag = NULL;
         geomlib_spmat_free(&A);
 #if defined(__GLIBC__)
         if (packed) malloc_trim(0);
@@ -835,7 +833,7 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             rc = GEOMLIB_MESH_ERROR_INVALID;
             goto done;
         }
-        have_f = 1;
+        have_f = !mg;
     }
     for (j = 0; j < c->n; ++j) {
         double *off = c->offs + j * 2 * c->nloop, *x = c->maps + j * 2 * c->V;
@@ -845,7 +843,7 @@ static int lattice_harmonic(fq_lattice_ctx *c)
             for (i = 0; i < nl; ++i) {
                 const uint32_t *f = &c->cut->indices[3 * (ledge[i] / 3)];
                 uint32_t p = f[(ledge[i] + 1) % 3], q = f[(ledge[i] + 2) % 3];
-                double w = c->w[ledge[i]], dx = 0.0, dy = 0.0, rx, ry;
+                double w = c->w[i], dx = 0.0, dy = 0.0, rx, ry;
                 if (lpos[p] != UINT32_MAX) { dx += off[2 * lpos[p]]; dy += off[2 * lpos[p] + 1]; }
                 if (lpos[q] != UINT32_MAX) { dx -= off[2 * lpos[q]]; dy -= off[2 * lpos[q] + 1]; }
                 if (dx == 0.0 && dy == 0.0) continue;
@@ -860,7 +858,15 @@ static int lattice_harmonic(fq_lattice_ctx *c)
                     if (c->dof[2 * c->var[q] + 1] >= 0) rhs[c->dof[2 * c->var[q] + 1]] += w * ry;
                 }
             }
-            geomlib_chol_solve(&chol, rhs, rhs);
+            if (mg) {
+                if (geomlib_mg_solve(mg, rhs, rhs, 1e-11, 384) != GEOMLIB_SPARSE_SUCCESS) {
+                    if (geomlib_mg_recover(&mg, &chol, rhs) != GEOMLIB_SPARSE_SUCCESS) {
+                        rc = GEOMLIB_MESH_ERROR_INVALID;
+                        goto done;
+                    }
+                    have_f = 1;
+                }
+            } else geomlib_chol_solve(&chol, rhs, rhs);
         }
         for (v = 0; v < c->V; ++v) {
             if (c->var[v] >= 0) {
@@ -879,7 +885,7 @@ static int lattice_harmonic(fq_lattice_ctx *c)
         for (t = 0; t < nl; ++t) {
             const uint32_t *f = &c->cut->indices[3 * (ledge[t] / 3)];
             uint32_t p = f[(ledge[t] + 1) % 3], q = f[(ledge[t] + 2) % 3];
-            double w = c->w[ledge[t]];
+            double w = c->w[t];
             double gx = w * (x[2 * p] - x[2 * q]), gy = w * (x[2 * p + 1] - x[2 * q + 1]);
             size_t lp = lpos[p], lq = lpos[q];
             for (j = 0; j < c->n; ++j) {
@@ -909,6 +915,9 @@ static int lattice_harmonic(fq_lattice_ctx *c)
         }
     rc = GEOMLIB_MESH_SUCCESS;
 done:
+    free(imag);
+    geomlib_spmat_free(&A);
+    geomlib_mg_free(mg);
     if (have_f) geomlib_chol_free(&chol);
     free(rows); free(cols); free(vals); free(rhs); free(ledge); free(lpos);
     return rc;
@@ -1748,9 +1757,42 @@ done:
     return rc;
 }
 
+struct fq_map_stream {
+    size_t V, n, nloop;
+    uint32_t *loop;
+    double *maps, *offs, *coeff;
+};
+
+static void combine_map(fq_lattice_map *m, const struct fq_map_stream *basis, const double *zvec)
+{
+    size_t j, k;
+    for (j = 0; j < basis->n; ++j) {
+        double z = zvec[j];
+        if (z == 0.0) continue;
+        for (k = 0; k < 2 * basis->V; ++k) m->uv[k] += z * basis->maps[j * 2 * basis->V + k];
+        for (k = 0; k < basis->nloop; ++k) {
+            m->off[2 * basis->loop[k]] += z * basis->offs[j * 2 * basis->nloop + 2 * k];
+            m->off[2 * basis->loop[k] + 1] += z * basis->offs[j * 2 * basis->nloop + 2 * k + 1];
+        }
+    }
+}
+
+void geomlib_fq_materialize(fq_lattice *lat, size_t index, const geomlib_trimesh *cut)
+{
+    struct fq_map_stream *basis = lat->stream;
+    fq_lattice_map *m = &lat->maps[index];
+    memset(lat->fixed, 0, 4 * basis->V * sizeof(double));
+    combine_map(m, basis, basis->coeff + index * basis->n);
+    m->folds = geomlib_fq_count_folds(cut, m->uv);
+}
+
 void geomlib_fq_lattice_free(fq_lattice *lat)
 {
     if (!lat) return;
+    if (lat->stream) {
+        free(lat->stream->maps); free(lat->stream->offs); free(lat->stream->loop);
+        free(lat->stream->coeff); free(lat->stream);
+    }
     free(lat->var); free(lat->rot); free(lat->maps); free(lat->fixed); free(lat->dof); free(lat->rim);
     memset(lat, 0, sizeof(*lat));
 }
@@ -1775,7 +1817,7 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     fq_lattice_ctx c;
     fq_lattice_point *pts = NULL;
     double *zs = NULL, conformal = 0.0;
-    size_t i, j, k, count = 0, norig = work->vertex_count;
+    size_t i, k, count = 0, norig = work->vertex_count;
     int rc;
 
     memset(out, 0, sizeof(*out));
@@ -1817,7 +1859,20 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     }
 
     out->maps = (fq_lattice_map *)calloc(count, sizeof(fq_lattice_map));
-    out->fixed = (double *)calloc(count * 4 * c.V, sizeof(double));
+    /* A closed part tries maps in rank order. Keep the basis and a single
+     * candidate when that costs less than retaining all UV/offset pairs. */
+    int stream = !bd && !c.period && c.slide < 0 && count > 1 && c.n < 2 * (count - 1);
+    struct fq_map_stream basis = {c.V, c.n, c.nloop, c.loop, c.maps, c.offs, NULL};
+    out->fixed = (double *)calloc((stream ? 1 : count) * 4 * c.V, sizeof(double));
+    if (stream) {
+        out->stream = malloc(sizeof(*out->stream));
+        if (!out->stream) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        *out->stream = basis;
+        c.maps = c.offs = NULL;
+        c.loop = NULL;
+        out->stream->coeff = malloc(count * c.n * sizeof(double));
+        if (!out->stream->coeff) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    }
     if (!out->maps || !out->fixed) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     out->count = count;
     out->dim = c.n;
@@ -1825,20 +1880,16 @@ int geomlib_fq_lattice_maps(const geomlib_trimesh *work, const geomlib_trimesh *
     out->nvar = c.nvar;
     for (i = 0; i < count; ++i) {
         fq_lattice_map *m = &out->maps[i];
-        m->uv = out->fixed + i * 4 * c.V;
+        m->uv = out->fixed + (stream ? 0 : i) * 4 * c.V;
         m->off = m->uv + 2 * c.V;
         m->cost = pts[i].cost;
         m->area = pts[i].area;
         m->excess = pts[i].excess;
-        for (j = 0; j < c.n; ++j) {
-            double z = pts[i].z[j];
-            if (z == 0.0) continue;
-            for (k = 0; k < 2 * c.V; ++k) m->uv[k] += z * c.maps[j * 2 * c.V + k];
-            for (k = 0; k < c.nloop; ++k) {
-                m->off[2 * c.loop[k]] += z * c.offs[j * 2 * c.nloop + 2 * k];
-                m->off[2 * c.loop[k] + 1] += z * c.offs[j * 2 * c.nloop + 2 * k + 1];
-            }
+        if (stream) {
+            memcpy(out->stream->coeff + i * c.n, pts[i].z, c.n * sizeof(double));
+            continue;
         }
+        combine_map(m, &basis, pts[i].z);
         /* A torus without turns can slide. Keep its grid points off the vertices
          * and edges of the input, where symmetric maps put them. */
         if (c.period)

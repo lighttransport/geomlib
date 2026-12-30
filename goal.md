@@ -1668,3 +1668,53 @@ index 12 (1,035,026 triangles, OFF via standard input, no distance pass),
 wall time including I/O fell from 111.62 to 73.05 seconds and peak RSS
 from 1,026,968 to 811,396 KiB. Process user time increased from 108.34
 to 111.45 seconds with parallel projection. These are single runs.
+
+### CPU multigrid experiment and shared assembly
+
+The <35 s and <400 MiB targets remain open. The default solver stays
+direct. Set `FQ_SOLVER=mg` to try double precision aggregation multigrid
+with PCG for packed orientation, closed cone placement and packed
+lattice systems. Unset, `direct` and `auto` use the existing direct
+selection. `FQ_PROFILE=1` prints stage wall times, Linux process peak
+RSS in KiB and iterative solve residuals. Coarse solves use Cholesky.
+The prototype uses unsmoothed star aggregates, frame transport and
+symmetric Gauss-Seidel. It runs the numerical cycles serially.
+
+Assembly now shares sorted CSR patterns between the cone and packed
+lattice systems. Retain only cut-adjacent weights for the basis solves.
+Eligible closed surfaces reconstruct ranked maps on demand in one
+UV/offset buffer. The open path keeps all candidates for later comparisons.
+
+On intact Fumane index 12 the initial cone limit of 128 iterations
+left a relative residual of 2.14e-9 against 1e-10. At 160 iterations the
+first lattice solve reached 8.57e-7 against 1e-11 and required direct
+recovery. Raising the caps to 192 and 384 respectively allowed all
+50 orientation, 17 cone and 12 lattice solves to converge without
+recovery. True residuals are checked at least every eight iterations.
+
+| Experimental stage | Wall seconds | Cumulative peak KiB |
+| --- | ---: | ---: |
+| Orientation | 157.50 | 342716 |
+| Cones and graph | 206.08 | 352576 |
+| Cut | 2.03 | 368588 |
+| Lattice | 507.32 | 465844 |
+| Surface index | 1.31 | 465844 |
+| Pullback and polish | 14.98 | 715772 |
+
+The complete experimental run took 892.28 s including I/O, overlapping
+some tests. It produced 392,364 quads, zero triangles, Euler characteristic
+2, no boundary, eight irregular vertices, minimum scaled Jacobian 0.481,
+mean 0.824 and hash ad331fe44516fe90. The changed result still needs
+distance and corner validation before promotion. Prioritize reducing
+lattice iterations and separating the pullback allocations from the
+basis and projection index. The iterative path remains experimental.
+
+The default path matched the pre-change binary on 960 generated cases,
+408 holdouts, 732 scan patches, 15 larger samples and 12 CAD fixtures.
+The 27 focused tests passed in strict, backend-enabled, backend-disabled
+and sanitizer builds. All 231 WebAssembly smoke checks passed.
+
+A separate direct run took 73.31 s including I/O and peaked at 794,756
+KiB, retaining hash 211a24e2d4ae2898. The previous 73.05 s / 811,396 KiB
+run was on the same input. Treat the timing difference as noise. The
+direct peak now occurs in orientation.

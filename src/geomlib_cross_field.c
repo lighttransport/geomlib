@@ -10,6 +10,7 @@
 
 #include "geomlib_cross_field_internal.h"
 #include "geomlib_sparse_chol.h"
+#include "geomlib_mg.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib/geomlib_topology.h"
 
@@ -691,6 +692,7 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         geomlib_sparse_solve_params sp = geomlib_sparse_solve_params_default();
         double *rhs = NULL, *x = NULL;
         geomlib_chol chol;
+        geomlib_mg *mg = NULL;
         int factored = 0;
         double *imag = NULL;
         rc = orient_matrix(&adj, V, mesh->vertices, nrm, t1s, t2s, pull, &A, packed ? &imag : NULL);
@@ -699,10 +701,11 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         free(nrm); nrm = NULL;
         free(isb); isb = NULL;
         if (packed) {
-            factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            if (geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
+            if (!mg) factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
             free(imag);
             geomlib_spmat_free(&A);
-            if (!factored) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
+            if (!mg && !factored) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }
         }
         rhs = (double *)malloc(2 * V * sizeof(double));
         x = (double *)calloc(2 * V, sizeof(double));
@@ -728,11 +731,17 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
             }
             /* The matrix is fixed across the iteration, so one factorization
              * serves every step. */
-            if (direct && !factored)
+            if (direct && !mg && !factored)
                 factored = geomlib_chol_factor(&A, &chol) == GEOMLIB_SPARSE_SUCCESS;
             for (it = 0; it < 50; ++it) {
                 double maxd = 0.0;
-                rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);
+                if (mg) {
+                    rc = geomlib_mg_solve(mg, rhs, x, 1e-8, 64);
+                    if (rc != GEOMLIB_SPARSE_SUCCESS) {
+                        rc = geomlib_mg_recover(&mg, &chol, x);
+                        factored = rc == GEOMLIB_SPARSE_SUCCESS;
+                    }
+                } else rc = field_solve(&A, rhs, x, &sp, &cgws, &chol, &factored);
                 /* The directions reached so far are valid. */
                 if (rc != GEOMLIB_SPARSE_SUCCESS) break;
                 for (i = 0; i < V; ++i) {
@@ -758,8 +767,10 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
             geomlib_cg_workspace_free(&cgws);
             free(psi);
         }
-        rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
+        if (packed && rc != GEOMLIB_SPARSE_SUCCESS) rc = GEOMLIB_MESH_ERROR_INVALID;
+        else rc = rc == GEOMLIB_SPARSE_ERROR_MEMORY ? GEOMLIB_MESH_ERROR_MEMORY : GEOMLIB_MESH_SUCCESS;
 orient_cleanup:
+        geomlib_mg_free(mg);
         if (factored) geomlib_chol_free(&chol);
         geomlib_spmat_free(&A);
         free(rhs); free(x);

@@ -18,6 +18,10 @@
 #include "geomlib/geomlib_topology.h"
 
 #include <stdio.h>
+#include <time.h>
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <sys/resource.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -686,6 +690,7 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
         size_t unfolded = 0;
         if (round == 1 && rc == GEOMLIB_MESH_SUCCESS) break;
         for (i = 0; i < lat->count; ++i) {
+            if (lat->stream) geomlib_fq_materialize(lat, i, cut);
             fq_lattice_map *m = &lat->maps[i];
             size_t folds = m->folds, wrapped = 0;
             geomlib_quadmesh q = {0};
@@ -774,6 +779,23 @@ static int part_try_maps(const geomlib_trimesh *cut, const fq_seam_pair *pairs, 
     return rc;
 }
 
+/* Opt-in diagnostics. RSS is the process high-water mark in KiB on Linux. */
+static void part_profile(struct timespec *last, const char *stage)
+{
+    struct timespec now;
+    if (!getenv("FQ_PROFILE") || !timespec_get(&now, TIME_UTC)) return;
+    if (stage && last->tv_sec) {
+        double elapsed = difftime(now.tv_sec, last->tv_sec) + (now.tv_nsec - last->tv_nsec) * 1e-9;
+        long peak = -1;
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+        struct rusage usage;
+        if (!getrusage(RUSAGE_SELF, &usage)) peak = usage.ru_maxrss;
+#endif
+        fprintf(stderr, "fq stage=%s wall_s=%.4f peak_kib=%ld\n", stage, elapsed, peak);
+    }
+    *last = now;
+}
+
 /* One field on one connected closed part. */
 static int closed_attempt(const geomlib_trimesh *work, long long chi, double want, int miq,
                           const geomlib_quadremesh_params *p, const geomlib_trimesh *source,
@@ -791,10 +813,13 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     size_t ncone = 0, ns = 0, np = 0;
     int rc, debug = getenv("FQ_DEBUG") != NULL;
 
+    struct timespec last = {0};
+    part_profile(&last, NULL);
     *score_out = -1e300;
     rc = miq ? geomlib_field_miq_internal(work, &field, 0, 1)
              : geomlib_orientation_field_internal(work, &field, 1);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    part_profile(&last, "orientation");
     if (chi == 0) {
         /* A torus needs no cones, and those of the field cancel out. */
         cones = (int32_t *)calloc(work->vertex_count, sizeof(int32_t));
@@ -806,6 +831,7 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_graph_through_cones(work, cones, &seams, &ns);
     }
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    part_profile(&last, "cones_and_graph");
     rc = geomlib_cut_mesh(work, seams, ns, &cut, &orig);
     if (rc == GEOMLIB_MESH_SUCCESS)
         rc = geomlib_fq_build_seam_pairs(&cut, orig, seams, ns, &pairs, &np);
@@ -815,14 +841,18 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
     if (!alpha) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     geomlib_fq_field_angles(&cut, orig, field.directions, alpha);
     geomlib_orientation_field_free(&field);
+    part_profile(&last, "cut");
     rc = geomlib_fq_lattice_maps(work, &cut, orig, cones, pairs, np, NULL, alpha, want, 0, 0,
                                  FQ_PART_MAX_MAPS, potential, &lat);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    part_profile(&last, "lattice");
     /* Projection only starts after the large sparse factors are gone.
      * Keep the index on the original surface even if work was refined. */
     if (!*acc) *acc = geomlib_accel_create(source, GEOMLIB_ACCEL_BUILTIN);
     if (!*acc) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    part_profile(&last, "index");
     rc = part_try_maps(&cut, pairs, np, &lat, chi, want, p, *acc, NULL, NULL, 0, 2, NULL, out, score_out, 0);
+    part_profile(&last, "pullback_and_polish");
 done:
     if (debug)
         fprintf(stderr, "fq: closed attempt chi=%lld miq=%d cones=%zu seams=%zu rc=%d\n", chi, miq, ncone, ns, rc);

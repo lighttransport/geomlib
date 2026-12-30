@@ -13,6 +13,7 @@
 #include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_parameterization.h"
 #include "geomlib/geomlib_quadremesh.h"
+#include "geomlib/geomlib_sparse.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -232,7 +233,16 @@ typedef struct fq_lattice {
     int *dof;             /* per part of each unknown; -1 where it stays 0 */
     uint8_t *rim;         /* per cut vertex: 1 on the boundary of the input, 2 at its corners */
     double *fixed;
+    struct fq_map_stream *stream;
 } fq_lattice;
+
+void geomlib_fq_materialize(fq_lattice *lat, size_t index, const geomlib_trimesh *cut);
+
+/* Sorted triangle adjacency with diagonal slots. Optional var maps cut
+ * vertices to free variables. Negative or out-of-range IDs are fixed.
+ * Call geomlib_spmat_free even on failure. Only look up existing edges. */
+int geomlib_fq_pattern(const geomlib_trimesh *m, size_t n, const int *var, geomlib_spmat *a);
+size_t geomlib_fq_slot(const geomlib_spmat *a, size_t i, size_t j);
 
 /* Move the given cones, all of the same sign, to where a flat metric with quarter
  * turns around every loop needs the least change of size. The caller owns

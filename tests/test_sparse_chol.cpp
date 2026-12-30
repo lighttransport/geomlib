@@ -1,8 +1,10 @@
 /* Internal sparse Cholesky: accuracy, reuse, ordering edge cases, rejection. */
 extern "C" {
 #include "../src/geomlib_sparse_chol.h"
+#include "../src/geomlib_mg.h"
 }
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <vector>
 
@@ -76,8 +78,64 @@ static Triplets grid(size_t nu, size_t nv, bool wrap, size_t base)
     return t;
 }
 
+/* Compare the multilevel result against a manufactured solution. The
+ * complex case applies a quarter turn between successive vertices. */
+static void multilevel(bool paired)
+{
+    const size_t n = 4096, d = paired ? 2 : 1;
+    geomlib_spmat a = grid(64, 64, false, 0).build(n);
+    double *im = paired ? (double *)calloc(a.nnz, sizeof(double)) : nullptr;
+    std::vector<double> exact(n*d), rhs(n*d), x(n*d);
+    for (size_t i = 0; i < n*d; ++i) exact[i] = std::sin(0.17*i);
+    for (size_t i = 0; i < n; ++i)
+        for (size_t p = a.rowptr[i]; p < a.rowptr[i+1]; ++p) {
+            size_t j = a.colidx[p];
+            if (paired && (i+j)%2) {
+                im[p] = i < j ? a.values[p] : -a.values[p];
+                a.values[p] = 0;
+            }
+            rhs[d*i] += a.values[p]*exact[d*j];
+            if (paired) {
+                rhs[2*i] -= im[p]*exact[2*j+1];
+                rhs[2*i+1] += im[p]*exact[2*j] + a.values[p]*exact[2*j+1];
+            }
+        }
+    geomlib_mg *mg = geomlib_mg_take(&a, paired ? &im : nullptr);
+    check(mg && !a.rowptr && !im, "multigrid owns CSR after setup");
+    if (mg) {
+        check(geomlib_mg_solve(mg, rhs.data(), x.data(), 1e-10, 0) != GEOMLIB_SPARSE_SUCCESS,
+              "reject unconverged solution");
+        check(geomlib_mg_solve(mg, rhs.data(), x.data(), 1e-10, 128) == GEOMLIB_SPARSE_SUCCESS,
+              "multilevel convergence");
+        double err = 0;
+        for (size_t i = 0; i < n*d; ++i) err = std::fmax(err, std::fabs(x[i]-exact[i]));
+        check(err < 1e-7, "multilevel solution accuracy");
+        check(geomlib_mg_solve(mg, rhs.data(), x.data(), 1e-10, 0) == GEOMLIB_SPARSE_SUCCESS,
+              "reuse warm solution");
+        check(geomlib_mg_solve(mg, rhs.data(), rhs.data(), 1e-10, 128) == GEOMLIB_SPARSE_SUCCESS &&
+              x == rhs, "deterministic in-place solve");
+        std::vector<double> zero(n*d);
+        check(geomlib_mg_solve(mg, zero.data(), x.data(), 1e-10, 128) == GEOMLIB_SPARSE_SUCCESS &&
+              x == zero, "zero right hand side");
+    }
+    if (mg) {
+        geomlib_chol f = {};
+        for (size_t i = 0; i < n*d; ++i) x[i] = 1;
+        check(geomlib_mg_solve(mg, x.data(), x.data(), 1e-10, 0) != GEOMLIB_SPARSE_SUCCESS &&
+              geomlib_mg_recover(&mg, &f, x.data()) == GEOMLIB_SPARSE_SUCCESS && !mg,
+              "in-place recovery releases hierarchy and solves original system");
+        if (!paired) check(std::fabs(x[0] - 20) < 1e-8, "recovery restores original RHS");
+        geomlib_chol_free(&f);
+    }
+    geomlib_mg_free(mg);
+    geomlib_spmat_free(&a);
+    free(im);
+}
+
 int main()
 {
+    multilevel(false);
+    multilevel(true);
     {
         /* A positive shift and conjugate edge blocks. Include pure
          * imaginary edges, dense tails and an incomplete final block. */
