@@ -1,5 +1,45 @@
 # Goal: improve quad remeshing on scans and CAD parts
 
+## Remeshing speed after 82e8a62
+
+Sampling the strict release build showed substantial time in
+nearest-point queries and triangle quality evaluation. Skip extended
+precision projections when the individual triangle box cannot beat
+the current closest point. Stop on an exact hit. Calculate triangle
+shape directly without the unused angle and radius statistics. Reuse
+edge lengths for aspect, cache unchanged face scores during corner
+fitting and stop testing a move once a face rules it out. For closed
+grids reject a mismatched V minus F before sorting edges. Every closed
+all-quad manifold must have E = 2F.
+
+Compared the two strict release libraries linked with the same sweep
+driver. Run `quad_sweep --off-stdin` sequentially with identical OFF
+payloads, alternating which version runs first within each group. Use
+child user CPU seconds for the entire process. The 65 small cases are
+the GAP rows from `patches-turns.tsv` in index order. The larger groups
+use the previous 15 cuts and the two completed cuts from index 12.
+
+| Sample | Before | After | Reduction | Median before | Median after |
+|---|---:|---:|---:|---:|---:|
+| 65 difficult disks | 148.994 | 71.559 | 52.0% | 1.042 | 0.720 |
+| 12 original CAD inputs | 10.889 | 8.527 | 21.7% | 0.188 | 0.142 |
+| 15 cuts of 512–8192 faces | 19.639 | 16.303 | 17.0% | 0.695 | 0.382 |
+| 16,384 faces | 7.067 | 3.828 | 45.8% | | |
+| 65,536 faces | 40.183 | 17.348 | 56.8% | | |
+
+All 94 paired rows matched after removing time. All 732 small cuts,
+the 12 CAD inputs and 15 larger cuts matched prior hashes and quality
+measurements, including sampled surface distances on the larger cuts.
+The 408 hole cases and 960 untimed sweep rows matched byte for byte.
+Strict, BE and no-BE passed 268 tests each. ASan passed 25 quadremesh
+groups and WebAssembly passed 231 checks.
+
+CAD row 6 was slower in the single run (16.6 to 28.5 ms). Over 20
+additional alternating pairs its median changed from 24.25 to 24.55 ms.
+The 262,144-face cut still exceeded the 120-second wall limit with
+`--distance`, at 109,340 KiB peak RSS. No million-face speedup was
+measured.
+
 ## Follow-up results from baseline f1e6b71 (2026-12-30)
 
 ### 1. Sampled surface fit

@@ -270,14 +270,24 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
     for (i = 0; i < 4 * q->quad_count; ++i) ++start[q->quads[i] + 2];
     for (i = 0; i < n; ++i) start[i + 2] += start[i + 1];
     for (i = 0; i < 4 * q->quad_count; ++i) fan[start[q->quads[i] + 1]++] = (uint32_t)(i / 4);
-#define WORST(lo) for (lo = 1.0, k = start[i]; k < start[i + 1]; ++k) lo = fmin(lo, part_corner(q, fan[k]))
+    /* Only accepted moves change the baseline score of an incident
+     * face. Scores are capped at one, so two marks an invalid entry.
+     * Never store scores for tentative positions. */
+    double *cached = malloc(q->quad_count * sizeof(*cached));
+    if (cached)
+        for (i = 0; i < q->quad_count; ++i) cached[i] = 2.0;
     for (sweep = 0; sweep < 40 && step > (rim ? 0.005 : 0.0005) * quad; ++sweep) {
         for (i = 0, moved = 0; i < n; ++i) {
             geomlib_vec3 at = q->vertices[i], best = at, e1, e2, nn = {0.0f, 0.0f, 0.0f};
             size_t edge = rim ? rim->at[i] : SIZE_MAX, best_edge = edge;
             double lo, top;
             if (rim && rim->fixed[i]) continue;
-            WORST(top);
+            top = 1.0;
+            for (k = start[i]; k < start[i + 1]; ++k) {
+                uint32_t f = fan[k];
+                if (cached && cached[f] > 1.0) cached[f] = part_corner(q, f);
+                top = fmin(top, cached ? cached[f] : part_corner(q, f));
+            }
             if (top >= flat) continue;
             for (k = start[i]; k < start[i + 1]; ++k) {
                 const uint32_t *v = &q->quads[4 * (size_t)fan[k]];
@@ -301,7 +311,10 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
                 else geomlib_qm_project_vertex(&q->vertices[i], acc);
                 if (!rim && (geomlib_vec3_length(geomlib_vec3_sub(q->vertices[i], original[i])) > limit ||
                              !part_keeps_fan(q, original, fan + start[i], start[i + 1] - start[i]))) continue;
-                WORST(lo);
+                /* One corner at or below the threshold rules out this move. */
+                lo = 1.0;
+                for (k = start[i]; k < start[i + 1] && lo > top; ++k)
+                    lo = fmin(lo, part_corner(q, fan[k]));
                 if (lo > top + (rim ? 1e-4 : 1e-12)) {
                     top = lo;
                     best = q->vertices[i];
@@ -310,11 +323,13 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
                 }
             }
             q->vertices[i] = best;
+            if (cached && (best.x != at.x || best.y != at.y || best.z != at.z))
+                for (k = start[i]; k < start[i + 1]; ++k) cached[fan[k]] = 2.0;
             if (rim) rim->at[i] = best_edge;
         }
         if (!moved || (!rim && sweep % 6 == 5)) step *= 0.5;
     }
-#undef WORST
+    free(cached);
     free(original); free(start); free(fan);
     /* A quad is split along the diagonal at its first vertex. Take the better one. */
     for (i = 0; i < q->quad_count; ++i) {
@@ -2477,7 +2492,11 @@ static int part_block(const geomlib_trimesh *part, const geomlib_accel *acc, dou
         free(id);
         free(inside);
         geomlib_quadmesh_stats st;
-        if (q.quad_count >= .75 * want && q.quad_count <= 1.33 * want && geomlib_quadmesh_validate(&q, &st) == 0 &&
+        /* Any closed quad manifold has E = 2F, hence chi = V - F.
+         * Discard impossible grids before sorting edges for validation. */
+        if (q.quad_count >= .75 * want && q.quad_count <= 1.33 * want &&
+            (long long)q.vertex_count - (long long)q.quad_count == chi &&
+            geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
             st.euler_characteristic == chi && !st.boundary_edges && part_block_links(&q)) {
             double err = 0;
 
