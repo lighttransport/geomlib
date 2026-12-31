@@ -20,9 +20,10 @@ typedef struct {
     size_t *lp;     /* column pointers of L, length n + 1 */
     size_t *skip;   /* row index for entry p in column j is li[p - skip[j]] */
     uint32_t *li;   /* row indices; the diagonal is first in each column */
+    size_t *omit;   /* optional prefix counts of structurally zero imaginary slots */
     double *lx;
     double *work;   /* length n, or 2n for paired factors */
-    int paired;     /* lx and work store interleaved real and imaginary values */
+    int paired;     /* complex system, with interleaved work vectors */
 } geomlib_chol;
 
 /* Factor a symmetric positive-definite CSR matrix (both triangles stored).
@@ -31,6 +32,10 @@ typedef struct {
 int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
 /* Both triangles share a CSR pattern for real and imaginary parts. */
 int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out);
+/* Consume the matrix and its separately allocated imaginary values, even
+ * on factorization failure. Large orientation systems may refine the
+ * separator order. Lattice maps depend on the original rounding order. */
+int geomlib_chol_factor_hermitian_take(geomlib_spmat *a, double **imag, int refine_order, geomlib_chol *out);
 /* Solve A x = b. b and x may alias. */
 void geomlib_chol_solve(geomlib_chol *f, const double *b, double *x);
 /* Diagonal of the inverse of A, for about the cost of the factorization. */

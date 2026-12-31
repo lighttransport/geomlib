@@ -132,8 +132,63 @@ static void multilevel(bool paired)
     free(im);
 }
 
+/* Cross the large-ordering threshold and multiple input release points.
+ * Each component has a few quarter-turn edges among ordinary grid edges. */
+static void streamed_hermitian(bool refine)
+{
+    const size_t side = 9, block = side * side;
+    const size_t n = (GEOMLIB_CHOL_LARGE_COMPLEX / block + 1) * block;
+    geomlib_spmat a = geomlib_spmat_create(n, n, 5 * n - 4 * n / side);
+    double *im = (double *)calloc(a.nnz, sizeof(double));
+    check(a.rowptr && im, "allocate streamed grid");
+    if (!a.rowptr || !im) { geomlib_spmat_free(&a); free(im); return; }
+    std::vector<double> exact(2 * n), rhs(2 * n), ref(2 * n);
+    for (size_t i = 0; i < exact.size(); ++i) exact[i] = std::sin(0.17 * i);
+    size_t at = 0;
+    for (size_t i = 0; i < n; ++i) {
+        a.rowptr[i] = at;
+        auto add = [&](size_t j) {
+            bool turn = i != j && (i + j) % 37 == 0;
+            double re = i == j ? 5.0 : turn ? 0.0 : -1.0;
+            double si = turn ? (i < j ? 1.0 : -1.0) : 0.0;
+            a.colidx[at] = (uint32_t)j;
+            a.values[at] = re;
+            im[at++] = si;
+            rhs[2*i] += re * exact[2*j] - si * exact[2*j+1];
+            rhs[2*i+1] += re * exact[2*j+1] + si * exact[2*j];
+        };
+        if (i % block >= side) add(i - side);
+        if (i % side) add(i - 1);
+        add(i);
+        if ((i + 1) % side) add(i + 1);
+        if (i % block < block - side) add(i + side);
+    }
+    a.rowptr[n] = at;
+    geomlib_chol f = {};
+    bool ok = at == a.nnz;
+    if (!refine) {
+        ok = ok && geomlib_chol_factor_hermitian(&a, im, &f) == GEOMLIB_SPARSE_SUCCESS;
+        if (ok) geomlib_chol_solve(&f, rhs.data(), ref.data());
+        geomlib_chol_free(&f);
+    }
+    int rc = geomlib_chol_factor_hermitian_take(&a, &im, refine, &f);
+    check(!a.rowptr && !a.colidx && !a.values && !im, "streamed factor consumes both input arrays");
+    check(rc == GEOMLIB_SPARSE_SUCCESS && f.omit && f.omit[n] > n && f.omit[n] < f.lp[n],
+          "mixed real and complex columns share one factor");
+    if (rc == GEOMLIB_SPARSE_SUCCESS) geomlib_chol_solve(&f, rhs.data(), rhs.data());
+    for (size_t i = 0; i < rhs.size(); ++i)
+        ok = ok && (refine || rhs[i] == ref[i]) && std::fabs(rhs[i] - exact[i]) < 1e-12;
+    check(ok, refine ? "refined separator order preserves the known solution" :
+                       "streamed in-place solution matches full complex storage and known solution");
+    geomlib_chol_free(&f);
+    geomlib_spmat_free(&a);
+    free(im);
+}
+
 int main()
 {
+    streamed_hermitian(false);
+    streamed_hermitian(true);
     multilevel(false);
     multilevel(true);
     {
@@ -249,6 +304,10 @@ int main()
         geomlib_chol f;
         check(geomlib_chol_factor(&a, &f) != GEOMLIB_SPARSE_SUCCESS, "singular rejected");
         check(geomlib_chol_factor(&b, &f) != GEOMLIB_SPARSE_SUCCESS, "indefinite rejected");
+        double *im = (double *)calloc(b.nnz, sizeof(double));
+        check(geomlib_chol_factor_hermitian_take(&b, &im, 0, &f) == GEOMLIB_SPARSE_ERROR_INVALID &&
+              !b.rowptr && !im, "rejected streamed pivot releases the input");
+        free(im);
         geomlib_spmat_free(&a);
         geomlib_spmat_free(&b);
     }

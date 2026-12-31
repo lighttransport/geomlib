@@ -3852,6 +3852,64 @@ static void test_proxy_coverage(void)
     points[1].z = 1.2f;
     check(geomlib_fq_covers_source(&src, &q, &sharp, 1) == GEOMLIB_MESH_ERROR_INVALID,
           "proxy coverage rejects a missed source vertex");
+    uint32_t target = 0;
+    check(geomlib_fq_ridge_targets(&src, &q, 1, &target) == GEOMLIB_MESH_SUCCESS && target == 2,
+          "ridge fitting keeps the farthest missed vertex on each face");
+    check(geomlib_fq_ridge_targets(&src, &q, 2, &target) == GEOMLIB_MESH_SUCCESS && !target,
+          "well covered vertices leave the ridge fit unchanged");
+    geomlib_vec3 layers[] = {{-2,-2,0}, {2,-2,0}, {2,2,0}, {-2,2,0},
+                             {-2,-2,3}, {2,-2,3}, {2,2,3}, {-2,2,3}};
+    uint32_t quads[] = {0,1,2,3, 4,5,6,7}, targets[2];
+    q.vertices = layers;
+    q.vertex_count = 8;
+    q.quads = quads;
+    q.quad_count = 2;
+    points[2].z = 2;
+    check(geomlib_fq_ridge_targets(&src, &q, 1, targets) == GEOMLIB_MESH_SUCCESS &&
+          targets[0] == 2 && targets[1] == 3,
+          "nearby sheets receive separate ridge targets");
+}
+
+static void test_small_closed_shell(void)
+{
+    /* A thin convex shell can shrink to two overlapping triangles in
+     * pairing. Reverse its winding when adding the separate sheet. */
+    geomlib_vec3 points[] = {{-.045f,0,0}, {0,-.04f,0}, {0,0,-.014f},
+                             {.27f,0,0}, {0,.006f,0}, {0,0,.014f},
+                             {2,0,0}, {3,0,0}, {3,1,0}, {2,1,0}};
+    uint32_t faces[] = {0,1,2, 3,2,1, 2,4,0, 4,2,3, 0,5,1, 1,5,3, 0,4,5, 3,5,4,
+                        6,7,8, 6,8,9};
+    geomlib_trimesh scene = {};
+    scene.vertices = points;
+    scene.indices = faces;
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.target_edge_length = 1;
+    for (unsigned sheet = 0; sheet < 2; ++sheet) {
+        if (sheet)
+            for (int i = 0; i < 24; i += 3) std::swap(faces[i + 1], faces[i + 2]);
+        scene.vertex_count = 6 + 4 * sheet;
+        scene.triangle_count = 8 + 2 * sheet;
+        geomlib_quadmesh q = {};
+        geomlib_quadmesh_stats st = {};
+        bool valid = geomlib_quadrangulate_field(&scene, &p, &q) == GEOMLIB_MESH_SUCCESS &&
+                     geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
+                     q.quad_count == 6 + sheet && !q.triangle_count;
+        check(valid && st.euler_characteristic == 2 + (int)sheet && st.boundary_edges == 4 * sheet &&
+              st.irregular_vertices == 8 && st.min_scaled_jacobian > 0.2f &&
+              st.min_corner_jacobian > 0.2f && st.mean_angle_deviation <= 15,
+              "sub-edge shell keeps six sound quads and the sheet boundary");
+        if (valid) {
+            double volume = 0;
+            for (size_t i = 0; i < 6; ++i) {
+                const uint32_t *f = q.quads + 4 * i;
+                for (int j = 1; j <= 2; ++j)
+                    volume += geomlib_vec3_dot(q.vertices[f[0]],
+                        geomlib_vec3_cross(q.vertices[f[j]], q.vertices[f[j + 1]]));
+            }
+            check(sheet ? volume > 0 : volume < 0, "small shell keeps the input winding");
+        }
+        geomlib_quadmesh_free(&q);
+    }
 }
 
 static void test_scene_selection(void)
@@ -3984,6 +4042,13 @@ static void test_closed_proxy(void)
     check(geomlib_fq_try_proxy(&sphere, &p, &out) == GEOMLIB_MESH_ERROR_INVALID &&
           !out.vertices, "explicit direct mode bypasses automatic selection");
     unsetenv("FQ_PROXY");
+    for (float edge : {0.013f, 0.0074f}) {
+        geomlib_quadremesh_params request = p;
+        request.target_edge_length = edge;
+        check(geomlib_fq_try_proxy(&sphere, &request, &out) == GEOMLIB_MESH_ERROR_INVALID &&
+              !out.vertices && !out.quads, "extreme densities on a smooth shell bypass the proxy");
+        geomlib_quadmesh_free(&out);
+    }
     for (size_t i = 0; i < sheet.vertex_count; ++i)
         sheet.vertices[i] = geomlib_vec3_mul(sheet.vertices[i], 0.05f);
     geomlib_trimesh_init(&scene, sphere.vertex_count + 4, sphere.triangle_count + 2);
@@ -4054,6 +4119,7 @@ int main(int argc, char **argv)
     test_p5_fallback_safety();
     if (test_group("degenerate")) test_p5_degenerate_safety();
     if (test_group("closed")) {
+        test_small_closed_shell();
         test_scene_selection();
         test_proxy_coverage();
         test_closed_proxy();

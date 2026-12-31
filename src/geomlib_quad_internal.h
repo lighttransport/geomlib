@@ -294,6 +294,12 @@ int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, c
 int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
                          const geomlib_quadremesh_params *p, geomlib_quadmesh *out);
 
+double geomlib_fq_face_distance2(const geomlib_quadmesh *q, size_t i, geomlib_vec3 p);
+
+/* Input vertices for the proxy ridge fit, one-based or zero for none. */
+int geomlib_fq_ridge_targets(const geomlib_trimesh *src, const geomlib_quadmesh *out,
+                             double size, uint32_t *targets);
+
 /* Check source vertices, triangle centroids and crease samples. */
 int geomlib_fq_covers_source(const geomlib_trimesh *src, const geomlib_quadmesh *out,
                              const uint8_t *sharp, double size);

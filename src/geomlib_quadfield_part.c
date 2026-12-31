@@ -386,13 +386,25 @@ typedef struct {
     const geomlib_quadmesh *q;
     const geomlib_accel *acc;
     double *errors;
+    const geomlib_vec3 *source;
+    const uint32_t *targets;
 } part_chords;
+
+static double part_ridge_error(const part_chords *d, size_t i)
+{
+    double chord = part_chord(d->q, i, d->acc);
+    if (!d->targets[i]) return chord;
+    geomlib_vec3 p = d->source[d->targets[i] - 1];
+    /* Balance one edge length of source error against 0.8 of chord
+     * error, leaving some margin below both acceptance limits. */
+    return fmax(chord, 0.8 * sqrt(geomlib_fq_face_distance2(d->q, i, p)));
+}
 
 static void part_chord_range(size_t begin, size_t end, unsigned thread_id, void *user)
 {
     const part_chords *d = user;
     (void)thread_id;
-    for (size_t i = begin; i < end; ++i) d->errors[i] = part_chord(d->q, i, d->acc);
+    for (size_t i = begin; i < end; ++i) d->errors[i] = part_ridge_error(d, i);
 }
 
 /* Use the fan scratch only after shape repair has fixed the diagonal.
@@ -400,13 +412,17 @@ static void part_chord_range(size_t begin, size_t end, unsigned thread_id, void 
  * keep their orientation, and no already sound face can violate a gate. */
 static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double quad,
                            const size_t *start, const uint32_t *fan, geomlib_vec3 *original,
-                           double *errors)
+                           double *errors, const geomlib_trimesh *source)
 {
-    part_chords chords = {q, acc, errors};
+    uint32_t *targets = malloc(q->quad_count * sizeof(*targets));
+    if (!targets) return GEOMLIB_MESH_ERROR_MEMORY;
+    int rc = geomlib_fq_ridge_targets(source, q, quad, targets);
+    if (rc != GEOMLIB_MESH_SUCCESS) { free(targets); return rc; }
+    part_chords chords = {q, acc, errors, source->vertices, targets};
     const double threshold = 0.70 * quad;
     memcpy(original, q->vertices, q->vertex_count * sizeof(geomlib_vec3));
     qm_project_batch(q->quad_count, part_chord_range, &chords);
-    for (int sweep = 0; sweep < 4; ++sweep) {
+    for (int sweep = 0; sweep < 6; ++sweep) {
         double step = quad * 0.15 / (1 << sweep);
         int active = 0;
         for (size_t i = 0; i < q->vertex_count; ++i) {
@@ -434,30 +450,34 @@ static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double
                     uint32_t f = fan[j];
                     if (part_split(q, q->quads + 4 * (size_t)f, 0) < 0.47f ||
                         part_corner_score(q, f, 2.0) < 0.8) { error = HUGE_VAL; break; }
-                    error = fmax(error, part_chord(q, f, acc));
+                    error = fmax(error, part_ridge_error(&chords, f));
                 }
                 if (error < worst) { worst = error; best = q->vertices[i]; }
             }
             q->vertices[i] = best;
             for (size_t j = start[i]; j < start[i + 1]; ++j)
-                errors[fan[j]] = part_chord(q, fan[j], acc);
+                errors[fan[j]] = part_ridge_error(&chords, fan[j]);
         }
         if (!active) break;
     }
+    free(targets);
+    /* A target may now be closer to a different face. Only the actual
+     * chord is binding here. Source coverage is checked separately. */
     for (size_t i = 0; i < q->quad_count; ++i)
-        if (!(errors[i] <= 0.85 * quad)) return GEOMLIB_MESH_ERROR_INVALID;
+        if (!(errors[i] <= 0.85 * quad) && !(part_chord(q, i, acc) <= 0.85 * quad))
+            return GEOMLIB_MESH_ERROR_INVALID;
     return GEOMLIB_MESH_SUCCESS;
 }
 
-enum { FQ_FIT_NORMAL, FQ_FIT_DEGENERATE, FQ_FIT_PROXY };
+enum { FQ_FIT_NORMAL, FQ_FIT_DEGENERATE };
 
 /* The fits above average over all quads, which can leave dents next to sharp corners of
  * the boundary. Move the vertices of the flat quads one by one to where the worst corner
  * around them opens most. */
 static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim, double quad,
-                            int mode)
+                            int mode, const geomlib_trimesh *proxy)
 {
-    int degenerate = mode == FQ_FIT_DEGENERATE, proxy = mode == FQ_FIT_PROXY;
+    int degenerate = mode == FQ_FIT_DEGENERATE;
     const double scale = proxy ? 0.805 / 0.475 : 1.2;
     /* Nearly collapsed pairings need smaller steps than a dented field
      * mesh. For both closed fits, bound movement from the initial mesh. */
@@ -544,7 +564,7 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
         v[0] = v[1]; v[1] = v[2]; v[2] = v[3]; v[3] = first;
     }
     int rc = GEOMLIB_MESH_SUCCESS;
-    if (proxy) rc = cached ? part_fit_ridges(q, acc, quad, start, fan, original, cached)
+    if (proxy) rc = cached ? part_fit_ridges(q, acc, quad, start, fan, original, cached, proxy)
                            : GEOMLIB_MESH_ERROR_MEMORY;
     free(cached);
     free(original); free(start); free(fan);
@@ -568,7 +588,8 @@ static int part_polish_open(geomlib_quadmesh *q, const geomlib_quadremesh_params
         memcpy(q->vertices, raw, bytes);
         rc = geomlib_fq_rim_init(&rim, work, bd, snap, q);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = part_polish(q, p, acc, &rim, 0);
-        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface) rc = part_fit_corners(q, acc, &rim, bd->quad, FQ_FIT_NORMAL);
+        if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
+            rc = part_fit_corners(q, acc, &rim, bd->quad, FQ_FIT_NORMAL, NULL);
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface)
             rc = part_separate_rim(q, acc, &rim, bd->quad, &sep);
         geomlib_fq_rim_free(&rim);
@@ -842,7 +863,7 @@ static int part_separate_rim(geomlib_quadmesh *q, const geomlib_accel *acc, fq_r
             geomlib_quadmesh_compute_stats(q, &was);
             memcpy(save, rim->fixed, q->vertex_count);
             for (v = 0; v < q->vertex_count; ++v) if (rim->at[v] != SIZE_MAX) rim->fixed[v] = 1;
-            part_fit_corners(q, acc, rim, quad, FQ_FIT_NORMAL);
+            part_fit_corners(q, acc, rim, quad, FQ_FIT_NORMAL, NULL);
             memcpy(rim->fixed, save, q->vertex_count);
             if (geomlib_quadmesh_compute_stats(q, &now) != GEOMLIB_MESH_SUCCESS ||
                 now.min_scaled_jacobian <= 0.2f || now.min_corner_jacobian < was.min_corner_jacobian)
@@ -1205,7 +1226,7 @@ static int part_pairing(const geomlib_trimesh *part, double quad,
             rc = geomlib_quadmesh_validate(out, &st);
             if (rc == GEOMLIB_MESH_ERROR_DEGENERATE && closed &&
                 p->project_to_surface && p->smoothing_iterations > 0) {
-                rc = part_fit_corners(out, acc, NULL, quad, FQ_FIT_DEGENERATE);
+                rc = part_fit_corners(out, acc, NULL, quad, FQ_FIT_DEGENERATE, NULL);
                 if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_quadmesh_validate(out, &st);
             }
             /* A one-sided surface has no orientation to keep. */
@@ -1332,7 +1353,7 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
             if (rim.at) {
                 size_t k;
                 for (k = 0; k < q->vertex_count; ++k) rim.at[k] = SIZE_MAX;
-                if (part_fit_corners(&cand, acc, &rim, quad, FQ_FIT_NORMAL) == GEOMLIB_MESH_SUCCESS &&
+                if (part_fit_corners(&cand, acc, &rim, quad, FQ_FIT_NORMAL, NULL) == GEOMLIB_MESH_SUCCESS &&
                     geomlib_quadmesh_compute_stats(&cand, &st) == GEOMLIB_MESH_SUCCESS &&
                     st.min_scaled_jacobian > base) {
                     geomlib_quadmesh_free(q);
@@ -2021,7 +2042,7 @@ static int disk_fill(const fq_disk_path *p, const geomlib_vec3 *rim, int n, geom
             r.at = at;
             r.fixed = fixed;
             --*tries;
-            if (part_fit_corners(q, acc, &r, quad, FQ_FIT_NORMAL) != GEOMLIB_MESH_SUCCESS) return 0;
+            if (part_fit_corners(q, acc, &r, quad, FQ_FIT_NORMAL, NULL) != GEOMLIB_MESH_SUCCESS) return 0;
         }
     }
     disk_choose_splits(q);
@@ -2594,7 +2615,7 @@ static void part_closed_dents(geomlib_quadmesh *q, const geomlib_accel *acc, dou
         (was.min_scaled_jacobian > 0.2f && was.min_corner_jacobian > 0.2f)) return;
     cand = part_clone_mesh(q);
     if (!cand.vertices) return;
-    if (part_fit_corners(&cand, acc, NULL, quad, FQ_FIT_NORMAL) == GEOMLIB_MESH_SUCCESS &&
+    if (part_fit_corners(&cand, acc, NULL, quad, FQ_FIT_NORMAL, NULL) == GEOMLIB_MESH_SUCCESS &&
         geomlib_quadmesh_validate(&cand, &now) == GEOMLIB_MESH_SUCCESS &&
         !now.boundary_edges && now.euler_characteristic == chi &&
         now.min_scaled_jacobian > 0.2f && now.min_corner_jacobian > 0.2f &&
@@ -2603,6 +2624,84 @@ static void part_closed_dents(geomlib_quadmesh *q, const geomlib_accel *acc, dou
         geomlib_quadmesh_free(q);
         *q = cand;
     } else geomlib_quadmesh_free(&cand);
+}
+
+/* Pairing a shell smaller than the requested edge can collapse it to
+ * two coincident triangles. For a convex octahedron its dual gives the
+ * minimum six quads with one corner on every input face. Giving opposite
+ * vertices equal barycentric weights makes the dual a parallelepiped.
+ * Limit its edge ratio to six to keep the long sides triangulable. */
+static void part_small_dual(const geomlib_trimesh *m, double quad, geomlib_quadmesh *q)
+{
+    geomlib_quadmesh_stats was, now;
+    geomlib_vec3 points[8];
+    uint32_t faces[24], incident[6][6] = {{0}};
+    geomlib_quadmesh dual = {points, 8, faces, 6, NULL, 0};
+    const geomlib_vec3 *p = m->vertices;
+    double axis[6], shortest = HUGE_VAL;
+    int side = 0;
+    if (m->vertex_count != 6 || m->triangle_count != 8 || q->quad_count != 6 ||
+        q->vertex_count != 8 || q->triangle_count ||
+        geomlib_quadmesh_compute_stats(q, &was) != GEOMLIB_MESH_SUCCESS ||
+        (was.min_scaled_jacobian > 0.2f && was.min_corner_jacobian > 0.2f)) return;
+
+    for (uint32_t t = 0; t < 8; ++t) {
+        const uint32_t *f = m->indices + 3 * t;
+        geomlib_vec3 n = geomlib_vec3_cross(geomlib_vec3_sub(p[f[1]], p[f[0]]),
+                                          geomlib_vec3_sub(p[f[2]], p[f[0]]));
+        for (int k = 0; k < 3; ++k) {
+            uint32_t *edge = &incident[f[k]][f[(k + 1) % 3]];
+            if (*edge) return;
+            *edge = t + 1;
+        }
+        for (uint32_t i = 0; i < 6; ++i) {
+            if (i == f[0] || i == f[1] || i == f[2]) continue;
+            double d = geomlib_vec3_dot(n, geomlib_vec3_sub(p[i], p[f[0]]));
+            if (!side) side = d > 0 ? 1 : -1;
+            if (!(side * d > 0)) return;
+        }
+    }
+    for (uint32_t i = 0; i < 6; ++i) {
+        uint32_t first = 6, opposite = 6;
+        for (uint32_t j = 0; j < 6; ++j) {
+            if (j == i) continue;
+            double d = geomlib_vec3_length(geomlib_vec3_sub(p[i], p[j]));
+            if (!(d > 0 && d <= 0.5 * quad)) return;
+            if (incident[i][j]) first = j;
+            else {
+                if (opposite != 6) return;
+                opposite = j;
+                axis[i] = d;
+                shortest = fmin(shortest, d);
+            }
+        }
+        if (opposite == 6 || first == 6) return;
+        uint32_t j = first;
+        for (int k = 0; k < 4; ++k) {
+            if (!incident[i][j]) return;
+            uint32_t t = incident[i][j] - 1;
+            const uint32_t *f = m->indices + 3 * t;
+            faces[4 * i + k] = t;
+            j = f[0] == i ? f[2] : f[1] == i ? f[0] : f[1];
+        }
+        if (j != first) return;
+    }
+    for (int i = 0; i < 6; ++i) axis[i] = fmin(1.0, 6.0 * shortest / axis[i]);
+    for (int t = 0; t < 8; ++t) {
+        const uint32_t *f = m->indices + 3 * t;
+        double total = axis[f[0]] + axis[f[1]] + axis[f[2]];
+        geomlib_vec3 a = p[f[0]];
+        points[t] = geomlib_vec3_add(a, geomlib_vec3_add(
+            geomlib_vec3_mul(geomlib_vec3_sub(p[f[1]], a), (float)(axis[f[1]] / total)),
+            geomlib_vec3_mul(geomlib_vec3_sub(p[f[2]], a), (float)(axis[f[2]] / total))));
+    }
+    if (geomlib_quadmesh_validate(&dual, &now) != GEOMLIB_MESH_SUCCESS ||
+        now.boundary_edges || now.euler_characteristic != 2 || now.irregular_vertices != 8 ||
+        !(now.min_scaled_jacobian > 0.2f && now.min_corner_jacobian > 0.2f &&
+          now.mean_angle_deviation <= 15.0f && now.mean_angle_deviation <= was.mean_angle_deviation + 1))
+        return;
+    memcpy(q->vertices, points, sizeof(points));
+    memcpy(q->quads, faces, sizeof(faces));
 }
 
 /* An edge-manifold voxel boundary can still touch itself at a vertex.
@@ -2791,7 +2890,7 @@ static int part_block(const geomlib_trimesh *part, const geomlib_accel *acc, dou
                 err += geomlib_vec3_length(geomlib_vec3_sub(x, q.vertices[i]));
             }
             disk_choose_splits(&q);
-            part_fit_corners(&q, acc, NULL, quad, FQ_FIT_NORMAL);
+            part_fit_corners(&q, acc, NULL, quad, FQ_FIT_NORMAL, NULL);
             disk_choose_splits(&q);
             if (!geomlib_quadmesh_validate(&q, &st) && st.min_corner_jacobian > .2 &&
                 st.min_scaled_jacobian > .2 && st.mean_angle_deviation <= 15) {
@@ -2864,7 +2963,7 @@ static int part_proxy_solve(const geomlib_trimesh *part, geomlib_trimesh *reduce
     }
     part_profile(&last, "polish");
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = part_fit_corners(q, acc, NULL, sqrt(area / want), FQ_FIT_PROXY);
+        rc = part_fit_corners(q, acc, NULL, sqrt(area / want), FQ_FIT_NORMAL, part);
     geomlib_accel_free(acc);
     part_profile(&last, "fit_corners");
     if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_quadmesh_validate(q, &st);
@@ -3008,6 +3107,9 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
             if (!acc) acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
             rc = acc ? part_pairing(part, quad, p, acc, 1, 0, out) : GEOMLIB_MESH_ERROR_MEMORY;
         }
+        if (rc == GEOMLIB_MESH_SUCCESS && chi == 2 && want == 6 && p->project_to_surface &&
+            p->smoothing_iterations > 0)
+            part_small_dual(part, quad, out);
     }
     if (rc == GEOMLIB_MESH_SUCCESS && chi <= 0 && part->triangle_count <= 4096 && want >= 32 && want <= 512 &&
         out->quad_count > FQ_OPEN_MAX_RATIO * want && p->project_to_surface && p->smoothing_iterations > 0 &&

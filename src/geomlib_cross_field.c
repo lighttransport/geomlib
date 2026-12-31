@@ -746,7 +746,8 @@ static int orientation_field(const geomlib_trimesh *mesh, geomlib_orientation_fi
         if (packed) {
             start = orient_time(profile);
             if (geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
-            if (!mg) factored = geomlib_chol_factor_hermitian(&A, imag, &chol) == GEOMLIB_SPARSE_SUCCESS;
+            if (!mg)
+                factored = geomlib_chol_factor_hermitian_take(&A, &imag, 1, &chol) == GEOMLIB_SPARSE_SUCCESS;
             factor_time += orient_time(profile) - start;
             free(imag);
             geomlib_spmat_free(&A);

@@ -823,7 +823,8 @@ static int lattice_harmonic(fq_lattice_ctx *c)
 #endif
         if (packed && geomlib_mg_enabled()) mg = geomlib_mg_take(&A, &imag);
         int status = mg ? GEOMLIB_SPARSE_SUCCESS :
-                     packed ? geomlib_chol_factor_hermitian(&A, imag, &chol) : geomlib_chol_factor(&A, &chol);
+                     packed ? geomlib_chol_factor_hermitian_take(&A, &imag, 0, &chol) :
+                              geomlib_chol_factor(&A, &chol);
         free(imag); imag = NULL;
         geomlib_spmat_free(&A);
 #if defined(__GLIBC__)

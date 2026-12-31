@@ -332,10 +332,17 @@ coarser grid followed by conforming quad subdivision. The benchmark accepts
 `--divisor` and `--levels` for these experiments. All candidates still
 undergo topology, shape, density and surface checks.
 
-The proxy checks the distance from output triangle centroids to the input.
-For the reverse direction a spatial hash looks for a point close enough
-to each input vertex and triangle centroid, plus the endpoints and midpoints
-of protected creases. A missed candidate can cause a conservative rejection.
+During ridge fitting the proxy balances the distance of output triangle
+centroids from the input against the distance of poorly covered input
+vertices from their nearby output faces. Each face keeps at most one
+target, the farthest vertex assigned to it in input order. The fit uses
+six decreasing step sizes and projects each trial onto the input.
+
+After fitting, the solver checks output triangle centroids against the
+input and rebuilds the spatial hash for the reverse check. It looks for
+a point close enough to each input vertex and triangle centroid, plus
+the endpoints and midpoints of protected creases. A missed candidate
+can cause a conservative rejection.
 The separate `--distance` run builds both surface indices to measure the
 maxima and means. These limits apply to samples and give no guarantee for
 the entire continuous surface.

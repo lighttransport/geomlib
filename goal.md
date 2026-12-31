@@ -1924,3 +1924,194 @@ adding the mixed sphere fixture and the extra fit check, both in strict
 Release and under ASan and UBSan with leak detection. All 72 generated
 closed rows matched the preceding build. All 231 WebAssembly smoke checks
 passed.
+
+### Direct shell repair and automatic selection checks (2026-12-31)
+
+Fumane member 446 contains a large closed component and a separate
+eight-triangle component. At the shared edge length, pairing the latter
+left nearly coincident vertices. If a convex octahedron spans less than
+half the requested edge and its six-quad result fails a Jacobian check,
+the solver tries its dual. It keeps one point on each input face and
+checks orientation, topology and shape before replacement. The new
+synthetic test reverses the winding and adds a disconnected sheet.
+
+On 446 the minimum scaled Jacobian improved from 0.024509 to 0.238741
+and the minimum corner Jacobian from 0.152949 to 0.528568. The total
+remained 326,666 quads, no triangles or boundary and Euler characteristic
+four. The tiny component trades some length for shape. Its input maximum
+grew from about 0.015 to 0.214 requested edges. The scene maxima of
+3.356562, 1.653240 and 3.057135 for input, output and crease samples
+remain above the proxy limits. Both components used the direct solver.
+
+Additional cases used the existing thresholds without retuning them.
+Fumane numbers below are zero-based ZIP indices. The comparison commands
+are in `tools/quad_compare/README.md`.
+
+- Member 304 passed alone and with an interleaved open square. Both used
+  the proxy for the shell. The mixed result retained four boundary
+  edges, one loop, all corners and Euler characteristic three.
+- Member 501 skipped the proxy on normal variation. Member 611 tried it,
+  rejected the map and recovered. Its 170,918 quads, distance metrics
+  and hash `253d2c4a258b19fc` matched the direct reference.
+- The automatic screen alone skipped members 311, 524, 674, 705 and
+  716 on normal variation. A forced one-eighth solve on 584 still
+  failed the final coverage check. These probes stopped before the
+  direct solve.
+- The genus-one member 717 took the direct path. Its hash
+  `2e2cddd4344bf3d8` matched the previous direct solver but the output
+  covered only about 2.5% of the source area and missed input points by
+  up to 288.66 edge lengths. Forcing pairing in a separate experiment
+  reduced the maximum to 0.468 but left a minimum scaled Jacobian below
+  0.001 even after fitting. This case still needs a better map.
+- A 409,600-triangle sphere stretched by 1.65 along one axis took the
+  proxy and returned 135,548 quads with mean angle deviation 0.242987
+  degrees. For a unit sphere of the same resolution, explicit edge
+  lengths 0.013 and 0.0074 requested about 74,356 and 229,476 quads.
+  Both skipped the proxy on density and completed with the direct solver.
+- All 18 Prusa STL rows matched both the previous build and explicit
+  direct mode after removing time and RSS. Seventeen validated, including
+  some size and shape warnings. Row 11 of the first set remains invalid.
+- Independent data came from the [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)
+  at the Stanford Computer Graphics Laboratory. Armadillo skipped the
+  proxy on normal variation. Bunny was open. The full direct runs on
+  both reached the 150-second limit under load. Armadillo reduced to
+  10,000 and 65,536 triangles with the topology-preserving reducer
+  completed with size and shape warnings. The lower-resolution Bunny
+  reconstructions tested contained duplicate faces and nonmanifold
+  edges and failed validation. For both original models, patches of
+  512 and 2,048 triangles grown from the middle face by edge adjacency
+  validated with a single boundary loop, no lost corners and at least
+  99.2% area coverage. Both small patches warned on skew. The larger
+  Bunny patch also warned on size and skew.
+
+### Two-way ridge fitting (2026-12-31)
+
+The previous fit measured only the distance of output triangle centroids
+to the input. On member 12 several source vertices on a sharp ridge were
+more than one requested edge away. Before fitting, the solver now queries
+the output face bins for source vertices beyond 0.85 edges. Each nearby
+face gets at most one target, the worst uncovered vertex assigned to it.
+Up to six local passes minimize the larger of the centroid error and 0.8
+times the target error. Positions are projected back to the input. A
+fresh coverage pass still checks the full set of input vertices, triangle
+centroids and protected crease samples.
+
+The automatic benchmark on member 12 produced 392,600 quads, Euler
+characteristic two, eight irregular vertices and no triangles or boundary.
+All six processes used the one-eighth proxy without recovery and returned
+`4fb21950c7ae4f03`. Minimum and mean scaled Jacobians stayed at 0.487541
+and 0.828737. Minimum corner Jacobian was 0.806949 and mean angle
+deviation was 0.268900 degrees.
+
+| Sample distance in requested edges | Previous maximum | New maximum | Limit |
+| --- | ---: | ---: | ---: |
+| Input to output | 1.097441 | 0.999149 | 1.10 |
+| Output to input | 0.795352 | 0.799005 | 0.85 |
+| Creases | 0.929377 | 0.866073 | 1.00 |
+
+The five strict Release runs took 32.675, 31.826, 31.403, 30.156 and
+33.365 seconds wall. At 31.826 seconds median and 201,168 KiB peak
+(196.45 MiB), the run passed the stretch target and the research memory
+target. It missed the 20-second research target. Other compiler jobs
+shared the four CPU threads throughout the benchmark.
+
+All 27 focused strict C11 tests passed. The basic, degenerate, API,
+memory and closed tests passed under ASan and UBSan with leak detection.
+The strict WebAssembly build passed all 231 smoke checks.
+
+### Full-resolution memory and release validation (2026-12-31)
+
+The full-resolution orientation solve now refines the graph separators
+for Hermitian systems with at least 131,072 unknowns. Each move preserves
+separation without enlarging the separator. The factor on Fumane member
+12 dropped from 32,029,650 to 27,102,035 complex entries. The lattice
+solve retains the original ordering. Refining both orders changed the
+selected map, reduced the minimum corner Jacobian to 0.797461 and raised
+the maximum input distance to 1.235721. That variant failed the existing
+quality gates.
+
+After symbolic factorization, the consuming solver packs the lower
+triangle in reverse elimination order. It releases the original CSR
+matrix and shrinks the packed buffer as factorization advances. If the
+temporary packing allocation fails, it can still read the original CSR
+rows. For the lattice, only rotated seams introduce imaginary coefficients.
+Marking the affected columns and their elimination-tree ancestors lets
+the remaining columns store one double per entry. Both coordinates of
+the right-hand side still use double precision.
+
+The same strict C11 Release driver ran the complete 1,035,026-triangle
+input with `FQ_PROXY=0 FQ_PROFILE=1`, `--off-stdin --distance` and the
+2 GiB virtual-memory guard. GNU time measured the whole process.
+
+| Direct solve | Peak KiB | Peak MiB | Mesh hash |
+| --- | ---: | ---: | --- |
+| Before the solver changes | 734,508 | 717.29 | `211a24e2d4ae2898` |
+| Streamed rows only | 724,180 | 707.21 | `211a24e2d4ae2898` |
+| Orientation refinement and compact lattice columns | 572,652 | 559.23 | `211a24e2d4ae2898` |
+
+The final run saved 158.06 MiB (22.0%). All non-timing, non-memory fields
+matched, including 392,478 quads, zero triangles or boundary edges, Euler
+characteristic two and eight irregular vertices. Minimum and mean scaled
+Jacobians were 0.480320 and 0.824961. Minimum corner Jacobian was 0.853812.
+Maximum input, output and crease distances were 1.033509, 0.798264 and
+0.927408 edge lengths. Wall times were 130.62 s before and 245.65 s
+after, with substantial changes in concurrent test and compiler load.
+These individual runs measure memory and fidelity. They cannot establish
+a speed change.
+
+#### Release checks
+
+Strict C11 Release, Release with LightRT and TinyVDB disabled, and
+Release with both enabled each passed 268 of 268 CTest cases. The two
+cache tests ran separately in each configuration. The executable hashes
+matched the final builds and the combined test names matched the CTest
+manifests. All three builds and the sanitizer build were warning-free.
+
+The new sparse factor regression solves disconnected grids with a known
+complex solution and a few rotated edges. It exercises both orderings
+above the 131,072-unknown threshold. With the original order, the packed
+and full complex solves agree exactly. Both orders recover the known
+solution to within 1e-12. A separate local test used linker wrappers to
+deny the row buffer allocation, then to deny every shrinking reallocation.
+Both cases preserved the solution and released the input arrays.
+
+All 27 remeshing, cross-field and sparse factor tests passed under ASan
+and UBSan with leak detection. The sanitized automatic run on member 12
+used the one-eighth proxy without recovery and reproduced the mesh hash
+and all six distance statistics. The strict C11 WebAssembly build passed
+all 231 smoke checks. Lean 4.37.1 checked all 22 formalization files and
+both generated C tables matched.
+
+All 960 generated rows were byte-identical with timing disabled. The
+408 jagged-boundary cases raised no flags. Excluding memory and time,
+all 768 external comparisons matched the prior results. These included
+732 small Fumane patches, 15 larger cuts, three small intact scans and
+18 CAD fixtures. One CAD fixture still returned the same validation
+error. These comparisons check for regressions and include cases with
+existing quality warnings.
+
+Three more automatic runs reproduced the earlier route, hash and sampled
+distances. On member 446 the screen skipped the proxy and peak RSS fell
+from 618,964 to 479,600 KiB. Its sharp-feature error remains. Member 611
+rejected the proxy and recovered through the direct path, with peak RSS
+down from 282,288 to 222,404 KiB. The mixed scene with member 304 and
+an open square accepted the proxy on the closed component.
+
+#### Final automatic benchmark
+
+With the other GeomLib checks finished, the four-thread CPU-only
+benchmark on member 12 took 26.828, 19.920, 21.297, 19.590 and 21.088 s.
+The **21.088 s median** and **196.64 MiB maximum timed RSS** (201,356 KiB)
+passed the 35 s and 400 MiB stretch target. The one-minute host load
+average fell from 11.48 to 8.26 over the run. All five runs and the
+separate distance check used the one-eighth proxy without recovery,
+returning 392,600 quads and hash `4fb21950c7ae4f03`. All topology,
+density, shape and distance gates passed. The maximum input, output and
+crease distances were unchanged at 0.999149, 0.799005 and 0.866073.
+
+#### Optional performance follow-up
+
+Consistent sub-20-second processing on the automatic path is an optional
+research task. It is outside the release criteria. Keep the four-thread
+CPU-only setup, five timed runs, separate distance run and current
+quality gates. Record concurrent load when reporting a timing change.

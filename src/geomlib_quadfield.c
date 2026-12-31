@@ -267,17 +267,28 @@ static size_t fq_bin_hash(uint32_t x, uint32_t y, uint32_t z, size_t mask)
     return ((x * 73856093u) ^ (y * 19349663u) ^ (z * 83492791u)) & mask;
 }
 
-static int fq_near(geomlib_vec3 p, geomlib_vec3 q, double limit2)
+static double fq_distance2(geomlib_vec3 p, geomlib_vec3 q)
 {
     double x = (double)p.x - q.x, y = (double)p.y - q.y, z = (double)p.z - q.z;
-    return x*x + y*y + z*z <= limit2;
+    return x*x + y*y + z*z;
 }
 
-static int fq_covered(const fq_coverage *c, geomlib_vec3 p, double limit)
+double geomlib_fq_face_distance2(const geomlib_quadmesh *q, size_t i, geomlib_vec3 p)
+{
+    const uint32_t *f = q->quads + 4 * i;
+    const geomlib_vec3 *v = q->vertices;
+    geomlib_vec3 a = cp_triangle(p, v[f[0]], v[f[1]], v[f[2]]);
+    geomlib_vec3 b = cp_triangle(p, v[f[0]], v[f[2]], v[f[3]]);
+    return fmin(fq_distance2(p, a), fq_distance2(p, b));
+}
+
+/* On a miss, optionally report the closest face among the bins visited.
+ * This hint is only used to choose a fitting target. */
+static int fq_search(const fq_coverage *c, geomlib_vec3 p, double limit, uint32_t *nearest)
 {
     const geomlib_vec3 *v = c->out->vertices;
     uint32_t cell[3];
-    double d2 = limit * limit;
+    double d2 = limit * limit, best = HUGE_VAL;
     if (!fq_bin(p, c->inv, cell)) return 0;
     /* Start in the sample's own bin. Most samples are within range of a
      * vertex or a diagonal midpoint and need no triangle projection. */
@@ -288,13 +299,21 @@ static int fq_covered(const fq_coverage *c, geomlib_vec3 p, double limit)
         for (uint32_t i = c->head[h]; i != UINT32_MAX; i = c->next[i]) {
             const uint32_t *f = c->out->quads + 4 * (size_t)i;
             geomlib_vec3 a = v[f[0]], b1 = v[f[1]], d = v[f[2]], e = v[f[3]];
-            if (fq_near(p, a, d2) || fq_near(p, b1, d2) || fq_near(p, d, d2) ||
-                fq_near(p, e, d2) || fq_near(p, geomlib_vec3_mul(geomlib_vec3_add(a, d), 0.5f), d2) ||
-                fq_near(p, cp_triangle(p, a, b1, d), d2) || fq_near(p, cp_triangle(p, a, d, e), d2))
+            if (fq_distance2(p, a) <= d2 || fq_distance2(p, b1) <= d2 ||
+                fq_distance2(p, d) <= d2 || fq_distance2(p, e) <= d2 ||
+                fq_distance2(p, geomlib_vec3_mul(geomlib_vec3_add(a, d), 0.5f)) <= d2)
                 return 1;
+            double dist2 = geomlib_fq_face_distance2(c->out, i, p);
+            if (dist2 <= d2) return 1;
+            if (nearest && dist2 < best) { best = dist2; *nearest = i; }
         }
     }
     return 0;
+}
+
+static int fq_covered(const fq_coverage *c, geomlib_vec3 p, double limit)
+{
+    return fq_search(c, p, limit, NULL);
 }
 
 static void fq_coverage_range(size_t begin, size_t end, unsigned id, void *user)
@@ -325,34 +344,63 @@ fail:
     c->failed[id] = 1;
 }
 
-int geomlib_fq_covers_source(const geomlib_trimesh *src, const geomlib_quadmesh *out,
-                             const uint8_t *sharp, double size)
+static int fq_coverage_init(fq_coverage *c, const geomlib_quadmesh *out, double size)
 {
-    fq_coverage c = {0};
     size_t cap = 1;
-    int rc = GEOMLIB_MESH_ERROR_MEMORY;
-    if (out->quad_count > UINT32_MAX || out->quad_count > SIZE_MAX / (4 * sizeof(uint32_t))) return rc;
+    if (out->quad_count > UINT32_MAX || out->quad_count > SIZE_MAX / (4 * sizeof(uint32_t)))
+        return GEOMLIB_MESH_ERROR_MEMORY;
     while (cap < 2 * out->quad_count) cap *= 2;
-    c.src = src;
-    c.out = out;
-    c.sharp = sharp;
-    c.size = size;
-    c.inv = 0.5 / size;
-    c.mask = cap - 1;
-    c.head = (uint32_t *)malloc(cap * sizeof(uint32_t));
-    c.next = (uint32_t *)malloc(out->quad_count * sizeof(uint32_t));
-    if (!c.head || !c.next) goto done;
-    memset(c.head, 0xff, cap * sizeof(uint32_t));
-    rc = GEOMLIB_MESH_ERROR_INVALID;
+    c->out = out;
+    c->size = size;
+    c->inv = 0.5 / size;
+    c->mask = cap - 1;
+    c->head = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    c->next = (uint32_t *)malloc(out->quad_count * sizeof(uint32_t));
+    if (!c->head || !c->next) return GEOMLIB_MESH_ERROR_MEMORY;
+    memset(c->head, 0xff, cap * sizeof(uint32_t));
     for (size_t i = 0; i < out->quad_count; ++i) {
         const uint32_t *f = out->quads + 4 * i;
         uint32_t cell[3];
         geomlib_vec3 mid = geomlib_vec3_mul(geomlib_vec3_add(out->vertices[f[0]], out->vertices[f[2]]), 0.5f);
-        if (!fq_bin(mid, c.inv, cell)) goto done;
-        size_t h = fq_bin_hash(cell[0], cell[1], cell[2], c.mask);
-        c.next[i] = c.head[h];
-        c.head[h] = (uint32_t)i;
+        if (!fq_bin(mid, c->inv, cell)) return GEOMLIB_MESH_ERROR_INVALID;
+        size_t h = fq_bin_hash(cell[0], cell[1], cell[2], c->mask);
+        c->next[i] = c->head[h];
+        c->head[h] = (uint32_t)i;
     }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Pin the worst missed input vertex to each nearby face for ridge
+ * fitting. The final coverage check rebuilds the bins after fitting. */
+int geomlib_fq_ridge_targets(const geomlib_trimesh *src, const geomlib_quadmesh *out,
+                             double size, uint32_t *targets)
+{
+    fq_coverage c = {0};
+    int rc = fq_coverage_init(&c, out, size);
+    if (rc == GEOMLIB_MESH_SUCCESS) {
+        const geomlib_vec3 *v = src->vertices;
+        memset(targets, 0, out->quad_count * sizeof(*targets));
+        for (size_t i = 0; i < src->vertex_count; ++i) {
+            uint32_t f = UINT32_MAX;
+            if (fq_search(&c, v[i], 0.85 * size, &f) || f == UINT32_MAX) continue;
+            if (!targets[f] || geomlib_fq_face_distance2(out, f, v[i]) >
+                               geomlib_fq_face_distance2(out, f, v[targets[f] - 1]))
+                targets[f] = (uint32_t)i + 1;
+        }
+    }
+    free(c.head); free(c.next);
+    return rc;
+}
+
+int geomlib_fq_covers_source(const geomlib_trimesh *src, const geomlib_quadmesh *out,
+                             const uint8_t *sharp, double size)
+{
+    fq_coverage c = {0};
+    int rc = fq_coverage_init(&c, out, size);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    c.src = src;
+    c.sharp = sharp;
+    rc = GEOMLIB_MESH_ERROR_INVALID;
     qm_project_batch(src->vertex_count + src->triangle_count, fq_coverage_range, &c);
     for (size_t i = 0; i < QM_MAX_WORKERS; ++i) if (c.failed[i]) goto done;
     rc = GEOMLIB_MESH_SUCCESS;
