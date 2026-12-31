@@ -103,6 +103,10 @@ add_executable(test_point_prepare test_point_prepare.cpp)
 target_link_libraries(test_point_prepare PRIVATE geomlib)
 add_test(NAME test_point_prepare COMMAND test_point_prepare)
 
+add_executable(test_screened_poisson test_screened_poisson.cpp)
+target_link_libraries(test_screened_poisson PRIVATE geomlib)
+geomlib_add_grouped_test(test_screened_poisson ball torus box plate pair open limits)
+
 add_executable(test_clean_mesh test_clean_mesh.cpp)
 target_link_libraries(test_clean_mesh PRIVATE geomlib)
 add_test(NAME test_clean_mesh COMMAND test_clean_mesh)

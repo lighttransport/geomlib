@@ -4,6 +4,9 @@
  * Clean-room implementation of the Poisson method (Kazhdan et al. 2006):
  * oriented points define a vector field whose divergence is solved for an
  * indicator function, and the surface is extracted as an isosurface.
+ *
+ * This is the small dense solver. For real scans use geomlib_screened_poisson.h: finer grids,
+ * uneven sampling, confidences, and a surface that is always manifold.
  */
 
 #ifndef GEOMLIB_POISSON_H

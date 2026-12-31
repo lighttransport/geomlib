@@ -2411,3 +2411,29 @@ measures. PLY and GLB go through `scripts/convert_asset.py`; reading them in C i
 | plate, splats | mean 0.52, 5 cells off at worst | not measured |
 
 The converter takes 6.9 s and 865 MB for a million splats with all their color terms.
+
+### Preparation and screened Poisson
+
+Same clouds, estimated normals, `min_cell` 3 times the reported noise, screening 1 for noise and
+splats, else 4. All 40 cases are closed, manifold, free of crossings, with the right parts and
+Euler characteristic. Mean distance from the true shape with 64 cells, in shape units:
+
+| Capture | screened, five shapes | `geomlib_reconstruct_poisson` |
+|---|---|---|
+| even | 0.0003 to 0.0011 | 0.0004 to 0.0087 |
+| uneven | 0.0005 to 0.0017 | 0.0085 to 0.0911 |
+| noise of 0.01 | 0.0018 to 0.0027 | 0.0014 to 0.0035 |
+| splats | 0.0010 to 0.0020 | 0.0007 to 0.0035 |
+
+- **Not met**: on ball, pair and torus with noise, and ball and pair as splats, the dense solver
+  is closer by up to 0.0004, about a hundredth of a cell. It smooths more, which round shapes like.
+- **A million points**, torus, depth 9, 4 threads: 12.9 s to prepare and 10.4 s to solve, 489 MB
+  in all (targets: 60 s, 2 GiB). With noise 15.5 and 3.6 s, at depth 6.
+- **Changes to the plan**: trilinear instead of quadratic elements, a 27 instead of 125 node
+  stencil.
+- **Found on the way**: the vote on the outside compared both sides of the surface, which says
+  nothing; it passed by luck of the samples. It now adds them. Signs also twisted along rims of
+  thin plates. Over 6 shapes, 5 captures and 15 samples each, 446 of 450 clouds now have 98 %
+  of normals outward; the other four are a sharp pocket seen by few splats.
+- Outliers that link up among themselves, and splat floaters that became groups of points,
+  built junk surfaces. Both are dropped by how they fill space, and splats before sampling.

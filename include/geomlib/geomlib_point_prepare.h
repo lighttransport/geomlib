@@ -35,8 +35,7 @@ typedef struct geomlib_prepare_stats {
     size_t outliers;         /* points dropped for their spacing */
     size_t small_groups;     /* points dropped with their group */
     float spacing;           /* median */
-    float noise;             /* median scatter about the surface where normals were estimated,
-                              * bends included; 0 if they were not */
+    float noise;             /* median scatter of the points about the surface, bends included */
     float disagreement;      /* share of neighbors with opposite normals: 0 is best */
 } geomlib_prepare_stats;
 

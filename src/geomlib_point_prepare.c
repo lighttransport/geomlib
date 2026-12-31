@@ -147,6 +147,15 @@ static void outlier_range(size_t begin, size_t end, unsigned worker, void *user)
     }
 }
 
+/* Are the neighbors of a point spread in all directions? */
+static bool fills_space(const geomlib_vec3 *points, size_t k, const uint32_t *index, size_t i)
+{
+    geomlib_vec3 around[MAX_NEIGHBORS];
+    geomlib_pca_result r;
+    for (size_t m = 0; m < k; ++m) around[m] = geomlib_vec3_sub(points[index[i * k + m]], points[i]);
+    return geomlib_compute_pca(around, k, &r) == 0 && r.eigenvalues[2] > 0.1 * r.eigenvalues[0];
+}
+
 static uint32_t find_root(uint32_t *up, uint32_t i)
 {
     while (up[i] != i) i = up[i] = up[up[i]];
@@ -177,6 +186,25 @@ static int mark_small_groups(const geomlib_vec3 *points, size_t count, size_t k,
     for (size_t i = 0; i < count; ++i) {
         uint32_t n = size[find_root(up, (uint32_t)i)];
         drop[i] = n < most && (double)n < (double)share * (double)count;
+    }
+    /* Outliers can link up among themselves. They are far apart and fill space. */
+    {
+        double *mean = (double *)calloc(count, sizeof(double));
+        uint32_t *thick = (uint32_t *)calloc(count, sizeof(uint32_t)), main_group = 0;
+        if (!mean || !thick) {
+            free(mean); free(thick); free(up); free(size);
+            return GEOMLIB_MESH_ERROR_MEMORY;
+        }
+        for (size_t i = 0; i < count; ++i) mean[up[i]] += log(fmax(spacing[i], 1e-30));
+        for (size_t i = 0; i < count; ++i) if (up[i] == i && size[i] == most) { main_group = (uint32_t)i; break; }
+        for (size_t i = 0; i < count; ++i)
+            if (size[up[i]] < most && !drop[i]) thick[up[i]] += fills_space(points, k, index, i);
+        for (size_t i = 0; i < count; ++i) {
+            uint32_t r = up[i];
+            if (size[r] < most && 2 * thick[r] > size[r] &&
+                mean[r] / size[r] > mean[main_group] / most + log(3.0)) drop[i] = 1;
+        }
+        free(mean); free(thick);
     }
     free(up); free(size);
     return GEOMLIB_MESH_SUCCESS;
@@ -215,81 +243,191 @@ static void normal_range(size_t begin, size_t end, unsigned worker, void *user)
 
 /* ---------------------------------------------------------------- signs */
 
-#define VOTES 256   /* points of a group that are asked */
+#define ASKED 256   /* points of a group where the winding number is looked at */
 
 typedef struct {
     const geomlib_vec3 *points, *normals;
     const float *spacing;
     const uint32_t *member;
     size_t count, step;
-    int8_t vote[VOTES + 1];
-} vote_job;
+    double *share, *size;    /* per member: its part of the winding numbers, and without signs */
+} winding_job;
 
-/* Is the winding number of the group larger behind the point than in front of it? Points right
- * next to the place asked about must not outweigh all others, so their pull is bounded. */
-static void vote_range(size_t begin, size_t end, unsigned worker, void *user)
+/* What each point adds to the winding numbers just behind and in front of the places asked
+ * about. Across a surface that faces out they are 1 and 0, else 0 and -1, so their sum tells.
+ * The pull of points right next to such a place is bounded. */
+static void winding_range(size_t begin, size_t end, unsigned worker, void *user)
 {
-    vote_job *j = (vote_job *)user;
+    winding_job *j = (winding_job *)user;
     (void)worker;
-    for (size_t s = begin; s < end; ++s) {
-        uint32_t i = j->member[s * j->step];
-        geomlib_vec3 off = geomlib_vec3_mul(j->normals[i], j->spacing[i]);
-        double sum = 0.0;
-        for (int side = 0; side < 2; ++side) {
-            geomlib_vec3 q = side ? geomlib_vec3_add(j->points[i], off) : geomlib_vec3_sub(j->points[i], off);
-            double w = 0.0;
-            for (size_t m = 0; m < j->count; ++m) {
-                uint32_t o = j->member[m];
+    for (size_t m = begin; m < end; ++m) {
+        uint32_t o = j->member[m];
+        double area = (double)j->spacing[o] * j->spacing[o], sum = 0.0, size = 0.0;
+        for (size_t s = 0; s < j->count; s += j->step) {
+            uint32_t i = j->member[s];
+            geomlib_vec3 off = geomlib_vec3_mul(j->normals[i], j->spacing[i]);
+            double both = 0.0;
+            for (int side = 0; side < 2; ++side) {
+                geomlib_vec3 q = side ? geomlib_vec3_add(j->points[i], off) : geomlib_vec3_sub(j->points[i], off);
                 geomlib_vec3 d = geomlib_vec3_sub(j->points[o], q);
-                double r = (double)d.x * d.x + (double)d.y * d.y + (double)d.z * d.z, a = j->spacing[o];
-                a *= a;
-                r += 0.25 * a;
-                w += a * geomlib_vec3_dot(d, j->normals[o]) / (r * sqrt(r));
+                double r = (double)d.x * d.x + (double)d.y * d.y + (double)d.z * d.z + 0.25 * area;
+                if (r > 0.0) both += area * geomlib_vec3_dot(d, j->normals[o]) / (r * sqrt(r));
             }
-            sum += side ? -w : w;
+            sum += both;
+            size += fabs(both);
         }
-        j->vote[s] = sum > 0.0 ? 1 : sum < 0.0 ? -1 : 0;
+        j->share[m] = sum;
+        j->size[m] = size;
     }
 }
 
-/* Turn every group of linked points so that most of its points face out. */
+/* How well the signs of two neighbors fit, from -2 to 2. The normal mirrored at the middle
+ * between them takes care of rims, the plain one of noise; opposite walls come out near 0. */
+static float fit_of(const geomlib_vec3 *points, uint32_t a, uint32_t b, geomlib_vec3 na, geomlib_vec3 nb)
+{
+    geomlib_vec3 d = geomlib_vec3_sub(points[b], points[a]);
+    float r = geomlib_vec3_dot(d, d), along = r > 0.0f ? 2.0f * geomlib_vec3_dot(d, na) / r : 0.0f;
+    return 2.0f * geomlib_vec3_dot(na, nb) - along * geomlib_vec3_dot(d, nb);
+}
+
+typedef struct { float fit; uint32_t from, to; } link;
+
+/* Best fit first, then a fixed order */
+static bool link_before(link a, link b)
+{
+    float fa = fabsf(a.fit), fb = fabsf(b.fit);
+    if (fa != fb) return fa > fb;
+    return a.to != b.to ? a.to < b.to : a.from < b.from;
+}
+
+typedef struct { link *item; size_t count, room; } heap;
+
+static bool heap_push(heap *h, link l)
+{
+    size_t at = h->count;
+    if (h->count == h->room) {
+        size_t room = h->room ? 2 * h->room : 1024;
+        link *item = (link *)realloc(h->item, room * sizeof(link));
+        if (!item) return false;
+        h->item = item;
+        h->room = room;
+    }
+    h->count++;
+    for (; at && link_before(l, h->item[(at - 1) / 2]); at = (at - 1) / 2) h->item[at] = h->item[(at - 1) / 2];
+    h->item[at] = l;
+    return true;
+}
+
+static link heap_pop(heap *h)
+{
+    link top = h->item[0], last = h->item[--h->count];
+    size_t at = 0;
+    for (;;) {
+        size_t c = 2 * at + 1;
+        if (c >= h->count) break;
+        if (c + 1 < h->count && link_before(h->item[c + 1], h->item[c])) ++c;
+        if (!link_before(h->item[c], last)) break;
+        h->item[at] = h->item[c];
+        at = c;
+    }
+    if (h->count) h->item[at] = last;
+    return top;
+}
+
+#define SURE 0.8   /* of the places asked about lie on the same side, by their weight */
+
+/* Turn every group of linked points so that it faces out. Within a group, signs that spread
+ * from neighbor to neighbor can go wrong along a rim. So spread them again from the points that
+ * have nearly all of the group on one side, and keep that if neighbors then fit better. On
+ * open scans with hills and pits they do not. */
 static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t count, size_t k, size_t links,
                     const uint32_t *index, const float *spacing, unsigned threads)
 {
     uint32_t *up = (uint32_t *)malloc(count * sizeof(uint32_t));
     uint32_t *start = (uint32_t *)calloc(count + 1, sizeof(uint32_t));
     uint32_t *member = (uint32_t *)malloc(count * sizeof(uint32_t));
+    uint32_t *near = (uint32_t *)calloc(count + 1, sizeof(uint32_t)), *back = NULL;
+    double *share = (double *)malloc(count * sizeof(double)), *size = (double *)malloc(count * sizeof(double));
+    geomlib_vec3 *other = (geomlib_vec3 *)malloc(count * sizeof(geomlib_vec3));
+    uint8_t *done_with = (uint8_t *)calloc(count, 1);
+    heap h = {NULL, 0, 0};
     int rc = GEOMLIB_MESH_ERROR_MEMORY;
-    if (!up || !start || !member) goto done;
+    back = (uint32_t *)malloc(count * links * sizeof(uint32_t));
+    if (!up || !start || !member || !near || !back || !share || !size || !other || !done_with) goto done;
     for (size_t i = 0; i < count; ++i) up[i] = (uint32_t)i;
     for (size_t i = 0; i < count; ++i)
         for (size_t m = 0; m < links; ++m) {
             uint32_t a = find_root(up, (uint32_t)i), b = find_root(up, index[i * k + m]);
             if (a < b) up[b] = a; else up[a] = b;
+            near[index[i * k + m] + 1]++;
         }
+    /* Who has a point among its neighbors: near[i] is the end of the list of i once filled. */
+    for (size_t i = 0; i < count; ++i) near[i + 1] += near[i];
+    for (size_t i = 0; i < count; ++i)
+        for (size_t m = 0; m < links; ++m) back[near[index[i * k + m]]++] = (uint32_t)i;
     for (size_t i = 0; i < count; ++i) start[find_root(up, (uint32_t)i) + 1]++;
     for (size_t i = 0; i < count; ++i) start[i + 1] += start[i];
     for (size_t i = 0; i < count; ++i) member[start[up[i]]++] = (uint32_t)i;
     /* start[r] is now the end of group r, and the end of the one before is its begin. */
     for (size_t r = 0, begin = 0; r < count; begin = start[r++]) {
-        vote_job j;
-        size_t asked;
-        int sum = 0;
+        winding_job j;
+        double sum = 0.0, before = 0.0, after = 0.0;
+        const uint32_t *own = member + begin;
         if (start[r] == begin) continue;
         j.points = points; j.normals = normals; j.spacing = spacing;
-        j.member = member + begin;
+        j.member = own;
         j.count = start[r] - begin;
-        j.step = j.count > VOTES ? (j.count + VOTES - 1) / VOTES : 1;
-        asked = (j.count + j.step - 1) / j.step;
-        geomlib_parallel_for(asked, 4, j.count > 1000 ? threads : 1, vote_range, &j);
-        for (size_t s = 0; s < asked; ++s) sum += j.vote[s];
-        if (sum < 0)
-            for (size_t m = 0; m < j.count; ++m)
-                normals[j.member[m]] = geomlib_vec3_mul(normals[j.member[m]], -1.0f);
+        j.step = (j.count + ASKED - 1) / ASKED;
+        j.share = share;
+        j.size = size;
+        geomlib_parallel_for(j.count, 256, j.count > 1000 ? threads : 1, winding_range, &j);
+        for (size_t m = 0; m < j.count; ++m) sum += share[m];
+        for (size_t m = 0; m < j.count; ++m) {
+            uint32_t i = own[m];
+            if (sum < 0.0) { normals[i] = geomlib_vec3_mul(normals[i], -1.0f); share[m] = -share[m]; }
+            other[i] = normals[i];
+            if (fabs(share[m]) <= SURE * size[m]) continue;
+            if (share[m] < 0.0) other[i] = geomlib_vec3_mul(normals[i], -1.0f);
+            done_with[i] = 1;
+        }
+        for (size_t m = 0; m < j.count; ++m) {
+            uint32_t i = own[m];
+            size_t first = i ? near[i - 1] : 0;
+            if (!done_with[i]) continue;
+            for (size_t n = 0; n < links + near[i] - first; ++n) {
+                link l = {0.0f, i, n < links ? index[i * k + n] : back[first + n - links]};
+                if (done_with[l.to]) continue;
+                l.fit = fit_of(points, i, l.to, other[i], other[l.to]);
+                if (!heap_push(&h, l)) goto done;
+            }
+        }
+        while (h.count) {
+            link l = heap_pop(&h);
+            uint32_t i = l.to;
+            size_t first = i ? near[i - 1] : 0;
+            if (done_with[i]) continue;
+            done_with[i] = 1;
+            if (l.fit < 0.0f) other[i] = geomlib_vec3_mul(other[i], -1.0f);
+            for (size_t n = 0; n < links + near[i] - first; ++n) {
+                link next = {0.0f, i, n < links ? index[i * k + n] : back[first + n - links]};
+                if (done_with[next.to]) continue;
+                next.fit = fit_of(points, i, next.to, other[i], other[next.to]);
+                if (!heap_push(&h, next)) goto done;
+            }
+        }
+        for (size_t m = 0; m < j.count; ++m)
+            for (size_t n = 0; n < links; ++n) {
+                uint32_t i = own[m], o = index[i * k + n];
+                before += fmaxf(0.0f, -fit_of(points, i, o, normals[i], normals[o]));
+                after += fmaxf(0.0f, -fit_of(points, i, o, other[i], other[o]));
+            }
+        if (after < before)
+            for (size_t m = 0; m < j.count; ++m) normals[own[m]] = other[own[m]];
     }
     rc = GEOMLIB_MESH_SUCCESS;
 done:
-    free(up); free(start); free(member);
+    free(up); free(start); free(member); free(near); free(back);
+    free(share); free(size); free(other); free(done_with); free(h.item);
     return rc;
 }
 
@@ -306,6 +444,21 @@ static int spread_signs(const geomlib_vec3 *points, geomlib_vec3 *normals, size_
 }
 
 /* ------------------------------------------------------------ estimates */
+
+/* How far the neighbors of each point lie off its plane, for normals that were given */
+static void off_range(size_t begin, size_t end, unsigned worker, void *user)
+{
+    normal_job *j = (normal_job *)user;
+    (void)worker;
+    for (size_t i = begin; i < end; ++i) {
+        double sum = 0.0;
+        for (size_t m = 0; m < j->k; ++m) {
+            double d = geomlib_vec3_dot(j->normals[i], geomlib_vec3_sub(j->points[j->index[i * j->k + m]], j->points[i]));
+            sum += d * d;
+        }
+        j->off[i] = (float)sqrt(0.5 * sum / (double)j->k);
+    }
+}
 
 typedef struct {
     const geomlib_vec3 *points, *from, *from_normals;
@@ -451,6 +604,34 @@ static int mark_repeated(const geomlib_vec3 *points, size_t count, uint8_t *drop
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Drop outliers, then small and scattered groups. The neighbors are up to date afterwards. */
+static int filter_points(geomlib_vec3 *points, uint32_t *map, size_t *count, size_t k, float outlier,
+                         float min_group, unsigned threads, uint32_t *index, float *spacing, uint8_t *drop,
+                         size_t *outliers, size_t *small)
+{
+    for (int round = 0;; ++round) {
+        /* 0 and 1 look for outliers, 2 for groups, and 3 is the final search. */
+        size_t was = *count;
+        int rc;
+        if (was <= k) return GEOMLIB_MESH_ERROR_INVALID;
+        if (round < 2 && outlier <= 0.0f) continue;
+        if (round == 2 && min_group <= 0.0f) continue;
+        rc = find_near(points, was, k, threads, index, spacing);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+        if (round == 3) return rc;
+        if (round < 2) {
+            outlier_job j = {points, k, index, spacing, outlier, drop};
+            geomlib_parallel_for(was, 512, threads, outlier_range, &j);
+        } else {
+            rc = mark_small_groups(points, was, k, index, spacing, min_group, drop);
+            if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+        }
+        *count = keep_points(points, map, was, drop);
+        if (round < 2) *outliers += was - *count; else *small += was - *count;
+        if (round == 2 && was == *count) return rc;
+    }
+}
+
 int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepare_params *params,
                            geomlib_pointcloud *out, uint32_t *kept, geomlib_prepare_stats *stats)
 {
@@ -492,32 +673,22 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     was = count;
     count = keep_points(points, map, count, drop);
     stats->repeated = was - count;
-    for (int round = 0;; ++round) {
-        /* 0 and 1 look for outliers, 2 for groups, and 3 is the final search. */
-        rc = GEOMLIB_MESH_ERROR_INVALID;
-        if (count <= k) goto done;
-        if (round < 2 && p.outlier <= 0.0f) continue;
-        if (round == 2 && p.min_group <= 0.0f) continue;
-        rc = find_near(points, count, k, p.num_threads, index, spacing);
-        if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-        if (round == 3) break;
-        if (round < 2) {
-            outlier_job j = {points, k, index, spacing, p.outlier, drop};
-            geomlib_parallel_for(count, 512, p.num_threads, outlier_range, &j);
-        } else {
-            rc = mark_small_groups(points, count, k, index, spacing, p.min_group, drop);
-            if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-        }
-        was = count;
-        count = keep_points(points, map, count, drop);
-        if (round < 2) stats->outliers += was - count; else stats->small_groups += was - count;
-        if (round == 2 && was == count) break;
-    }
+    rc = filter_points(points, map, &count, k, p.outlier, p.min_group, p.num_threads, index, spacing, drop,
+                       &stats->outliers, &stats->small_groups);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
 
     if (estimate) {
         rc = estimate_normals(points, count, k, index, spacing, p.num_threads, normals, &stats->noise);
     } else {
         for (size_t i = 0; i < count; ++i) normals[i] = unit_or_zero(cloud->normals[map[i]]);
+        {
+            normal_job j = {points, k, index, normals, NULL, (float *)malloc(count * sizeof(float))};
+            if (!j.off) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+            geomlib_parallel_for(count, 512, p.num_threads, off_range, &j);
+            qsort(j.off, count, sizeof(float), cmp_float);
+            stats->noise = j.off[count / 2];
+            free(j.off);
+        }
         if (p.normals == GEOMLIB_POINT_NORMALS_ORIENT)
             rc = spread_signs(points, normals, count, k, index, spacing, p.num_threads);
     }
@@ -623,6 +794,32 @@ static float scene_size(const float *positions, size_t count, float *scratch)
     return (float)sqrt(sum);
 }
 
+/* Floaters among the splats, by their centers and with the default limits */
+static int filter_splats(splat *s, size_t *count, unsigned threads)
+{
+    geomlib_prepare_params p = geomlib_prepare_params_default();
+    size_t n = *count, k = (size_t)p.neighbors, outliers = 0, small = 0;
+    geomlib_vec3 *centers = (geomlib_vec3 *)malloc(n * sizeof(*centers));
+    uint32_t *map = (uint32_t *)malloc(n * sizeof(*map)), *index = (uint32_t *)malloc(n * k * sizeof(*index));
+    float *spacing = (float *)malloc(n * sizeof(*spacing));
+    uint8_t *drop = (uint8_t *)malloc(n);
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    if (!centers || !map || !index || !spacing || !drop) goto done;
+    rc = GEOMLIB_MESH_SUCCESS;
+    if (n < 4 * k) goto done;       /* too few to tell */
+    for (size_t i = 0; i < n; ++i) {
+        centers[i] = s[i].center;
+        map[i] = (uint32_t)i;
+    }
+    rc = filter_points(centers, map, &n, k, p.outlier, p.min_group, threads, index, spacing, drop, &outliers, &small);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    for (size_t i = 0; i < n; ++i) s[i] = s[map[i]];
+    *count = n;
+done:
+    free(centers); free(map); free(index); free(spacing); free(drop);
+    return rc;
+}
+
 int geomlib_splats_to_points(const float *positions, const float *scales, const float *rotations,
                              const float *opacities, size_t count, const geomlib_splat_params *params,
                              geomlib_pointcloud *out, uint32_t **source)
@@ -674,6 +871,7 @@ int geomlib_splats_to_points(const float *positions, const float *scales, const 
     middle = scratch[n / 2];
     if (!(middle > 0.0f)) goto done;
 
+    if ((rc = filter_splats(s, &n, p.num_threads)) != GEOMLIB_MESH_SUCCESS) goto done;
     rc = GEOMLIB_MESH_ERROR_MEMORY;
     k = n > 8 ? 8 : n - 1;
     centers = (geomlib_vec3 *)malloc(n * sizeof(*centers));

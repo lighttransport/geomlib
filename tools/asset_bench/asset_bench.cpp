@@ -111,7 +111,7 @@ static int run_repair(int cells, uint32_t grid)
     return 0;
 }
 
-static int run_scan(size_t points, uint32_t grid)
+static int run_scan(size_t points, uint32_t grid, int depth)
 {
     std::vector<std::string> captures = scan::captures();
     captures.push_back("splats");
@@ -127,12 +127,48 @@ static int run_scan(size_t points, uint32_t grid)
             } else {
                 scan::capture(shape, capture, points).pointcloud(&cloud, true);
             }
-            for (const char *how : {"poisson_true", "poisson", "cubes"}) {
+            for (const char *how : {"poisson_true", "poisson", "cubes", "screened"}) {
                 if (!only_mode.empty() && only_mode != how) continue;
                 geomlib_trimesh out;
                 int rc;
                 if (capture == "splats" && !std::strcmp(how, "poisson_true")) continue;
                 auto start = std::chrono::steady_clock::now();
+                if (!std::strcmp(how, "screened")) {
+                    geomlib_pointcloud ready;
+                    geomlib_prepare_params pp = geomlib_prepare_params_default();
+                    geomlib_screened_poisson_params sp = geomlib_screened_poisson_params_default();
+                    geomlib_screened_poisson_stats st;
+                    pp.normals = capture == "splats" ? GEOMLIB_POINT_NORMALS_ORIENT : GEOMLIB_POINT_NORMALS_ESTIMATE;
+                    pp.num_threads = sp.num_threads = 4;
+                    if (capture == "splats") {
+                        scan::splats s = scan::capture_splats(shape, points);
+                        geomlib_pointcloud_free(&cloud);
+                        geomlib_splats_to_points(s.position.data(), s.scale.data(), s.rotation.data(),
+                                                 s.opacity.data(), s.count(), NULL, &cloud, NULL);
+                    }
+                    sp.depth = depth;
+                    geomlib_prepare_stats ps;
+                    rc = geomlib_prepare_points(&cloud, &pp, &ready, NULL, &ps);
+                    sp.min_cell = 3 * ps.noise;
+                    double before = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                    if (!rc) rc = geomlib_reconstruct_screened_poisson(&ready, &sp, &out, NULL, &st);
+                    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                    std::string name = std::string(shape.name) + "/" + capture;
+                    if (rc) { std::printf("%-15s %-12s failed (%d) %.2fs\n", name.c_str(), how, rc, s); continue; }
+                    broken::report r = broken::check(out, false);
+                    scan::fit f = scan::compare(out, shape);
+                    double cell = st.cell_size;
+                    std::printf("%-15s %-12s tris=%zu parts=%d/%d chi=%d/%d bad=%zu cross=%zu depth=%d cells: mean=%.2f "
+                                "worst=%.1f back=%.2f gap=%.1f it=%d %.0f MiB %.2f+%.2fs\n", name.c_str(), how,
+                                out.triangle_count, r.parts, shape.parts, r.chi, shape.chi,
+                                r.open + r.crowded + r.turned + r.pinched, st.crossing_pairs, st.depth, f.mean / cell,
+                                f.worst / cell, f.back / cell, f.gap / cell, st.iterations,
+                                st.peak_memory / 1048576.0, before, s - before);
+                    std::fflush(stdout);
+                    geomlib_trimesh_free(&out);
+                    geomlib_pointcloud_free(&ready);
+                    continue;
+                }
                 geomlib_vec3 *given = cloud.normals;
                 std::vector<geomlib_vec3> normals(cloud.point_count);
                 if (std::strcmp(how, "poisson_true")) {
@@ -176,6 +212,7 @@ int main(int argc, char **argv)
     std::vector<std::string> files;
     bool repair = false, scans = false;
     size_t points = 20000;
+    int depth = 8;
     int cells = 40;
     uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
@@ -186,12 +223,13 @@ int main(int argc, char **argv)
         else if (a == "--grid" && i + 1 < argc) grid = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--repair") repair = true;
         else if (a == "--scan") scans = true;
+        else if (a == "--depth" && i + 1 < argc) depth = std::atoi(argv[++i]);
         else if (a == "--points" && i + 1 < argc) points = (size_t)std::atol(argv[++i]);
         else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
     if (repair) return run_repair(cells, grid);
-    if (scans) return run_scan(points, grid);
+    if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {
         std::FILE *f = std::fopen(files[i].c_str(), "rb");
         std::string data;

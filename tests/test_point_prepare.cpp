@@ -50,6 +50,41 @@ int main()
             geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out); geomlib_pointcloud_free(&other);
         }
 
+    /* Signs must not hang on the luck of one sample. */
+    {
+        std::vector<scan::shape> shapes = scan::shapes();
+        shapes.push_back({"pocket", [](geomlib_vec3 q) {
+            float a = scan::box_distance(q, broken::v3(0.8f, 0.8f, 0.5f));
+            float b = scan::box_distance(broken::v3(q.x, q.y, q.z - 0.3f), broken::v3(0.45f, 0.45f, 0.5f));
+            return std::max(a, -b);
+        }, 1.0f, 1, 2});
+        for (const scan::shape &s : shapes)
+            for (uint32_t seed = 1; seed <= 5; ++seed)
+                for (int turned = 0; turned < 2; ++turned) {
+                    geomlib_prepare_params q = p;
+                    if (turned) q.normals = GEOMLIB_POINT_NORMALS_ORIENT;
+                    scan::capture(s, turned ? "even" : "uneven", 4000, seed).pointcloud(&in, turned);
+                    for (size_t i = 0; turned && i < in.point_count; ++i)
+                        if ((i * 2654435761u >> 16) & 1) in.normals[i] = geomlib_vec3_mul(in.normals[i], -1.0f);
+                    CHECK(geomlib_prepare_points(&in, &q, &out, NULL, &st) == 0, "prepare a seed");
+                    double right = outward(out, s);
+                    if (right < 0.98) std::printf("%s, seed %u: outward %.4f\n", s.name, seed, right);
+                    CHECK(right >= 0.98, "outward for every seed");
+                    geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
+                }
+        /* Hills and pits have no outside, but one side. */
+        geomlib_pointcloud_init(&in, 5000);
+        for (int i = 0; i < 5000; ++i) {
+            float x = 2 * std::fmod(0.7548777f * i, 1.0f) - 1, y = 2 * std::fmod(0.5698403f * i, 1.0f) - 1;
+            geomlib_pointcloud_add_point(&in, broken::v3(x, y, 0.15f * std::sin(6 * x) * std::sin(6 * y)), NULL, 1.0f);
+        }
+        CHECK(geomlib_prepare_points(&in, &p, &out, NULL, &st) == 0, "prepare terrain");
+        size_t up = 0;
+        for (size_t i = 0; i < out.point_count; ++i) up += out.normals[i].z > 0;
+        CHECK(up == 0 || up == out.point_count, "terrain has one side");
+        geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
+    }
+
     /* So dense that the noise is larger than the spacing */
     {
         scan::shape s = scan::shapes()[1];
