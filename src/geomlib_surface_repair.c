@@ -429,6 +429,139 @@ static bool part_is_visible(const geomlib_trimesh *m, const geomlib_accel *accel
     return false;
 }
 
+/* Cut the wanted ones of the first `count` vertices off their faces, halfway along each edge. */
+static int trim_tips(geomlib_trimesh *m, uint8_t *want, size_t count)
+{
+#define WANTED(v) ((v) < count && want[v])
+    for (;;) {
+        size_t n = 0, w = 0, faces = m->triangle_count;
+        uint8_t *wait = (uint8_t *)calloc(count, 1);
+        side *s = NULL;
+        uint32_t *id = NULL;
+        int rc = GEOMLIB_MESH_ERROR_MEMORY;
+        if (!wait) return rc;
+        /* Of wanted neighbors the first goes first. */
+        for (size_t t = 0; t < faces; ++t) {
+            const uint32_t *f = &m->indices[3 * t];
+            for (int k = 0; k < 3; ++k)
+                for (int j = 0; j < 3; ++j)
+                    if (WANTED(f[k]) && WANTED(f[j]) && f[j] < f[k]) wait[f[k]] = 1;
+        }
+        for (size_t i = 0; i < 3 * faces; ++i) n += WANTED(m->indices[i]) && !wait[m->indices[i]];
+        if (!n) { free(wait); return GEOMLIB_MESH_SUCCESS; }
+        s = (side *)malloc(2 * n * sizeof(*s));
+        id = (uint32_t *)malloc(3 * faces * sizeof(*id));
+        if (!s || !id) goto done;
+        for (size_t i = 0; i < 3 * faces; ++i) {
+            uint32_t v = m->indices[i], c = next_corner((uint32_t)i);
+            if (!WANTED(v) || wait[v]) continue;
+            for (int k = 0; k < 2; ++k, c = next_corner(c)) {
+                s[w].a = v; s[w].b = m->indices[c]; s[w++].corner = c;
+            }
+        }
+        qsort(s, w, sizeof(*s), cmp_side);
+        for (size_t i = 0; i < w; ++i) {
+            if (!i || s[i].a != s[i - 1].a || s[i].b != s[i - 1].b) {
+                geomlib_vec3 middle = geomlib_vec3_mul(geomlib_vec3_add(m->vertices[s[i].a],
+                                                                        m->vertices[s[i].b]), 0.5f);
+                if ((rc = geomlib_trimesh_add_vertex(m, middle, NULL, NULL)) != GEOMLIB_MESH_SUCCESS) goto done;
+            }
+            id[s[i].corner] = (uint32_t)m->vertex_count - 1;
+        }
+        for (size_t t = 0; t < faces; ++t)
+            for (uint32_t k = 0; k < 3; ++k) {
+                uint32_t i = (uint32_t)(3 * t) + k, a = next_corner(i), b = next_corner(a);
+                if (!WANTED(m->indices[i]) || wait[m->indices[i]]) continue;
+                m->indices[i] = id[a];
+                rc = geomlib_trimesh_add_triangle(m, id[a], m->indices[b], id[b]);
+                if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+                break;
+            }
+        for (size_t v = 0; v < count; ++v) want[v] = want[v] && wait[v];
+        rc = GEOMLIB_MESH_SUCCESS;
+done:
+        free(s); free(id); free(wait);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    }
+#undef WANTED
+}
+
+/* Give every fan of a vertex its own vertex. Where a border meets itself, `trim` also cuts the
+ * tip off one side: filled as they are, both sides would keep touching in that point. */
+static int split_vertices(geomlib_trimesh *m, bool trim)
+{
+    size_t before = m->vertex_count, corners = 3 * m->triangle_count;
+    uint32_t *old = NULL;
+    uint8_t *want = NULL, *open = NULL;
+    geomlib_component_info info;
+    border b;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    memset(&info, 0, sizeof(info));
+    memset(&b, 0, sizeof(b));
+    old = (uint32_t *)malloc(corners * sizeof(*old));
+    if (!old) return rc;
+    memcpy(old, m->indices, corners * sizeof(*old));
+    if (geomlib_split_nonmanifold_vertices(m) < 0) goto done;
+    if (!trim || m->vertex_count == before) { rc = GEOMLIB_MESH_SUCCESS; goto done; }
+    info = geomlib_find_connected_components(m);
+    want = (uint8_t *)calloc(m->vertex_count, 1);
+    open = (uint8_t *)calloc(m->vertex_count, 1);
+    if (!info.face_labels || !want || !open) goto done;
+    if ((rc = border_build(m, &b)) != GEOMLIB_MESH_SUCCESS) goto done;
+    for (size_t i = 0; i < b.vertices; ++i) open[b.vertex[i]] = 1;
+    /* part[v]: one more than the part of the first fan of v */
+    {
+        uint32_t *part = (uint32_t *)calloc(before, sizeof(*part));
+        if (!part) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        for (size_t i = 0; i < corners; ++i)
+            if (m->indices[i] < before) part[m->indices[i]] = (uint32_t)info.face_labels[i / 3] + 1;
+        for (size_t i = 0; i < corners; ++i) {
+            uint32_t v = m->indices[i];
+            if (v >= before && open[v] && open[old[i]] && part[old[i]] == (uint32_t)info.face_labels[i / 3] + 1)
+                want[v] = 1;
+        }
+        free(part);
+    }
+    rc = trim_tips(m, want, m->vertex_count);
+done:
+    geomlib_component_info_free(&info);
+    border_free(&b);
+    free(old); free(want); free(open);
+    return rc;
+}
+
+/* Faces that share no edge and hang on others by their corners would be filled to flat
+ * pillows. Drop them where they touch a face that has neighbors. */
+static int remove_hanging(geomlib_trimesh *m, size_t *dropped)
+{
+    border b;
+    uint8_t *sides, *held;
+    size_t w = 0;
+    int rc = border_build(m, &b);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    sides = (uint8_t *)calloc(m->triangle_count, 1);
+    held = (uint8_t *)calloc(m->vertex_count, 1);
+    if (!sides || !held) {
+        rc = GEOMLIB_MESH_ERROR_MEMORY;
+        goto done;
+    }
+    for (size_t i = 0; i < b.count; ++i) sides[b.open[i].corner / 3]++;
+    for (size_t t = 0; t < m->triangle_count; ++t)
+        if (sides[t] < 3)
+            for (int k = 0; k < 3; ++k) held[m->indices[3 * t + k]] = 1;
+    for (size_t t = 0; t < m->triangle_count; ++t) {
+        uint32_t f[3] = {m->indices[3 * t], m->indices[3 * t + 1], m->indices[3 * t + 2]};
+        if (sides[t] == 3 && (held[f[0]] || held[f[1]] || held[f[2]])) continue;
+        memcpy(&m->indices[3 * w++], f, sizeof(f));
+    }
+    *dropped += m->triangle_count - w;
+    m->triangle_count = w;
+done:
+    free(sides); free(held);
+    border_free(&b);
+    return rc;
+}
+
 static int remove_parts(geomlib_trimesh *m, const geomlib_surface_repair_params *p, float diagonal,
                         geomlib_surface_repair_stats *stats)
 {
@@ -886,8 +1019,9 @@ int geomlib_repair_surface(geomlib_trimesh *mesh, const geomlib_surface_repair_p
     geomlib_remove_duplicate_faces(&m);
     rc = GEOMLIB_MESH_ERROR_INVALID;
     if (!m.triangle_count) goto fail;
+    if ((rc = remove_hanging(&m, &stats->small_parts)) != GEOMLIB_MESH_SUCCESS) goto fail;
     if ((rc = geomlib_repair_nonmanifold_edges(&m, &stats->detached_faces)) != GEOMLIB_MESH_SUCCESS) goto fail;
-    if (geomlib_split_nonmanifold_vertices(&m) < 0) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto fail; }
+    if ((rc = split_vertices(&m, p.max_hole_edges != 0)) != GEOMLIB_MESH_SUCCESS) goto fail;
     if ((rc = remove_parts(&m, &p, diagonal, stats)) != GEOMLIB_MESH_SUCCESS) goto fail;
     if (!m.triangle_count) { rc = GEOMLIB_MESH_ERROR_INVALID; goto fail; }
     geomlib_remove_isolated_vertices(&m);

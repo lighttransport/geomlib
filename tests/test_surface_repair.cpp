@@ -1,6 +1,8 @@
 #include "broken_fixtures.h"
 
 #include <cstdio>
+#include <set>
+#include <tuple>
 #include <string>
 
 #define CHECK(c, m) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", m, __LINE__); return 1; } \
@@ -133,6 +135,20 @@ int main()
         geomlib_trimesh_free(&m);
     }
     std::printf("PASS: soups\n");
+
+    /* On coarse balls, the rims of the holes have faces that hang by a corner */
+    for (int n : {24, 32, 48}) {
+        broken::holes(n).mesh(&m);
+        CHECK(geomlib_repair_surface(&m, NULL, &st) == 0, "coarse ball with holes");
+        broken::report r = broken::check(m);
+        CHECK(!r.open && !r.crowded && !r.pinched && r.parts == 1 && r.chi == 2,
+              "hanging faces do not become parts");
+        std::set<std::tuple<float, float, float>> at;
+        for (size_t i = 0; i < m.vertex_count; ++i)
+            at.insert(std::make_tuple(m.vertices[i].x, m.vertices[i].y, m.vertices[i].z));
+        CHECK(at.size() == m.vertex_count, "no two vertices share a position");
+        geomlib_trimesh_free(&m);
+    }
 
     geomlib_trimesh_init(&m, 3, 1);
     CHECK(geomlib_repair_surface(&m, NULL, NULL) == GEOMLIB_MESH_ERROR_INVALID, "empty mesh is an error");

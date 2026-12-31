@@ -19,8 +19,10 @@ For meshes that are mostly good: what is fine is not touched. Steps, in order:
 2. Close gaps up to `gap`: border vertices that are each other's nearest merge halfway,
    unless they are less than three border edges apart; a border vertex next to the inside of
    another border edge splits that edge. Repeated until nothing changes, 16 rounds at most.
-3. Detach faces from edges of three or more faces, and give every fan of a vertex its own
-   vertex.
+3. Drop faces that share no edge and only hang on others by a corner (counted as small
+   parts). Detach faces from edges of three or more faces, and give every fan of a vertex its own
+   vertex. If holes are to be filled, a rim that meets itself at a vertex loses the tip of one
+   side, half an edge long, so that the two sides do not stay in touch there.
 4. Drop parts whose bounding box is smaller than `min_part`, and hidden parts: those of which
    no sampled point sees the outside on either side.
 5. Orient each part, then turn it so that it faces out: closed parts by their volume, open
