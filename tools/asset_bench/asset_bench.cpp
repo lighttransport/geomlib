@@ -1,8 +1,10 @@
 /* UV atlas quality on generated shapes, or on the mesh files given as arguments.
  * `--shape name` runs one shape, `--mode name` one mode, to run several side by side.
  * `--repair` repairs broken shapes instead; `--cells n` sets how fine they are,
- * `--grid n` the grid of the volumetric repair. */
-#include "broken_fixtures.h"
+ * `--grid n` the grid of the volumetric repair.
+ * `--scan` reconstructs sampled shapes instead, from `--points n` points each; `--capture name`
+ * picks how they were sampled ("splats" for splats). */
+#include "scan_fixtures.h"
 
 #include <chrono>
 #include <cstdio>
@@ -21,7 +23,7 @@ static const mode modes[] = {
     {"quality", GEOMLIB_ATLAS_SEG_MERGE, GEOMLIB_ATLAS_PACK_BITMAP, GEOMLIB_PARAM_SLIM},
 };
 
-static std::string only_shape, only_mode;
+static std::string only_shape, only_mode, only_capture;
 
 static void run(const char *name, const geomlib_trimesh &input)
 {
@@ -109,11 +111,71 @@ static int run_repair(int cells, uint32_t grid)
     return 0;
 }
 
+static int run_scan(size_t points, uint32_t grid)
+{
+    std::vector<std::string> captures = scan::captures();
+    captures.push_back("splats");
+    for (const scan::shape &shape : scan::shapes()) {
+        if (!only_shape.empty() && only_shape != shape.name) continue;
+        for (const std::string &capture : captures) {
+            if (!only_capture.empty() && only_capture != capture) continue;
+            geomlib_pointcloud cloud;
+            if (capture == "splats") {
+                scan::splats s = scan::capture_splats(shape, points);
+                geomlib_gaussians_sample_points(s.position.data(), s.scale.data(), s.rotation.data(), s.count(), 4,
+                                                &cloud);
+            } else {
+                scan::capture(shape, capture, points).pointcloud(&cloud, true);
+            }
+            for (const char *how : {"poisson_true", "poisson", "cubes"}) {
+                if (!only_mode.empty() && only_mode != how) continue;
+                geomlib_trimesh out;
+                int rc;
+                if (capture == "splats" && !std::strcmp(how, "poisson_true")) continue;
+                auto start = std::chrono::steady_clock::now();
+                geomlib_vec3 *given = cloud.normals;
+                std::vector<geomlib_vec3> normals(cloud.point_count);
+                if (std::strcmp(how, "poisson_true")) {
+                    geomlib_normal_orient_params o = geomlib_normal_orient_params_default();
+                    o.use_emst = false;
+                    geomlib_normal_estimate_orient(cloud.points, cloud.point_count, &o, normals.data(), NULL);
+                    cloud.normals = normals.data();
+                }
+                if (std::strcmp(how, "cubes")) {
+                    geomlib_poisson_params p = geomlib_poisson_params_default();
+                    p.resolution = grid;
+                    rc = geomlib_reconstruct_poisson(&cloud, &p, &out);
+                } else {
+                    geomlib_surface_params p = geomlib_surface_params_default(GEOMLIB_SURFACE_MARCHING_CUBES);
+                    p.voxel_size = 2.4f * shape.reach / (float)grid;
+                    rc = geomlib_reconstruct_surface(&cloud, &p, &out);
+                }
+                cloud.normals = given;
+                double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                std::string name = std::string(shape.name) + "/" + capture;
+                if (rc) { std::printf("%-15s %-12s failed (%d) %.2fs\n", name.c_str(), how, rc, s); continue; }
+                broken::report r = broken::check(out, false);
+                scan::fit f = scan::compare(out, shape);
+                double cell = 2.0 * shape.reach / grid;
+                std::printf("%-15s %-12s tris=%zu parts=%d/%d chi=%d/%d open=%zu cells: mean=%.2f worst=%.1f "
+                            "back=%.2f gap=%.1f %.2fs\n", name.c_str(), how, out.triangle_count, r.parts,
+                            shape.parts, r.chi, shape.chi, r.open, f.mean / cell, f.worst / cell, f.back / cell,
+                            f.gap / cell, s);
+                std::fflush(stdout);
+                geomlib_trimesh_free(&out);
+            }
+            geomlib_pointcloud_free(&cloud);
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     geomlib_trimesh m;
     std::vector<std::string> files;
-    bool repair = false;
+    bool repair = false, scans = false;
+    size_t points = 20000;
     int cells = 40;
     uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
@@ -123,9 +185,13 @@ int main(int argc, char **argv)
         else if (a == "--cells" && i + 1 < argc) cells = std::atoi(argv[++i]);
         else if (a == "--grid" && i + 1 < argc) grid = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--repair") repair = true;
+        else if (a == "--scan") scans = true;
+        else if (a == "--points" && i + 1 < argc) points = (size_t)std::atol(argv[++i]);
+        else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
     if (repair) return run_repair(cells, grid);
+    if (scans) return run_scan(points, grid);
     for (size_t i = 0; i < files.size(); ++i) {
         std::FILE *f = std::fopen(files[i].c_str(), "rb");
         std::string data;

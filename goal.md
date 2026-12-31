@@ -2385,3 +2385,29 @@ characteristic. Only overlap, handle and cad, whose parts cross, use the grid.
 - **Changes to the plan**: hash sets of nodes and cells instead of 8x8x8 blocks. Instead of
   projecting back to the input, vertices are placed from the input's own faces and backed off
   where faces cross.
+
+## Surfaces from points and splats (2027-01-01)
+
+Goal: a closed, manifold mesh from scanned points or Gaussian splats, ready for cleaning, atlas
+and bake. `tests/scan_fixtures.h` samples shapes with an exact distance; `asset_bench --scan`
+measures. PLY and GLB go through `scripts/convert_asset.py`; reading them in C is deferred.
+
+### Baseline at c14c431
+
+20,000 points per shape, estimated normals, 64 cells, distances in cells. `poisson` is
+`geomlib_reconstruct_poisson`, `cubes` the marching cubes of `geomlib_reconstruct_surface`.
+
+| Shape and capture | poisson | cubes |
+|---|---|---|
+| ball, even | mean 0.01, right | mean 0.01, right |
+| ball, uneven | mean 2.65, worst 18 | mean 0.01, right |
+| torus, uneven | hole lost, 33 cells of it missing | mean 0.02, right |
+| pair, uneven | one ball lost | mean 0.02, right |
+| ball, noise | mean 0.06, right | 81 parts instead of 1 |
+| box, outliers | mean 0.18, right | 71 parts, 46 s |
+| plate, even | 222 open edges | 2 parts instead of 1 |
+| plate, sheets | 258 open edges, Euler -24 | 28 parts |
+| box, splats | mean 2.5, Euler -2 | not measured |
+| plate, splats | mean 0.52, 5 cells off at worst | not measured |
+
+The converter takes 6.9 s and 865 MB for a million splats with all their color terms.
