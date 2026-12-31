@@ -1,6 +1,7 @@
 /* UV atlas quality on generated shapes, or on the mesh files given as arguments.
  * `--shape name` runs one shape, `--mode name` one mode, to run several side by side.
- * `--repair` repairs broken shapes instead; `--cells n` sets how fine they are. */
+ * `--repair` repairs broken shapes instead; `--cells n` sets how fine they are,
+ * `--grid n` the grid of the volumetric repair. */
 #include "broken_fixtures.h"
 
 #include <chrono>
@@ -67,12 +68,12 @@ static void repair_line(const char *name, const char *how, int rc, const geomlib
     std::fflush(stdout);
 }
 
-static int run_repair(int cells)
+static int run_repair(int cells, uint32_t grid)
 {
     for (const broken::shape &shape : broken::all()) {
         if (!only_shape.empty() && only_shape != shape.name) continue;
         broken::soup soup = shape.build(cells);
-        for (const char *how : {"input", "mesh", "wrap", "surface"}) {
+        for (const char *how : {"input", "mesh", "wrap", "surface", "winding", "ball", "auto"}) {
             if (!only_mode.empty() && only_mode != how) continue;
             geomlib_trimesh m, out;
             if (!soup.mesh(&m)) return 1;
@@ -81,6 +82,18 @@ static int run_repair(int cells)
             auto start = std::chrono::steady_clock::now();
             if (!std::strcmp(how, "mesh")) rc = geomlib_repair_mesh(&m, true);
             if (!std::strcmp(how, "surface")) rc = geomlib_repair_surface(&m, NULL, NULL);
+            if (!std::strcmp(how, "winding") || !std::strcmp(how, "ball") || !std::strcmp(how, "auto")) {
+                geomlib_volume_repair_params p = geomlib_volume_repair_params_default();
+                geomlib_volume_repair_stats st;
+                p.mode = how[0] == 'w' ? GEOMLIB_VOLUME_WINDING : how[0] == 'b' ? GEOMLIB_VOLUME_WRAP
+                                                                                : GEOMLIB_VOLUME_AUTO;
+                p.cells = grid;
+                p.num_threads = 4;
+                rc = geomlib_repair_volume(&m, &p, &out, &st);
+                made = rc == 0;
+                std::printf("  mode %d closed %zu thin %zu cavities %zu left %zu memory %.1f MiB\n", (int)st.mode,
+                            st.closed_edges, st.thin_points, st.cavities, st.crossing_pairs, st.peak_memory / 1048576.0);
+            }
             if (!std::strcmp(how, "wrap")) {
                 geomlib_alpha_wrap_params p = geomlib_alpha_wrap_params_default();
                 p.resolution = 128;
@@ -102,15 +115,17 @@ int main(int argc, char **argv)
     std::vector<std::string> files;
     bool repair = false;
     int cells = 40;
+    uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--shape" && i + 1 < argc) only_shape = argv[++i];
         else if (a == "--mode" && i + 1 < argc) only_mode = argv[++i];
         else if (a == "--cells" && i + 1 < argc) cells = std::atoi(argv[++i]);
+        else if (a == "--grid" && i + 1 < argc) grid = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--repair") repair = true;
         else files.push_back(a);
     }
-    if (repair) return run_repair(cells);
+    if (repair) return run_repair(cells, grid);
     for (size_t i = 0; i < files.size(); ++i) {
         std::FILE *f = std::fopen(files[i].c_str(), "rb");
         std::string data;

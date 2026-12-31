@@ -30,6 +30,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_atlas_pack.c
     ${GEOMLIB_ROOT}/src/geomlib_bake.c
     ${GEOMLIB_ROOT}/src/geomlib_surface_repair.c
+    ${GEOMLIB_ROOT}/src/geomlib_volume_repair.c
     ${GEOMLIB_ROOT}/src/geomlib_tetramesh.c
     ${GEOMLIB_ROOT}/src/geomlib_cfd.c
     ${GEOMLIB_ROOT}/src/geomlib_optimize.c

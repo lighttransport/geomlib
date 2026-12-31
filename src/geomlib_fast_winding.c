@@ -196,7 +196,7 @@ static float exact_winding(const geomlib_winding_tree *t, const wn_node *n,
     return (float)(sum/(4.0*PI_F));
 }
 
-static float walk(const geomlib_winding_tree *t, int id, geomlib_vec3 q)
+static float walk(const geomlib_winding_tree *t, int id, geomlib_vec3 q, float accuracy)
 {
     const wn_node *n = &t->nodes[id];
     geomlib_vec3 r = geomlib_vec3_sub(n->centroid, q);
@@ -205,13 +205,20 @@ static float walk(const geomlib_winding_tree *t, int id, geomlib_vec3 q)
     if (dist < 1e-8f) dist = 1e-8f;
     far = geomlib_vec3_dot(n->moment, r) / (4.0*PI_F*dist*dist*dist);
     if (n->left < 0) return exact_winding(t, n, q);
-    if (dist > 5.0f*n->radius + 1e-6f) return (float)far;
-    return walk(t, n->left, q) + walk(t, n->right, q);
+    if (dist > accuracy*n->radius + 1e-6f) return (float)far;
+    return walk(t, n->left, q, accuracy) + walk(t, n->right, q, accuracy);
 }
 
 float geomlib_fast_winding_number(const geomlib_winding_tree *t,
                                   geomlib_vec3 point)
 {
     if (!t) return 0.0f;
-    return walk(t, 0, point);
+    return walk(t, 0, point, 5.0f);
+}
+
+float geomlib_fast_winding_number_with(const geomlib_winding_tree *t, geomlib_vec3 point,
+                                       float accuracy)
+{
+    if (!t) return 0.0f;
+    return walk(t, 0, point, accuracy >= 1.0f ? accuracy : 1.0f);
 }

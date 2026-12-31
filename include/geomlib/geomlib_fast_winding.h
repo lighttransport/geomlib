@@ -25,6 +25,12 @@ void geomlib_winding_tree_free(geomlib_winding_tree *tree);
 float geomlib_fast_winding_number(const geomlib_winding_tree *tree,
                                   geomlib_vec3 point);
 
+/* The same with a chosen accuracy: clusters further away than `accuracy` times their
+ * radius (at least 1) count as one dipole. The function above uses 5; 2 is several times
+ * faster and good enough to tell inside from outside. */
+float geomlib_fast_winding_number_with(const geomlib_winding_tree *tree,
+                                       geomlib_vec3 point, float accuracy);
+
 #ifdef __cplusplus
 }
 #endif
