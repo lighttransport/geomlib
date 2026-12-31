@@ -49,6 +49,7 @@
 #include "geomlib_surface_repair.h"
 #include "geomlib_volume_repair.h"
 #include "geomlib_clean_mesh.h"
+#include "geomlib_point_prepare.h"
 #include "geomlib_tetramesh.h"
 #include "geomlib_cfd.h"
 #include "geomlib_optimize.h"
