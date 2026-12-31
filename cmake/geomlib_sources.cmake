@@ -31,6 +31,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_bake.c
     ${GEOMLIB_ROOT}/src/geomlib_surface_repair.c
     ${GEOMLIB_ROOT}/src/geomlib_volume_repair.c
+    ${GEOMLIB_ROOT}/src/geomlib_sparse_contour.c
     ${GEOMLIB_ROOT}/src/geomlib_clean_mesh.c
     ${GEOMLIB_ROOT}/src/geomlib_point_prepare.c
     ${GEOMLIB_ROOT}/src/geomlib_tetramesh.c
