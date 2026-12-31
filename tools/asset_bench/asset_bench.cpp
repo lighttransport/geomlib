@@ -1,6 +1,7 @@
 /* UV atlas quality on generated shapes, or on the mesh files given as arguments.
- * `--shape name` runs one shape, `--mode name` one mode, to run several side by side. */
-#include "asset_fixtures.h"
+ * `--shape name` runs one shape, `--mode name` one mode, to run several side by side.
+ * `--repair` repairs broken shapes instead; `--cells n` sets how fine they are. */
+#include "broken_fixtures.h"
 
 #include <chrono>
 #include <cstdio>
@@ -56,16 +57,59 @@ static void run(const char *name, const geomlib_trimesh &input)
     }
 }
 
+static void repair_line(const char *name, const char *how, int rc, const geomlib_trimesh *m, double s)
+{
+    if (rc) { std::printf("%-12s %-8s failed (%d) %.2fs\n", name, how, rc, s); return; }
+    broken::report r = broken::check(*m);
+    std::printf("%-12s %-8s tris=%zu parts=%d chi=%d open=%zu crowded=%zu turned=%zu pinched=%zu "
+                "crossing=%zu volume=%.3f %.2fs\n", name, how, m->triangle_count, r.parts, r.chi, r.open,
+                r.crowded, r.turned, r.pinched, r.crossing, r.volume, s);
+    std::fflush(stdout);
+}
+
+static int run_repair(int cells)
+{
+    for (const broken::shape &shape : broken::all()) {
+        if (!only_shape.empty() && only_shape != shape.name) continue;
+        broken::soup soup = shape.build(cells);
+        for (const char *how : {"input", "mesh", "wrap"}) {
+            if (!only_mode.empty() && only_mode != how) continue;
+            geomlib_trimesh m, out;
+            if (!soup.mesh(&m)) return 1;
+            int rc = 0;
+            bool made = false;
+            auto start = std::chrono::steady_clock::now();
+            if (!std::strcmp(how, "mesh")) rc = geomlib_repair_mesh(&m, true);
+            if (!std::strcmp(how, "wrap")) {
+                geomlib_alpha_wrap_params p = geomlib_alpha_wrap_params_default();
+                p.resolution = 128;
+                rc = geomlib_alpha_wrap(&m, &p, &out);
+                made = rc == 0;
+            }
+            double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            repair_line(shape.name, how, rc, made ? &out : &m, s);
+            if (made) geomlib_trimesh_free(&out);
+            geomlib_trimesh_free(&m);
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     geomlib_trimesh m;
     std::vector<std::string> files;
+    bool repair = false;
+    int cells = 40;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--shape" && i + 1 < argc) only_shape = argv[++i];
         else if (a == "--mode" && i + 1 < argc) only_mode = argv[++i];
+        else if (a == "--cells" && i + 1 < argc) cells = std::atoi(argv[++i]);
+        else if (a == "--repair") repair = true;
         else files.push_back(a);
     }
+    if (repair) return run_repair(cells);
     for (size_t i = 0; i < files.size(); ++i) {
         std::FILE *f = std::fopen(files[i].c_str(), "rb");
         std::string data;

@@ -2331,3 +2331,29 @@ Negative: starting SLIM again from the Tutte map when a trial failed never saved
 
 Noisy blob, 31,030 triangles, to a quad mesh of 2,206 triangles, 512 texels: 2 charts, no
 misses. Normals differ from the source by 6.89 degrees without the map, 0.27 with it.
+
+## Repair of broken meshes (2027-01-01)
+
+Goal: a closed, oriented, manifold mesh without self-intersections from generated or scanned
+input. `tests/broken_fixtures.h` holds ten broken shapes and an independent check;
+`asset_bench --repair` measures.
+
+### Baseline at fde9b98
+
+`mesh` is `geomlib_repair_mesh` with hole filling, `wrap` is `geomlib_alpha_wrap` at 128.
+Good is one part, the wanted Euler characteristic and no defect. No shape gets there.
+
+| Shape | mesh: parts | open edges | crossing pairs | wrap: parts (volume), time |
+|---|---:|---:|---:|---|
+| overlap | 2 | 0 | 406 | 4 (0.55 of 2.3), 8.3 s |
+| hidden | 3 | 0 | 0 | 6 (0.92 of 4.2), 8.2 s |
+| double_wall | 2 | 0 | 0 | 2, 9.0 s |
+| flipped | 1, inside out | 0 | 0 | 2 (0.77 of 4.2), 9.9 s |
+| gaps | 8 | 1,236 | 0 | 2, 9.9 s |
+| tjunctions | 1 | 112 | 188 | 2, 0.8 s |
+| holes | 1 | 212 | 0 | 1, Euler -4, 9.8 s |
+| crumbs | 31 | 0 | 9 | 10, 8.8 s |
+| handle | 2 | 0 | 76 | 6, 9.4 s |
+| cad | 3 | 0 | 40 | 8, 2.0 s |
+
+The wrap has an inner shell on nearly every shape, so its volume is that of a thin skin.
