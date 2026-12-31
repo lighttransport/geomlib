@@ -30,11 +30,21 @@ typedef struct {
                                 * false, sharp edges are cut and rounded like the rest */
     float feature_angle;       /* An edge is sharp if its two face normals differ by
                                 * more than this (degrees, default 45, <= 0 = none) */
+    bool isotropic;            /* Same length in all directions, that of the strongest
+                                * bend, for evenly shaped triangles (default false) */
+    float min_length;          /* Never ask for less than this (default 0 = no limit).
+                                * target_length is the most that is asked for */
+    float max_error;           /* Ask for edges short enough to stay about this close to
+                                * the input (default 0 = curvature_scale decides alone).
+                                * min_length and corners that are not preserved win */
 } geomlib_anisotropic_params;
 
 geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_length);
 
 /*
+ * For adaptive meshes with even triangles set isotropic, a target_length, and a max_error with
+ * curvature_scale 0; geomlib_mesh_deviation() measures the error that was reached.
+ *
  * Remesh in place using curvature-derived anisotropic metric tensors.
  * Topology is kept: a closed mesh stays closed. Vertices stay on the input
  * surface; boundaries and preserved sharp edges keep their exact shape, so their
@@ -43,8 +53,8 @@ geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_lengt
  * coordinates interpolated and isolated vertices removed.
  *
  * Returns GEOMLIB_MESH_ERROR_INVALID for a bad mesh, non-finite positions, a
- * target_length that is not positive and finite, or a negative or non-finite
- * curvature_scale, and GEOMLIB_MESH_ERROR_MEMORY if memory runs out or the target
+ * target_length that is not positive and finite, a negative or non-finite
+ * curvature_scale, min_length or max_error, or a min_length above target_length, and GEOMLIB_MESH_ERROR_MEMORY if memory runs out or the target
  * may need more than 2^25 triangles. The mesh is unchanged on failure.
  */
 int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,

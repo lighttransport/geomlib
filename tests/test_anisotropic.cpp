@@ -1,3 +1,4 @@
+#include "geomlib/geomlib.h"
 /*
  * Anisotropic remeshing tests: edges reach the wanted metric length, topology,
  * sharp edges and boundaries are kept, and vertices stay on the input surface.
@@ -347,8 +348,82 @@ static void test_refused(void)
     geomlib_trimesh_free(&m);
 }
 
+static void edge_lengths(const geomlib_trimesh &m, float *shortest, float *longest, float *smallest_angle)
+{
+    geomlib_remeshing_stats s;
+    geomlib_compute_remeshing_stats(&m, &s);
+    *shortest = s.min_edge_length;
+    *longest = s.max_edge_length;
+    *smallest_angle = s.min_angle;
+}
+
+static void test_isotropic(void)
+{
+    /* A torus with radii 1 and 0.25: curvature 4 around the tube, down to 0 along it */
+    for (float error : {0.01f, 0.002f}) {
+        geomlib_trimesh m[2], input;
+        float shortest[2], longest[2], angle[2], worst = 0.0f, mean = 0.0f, back = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            geomlib_trimesh *t = k < 2 ? &m[k] : &input;
+            const uint32_t a = 160, b = 48;
+            geomlib_trimesh_init(t, a * b, 2 * a * b);
+            for (uint32_t i = 0; i < a; ++i)
+                for (uint32_t j = 0; j < b; ++j) {
+                    float u = 6.2831853f * i / a, v = 6.2831853f * j / b, r = 1 + 0.25f * std::cos(v);
+                    geomlib_trimesh_add_vertex(t, geomlib_vec3_create(r * std::cos(u), r * std::sin(u),
+                                                                      0.25f * std::sin(v)), NULL, NULL);
+                }
+            for (uint32_t i = 0; i < a; ++i)
+                for (uint32_t j = 0; j < b; ++j) {
+                    uint32_t i1 = (i + 1) % a, j1 = (j + 1) % b;
+                    geomlib_trimesh_add_triangle(t, i * b + j, i1 * b + j, i1 * b + j1);
+                    geomlib_trimesh_add_triangle(t, i * b + j, i1 * b + j1, i * b + j1);
+                }
+        }
+        for (int k = 0; k < 2; ++k) {
+            geomlib_anisotropic_params p = geomlib_anisotropic_params_default(1.0f);
+            p.curvature_scale = 0.0f;
+            p.max_error = error;
+            p.isotropic = k == 1;
+            check(geomlib_remesh_anisotropic(&m[k], &p) == GEOMLIB_MESH_SUCCESS, "remesh by error");
+            edge_lengths(m[k], &shortest[k], &longest[k], &angle[k]);
+        }
+        check(geomlib_mesh_deviation(&m[1], &input, 4, &worst, &mean) == GEOMLIB_MESH_SUCCESS &&
+              geomlib_mesh_deviation(&input, &m[1], 4, &back, NULL) == GEOMLIB_MESH_SUCCESS, "deviation");
+        std::printf("isotropic, error %.4f: worst %.4f back %.4f mean %.5f, %zu faces (%zu anisotropic), "
+                    "edges %.3f to %.3f, smallest angle %.1f (%.1f)\n", error, worst, back, mean,
+                    m[1].triangle_count, m[0].triangle_count, shortest[1], longest[1], angle[1], angle[0]);
+        check(std::fmax(worst, back) < error && mean < 0.5f * error, "the error is kept");
+        check(worst > 0.2f * error, "the mesh is not finer than needed");
+        check(angle[1] > 20.0f && angle[1] > angle[0], "isotropic triangles are even");
+        geomlib_euler_characteristic e = geomlib_compute_euler_characteristic(&m[1]);
+        check(e.chi == 0 && e.boundaries == 0, "the torus stays a torus");
+        for (geomlib_trimesh *t : {&m[0], &m[1], &input}) geomlib_trimesh_free(t);
+    }
+    geomlib_trimesh ball, input;
+    geomlib_create_sphere(&input, 1.0f, 64, 32);
+    geomlib_soup_to_mesh(input.vertices, input.vertex_count, input.indices, 3 * input.triangle_count, 1e-5f, &ball);
+    geomlib_anisotropic_params p = geomlib_anisotropic_params_default(0.5f);
+    float shortest, longest, angle;
+    p.isotropic = true;
+    p.max_error = 1e-6f;
+    p.min_length = 0.2f;
+    check(geomlib_remesh_anisotropic(&ball, &p) == GEOMLIB_MESH_SUCCESS, "remesh with a least length");
+    edge_lengths(ball, &shortest, &longest, &angle);
+    std::printf("least length 0.2: edges %.3f to %.3f\n", shortest, longest);
+    check(shortest > 0.12f && longest < 0.3f, "the least length wins over the error");
+    p.min_length = 0.6f;
+    check(geomlib_remesh_anisotropic(&ball, &p) == GEOMLIB_MESH_ERROR_INVALID, "a least length above the target is refused");
+    p.min_length = 0.0f;
+    p.max_error = -1.0f;
+    check(geomlib_remesh_anisotropic(&ball, &p) == GEOMLIB_MESH_ERROR_INVALID, "a negative error is refused");
+    geomlib_trimesh_free(&ball);
+    geomlib_trimesh_free(&input);
+}
+
 int main(void)
 {
+    test_isotropic();
     test_smooth_shapes();
     test_boxes();
     test_turned();

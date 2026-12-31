@@ -43,6 +43,9 @@ geomlib_anisotropic_params geomlib_anisotropic_params_default(float target_lengt
     p.iterations = 5;
     p.preserve_features = true;
     p.feature_angle = 45.0f;
+    p.isotropic = false;
+    p.min_length = 0.0f;
+    p.max_error = 0.0f;
     return p;
 }
 
@@ -66,12 +69,24 @@ static geomlib_vec3 face_normal(const geomlib_trimesh *mesh, size_t t)
         geomlib_vec3_sub(mesh->vertices[v[2]], mesh->vertices[v[0]]));
 }
 
-/* Metric in which an edge of the wanted length has length 1. The wanted length
- * is `base`, divided by (1 + scale*base*|curvature|) along each principal
- * direction. */
-static geomlib_metric3 vertex_metric(const geomlib_metric3 *curvature, geomlib_vec3 normal,
-                                     double base, double scale)
+/* One over the length wanted where the surface bends by `curvature`: `base`, divided by
+ * (1 + scale*base*curvature). An equilateral triangle on a sphere with edges of length l is
+ * off by l*l*curvature/6. Edges may be a third longer than wanted, so ask for half of that
+ * error. */
+static double wanted_density(const geomlib_anisotropic_params *p, double curvature)
 {
+    double base = p->target_length, density = (1.0 + (double)p->curvature_scale*curvature*base)/base;
+    if (p->max_error > 0.0f) density = fmax(density, sqrt(curvature/(3.0*(double)p->max_error)));
+    if (p->min_length > 0.0f) density = fmin(density, 1.0/(double)p->min_length);
+    return density;
+}
+
+/* Metric in which an edge of the wanted length has length 1, by the curvature along each
+ * principal direction, or the larger one of both. */
+static geomlib_metric3 vertex_metric(const geomlib_metric3 *curvature, geomlib_vec3 normal,
+                                     const geomlib_anisotropic_params *p)
+{
+    double base = p->target_length;
     geomlib_metric3 out;
     geomlib_vec3 t1, t2, d1, d2;
     double k1, k2, s1, s2;
@@ -80,8 +95,11 @@ static geomlib_metric3 vertex_metric(const geomlib_metric3 *curvature, geomlib_v
     if (!(geomlib_vec3_length(normal) > 0.5f)) normal = geomlib_vec3_create(0, 0, 1);
     tangent_frame(normal, &t1, &t2);
     geomlib_principal_axes(curvature, normal, t1, &d1, &d2, &k1, &k2);
-    s1 = (1.0 + scale*fabs(k1)*base)/base;
-    s2 = (1.0 + scale*fabs(k2)*base)/base;
+    k1 = fabs(k1);
+    k2 = fabs(k2);
+    if (p->isotropic) k1 = k2 = fmax(k1, k2);
+    s1 = wanted_density(p, k1);
+    s2 = wanted_density(p, k2);
     geomlib_tensor_add(&out, s1*s1, d1, d1);
     geomlib_tensor_add(&out, s2*s2, d2, d2);
     geomlib_tensor_add(&out, 1.0/(base*base), normal, normal);
@@ -231,8 +249,8 @@ static int find_sharp_edges(const geomlib_trimesh *mesh, float angle_deg, uint8_
 /* Fill in the metric and the normals of ref. Curvature is measured on each side
  * of a sharp edge by itself, so that flat faces are flat up to their edges; a
  * vertex on such an edge takes the side that wants the shortest edges. */
-static int measure_reference(reference_surface *ref, const uint32_t *group, double base,
-                             double scale)
+static int measure_reference(reference_surface *ref, const uint32_t *group,
+                             const geomlib_anisotropic_params *p)
 {
     const geomlib_trimesh *mesh = &ref->mesh;
     size_t total = mesh->triangle_count*3, i;
@@ -257,7 +275,7 @@ static int measure_reference(reference_surface *ref, const uint32_t *group, doub
     rc = metric ? geomlib_curvature_tensors(&cut, metric) : GEOMLIB_MESH_ERROR_MEMORY;
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
     for (i = 0; i < cut.vertex_count; ++i)
-        metric[i] = vertex_metric(&metric[i], cut.normals[i], base, scale);
+        metric[i] = vertex_metric(&metric[i], cut.normals[i], p);
     memset(ref->metric, 0, mesh->vertex_count*sizeof(*ref->metric));
     for (i = 0; i < total; ++i) {
         const geomlib_metric3 *g = &metric[cut.indices[i]];
@@ -395,7 +413,9 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
     int rc;
 
     if (!usable_mesh(mesh) || !(p.target_length > 0.0f) || !isfinite(p.target_length) ||
-        !(p.curvature_scale >= 0.0f) || !isfinite(p.curvature_scale))
+        !(p.curvature_scale >= 0.0f) || !isfinite(p.curvature_scale) ||
+        !(p.min_length >= 0.0f) || !(p.min_length <= p.target_length) ||
+        !(p.max_error >= 0.0f) || !isfinite(p.max_error))
         return GEOMLIB_MESH_ERROR_INVALID;
     if (p.iterations < 0) p.iterations = 0;
     if (p.iterations > 20) p.iterations = 20;
@@ -420,7 +440,7 @@ int geomlib_remesh_anisotropic(geomlib_trimesh *mesh,
                            field.sharp, group)
         : GEOMLIB_MESH_ERROR_MEMORY;
     if (rc == GEOMLIB_MESH_SUCCESS)
-        rc = measure_reference(&ref, group, p.target_length, p.curvature_scale);
+        rc = measure_reference(&ref, group, &p);
     if (rc == GEOMLIB_MESH_SUCCESS) rc = start_field(&ref, group, &field);
     if (rc != GEOMLIB_MESH_SUCCESS) goto cleanup;
 

@@ -15,7 +15,9 @@
  *
  * New code should call those two directly. The wrappers here exist only so
  * existing callers keep working; GEOMLIB_REMESH_ADAPTIVE is approximated by a
- * uniform target (the primitives have no per-region sizing).
+ * uniform target (the primitives have no per-region sizing). For triangles sized by
+ * curvature or by a wanted error, see geomlib_remesh_anisotropic(), also in its isotropic
+ * mode.
  *
  * The utility functions (target/mean edge length, statistics) are unaffected.
  *

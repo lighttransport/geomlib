@@ -24,6 +24,12 @@ int geomlib_mesh_mesh_distance(const geomlib_trimesh *a,
                                const geomlib_trimesh *b,
                                geomlib_mesh_distance *out);
 
+/* How far the surface of `from` lies from that of `to`: at its vertices, the middles of its
+ * edges and its face centers. For a symmetric measure, call it both ways. The mean is
+ * weighted by area. Either output may be NULL. num_threads: 0 = all. */
+int geomlib_mesh_deviation(const geomlib_trimesh *from, const geomlib_trimesh *to,
+                           unsigned num_threads, float *max_out, float *mean_out);
+
 #ifdef __cplusplus
 }
 #endif

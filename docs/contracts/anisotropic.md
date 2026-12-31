@@ -30,6 +30,12 @@
 - **Sharp edges and boundaries** are tracked from the input. They are split at exact
   midpoints; vertices slide or disappear only on straight parts.
 
+- **Isotropic** (`isotropic`): both directions take the length of the stronger bend.
+- **Lengths.** Never more than `target_length`, nor less than `min_length` if set. With
+  `max_error` e, no more than sqrt(3 e / k) at curvature k: a triangle with edges l is off by
+  l^2 k / 6, and edges may come out a third longer than asked. `geomlib_mesh_deviation`
+  measures what was reached.
+
 ## API / constraints
 
 `geomlib_remesh_anisotropic(mesh, params)`. C11, wasm32 safe. On failure the mesh is
@@ -53,7 +59,8 @@ input triangles); passing it, or a limit above 2^25, returns the memory error.
 an analytic metric length in 0.8-1.33, refining and coarsening; a fine target is
 reached; a box keeps area, corners and straight edges; random warped shapes keep
 their topology and stay on the surface; turned meshes agree within 5%; a tube has
-longer edges along than around it; bad and hopeless targets are refused. WASM smoke
+longer edges along than around it; an isotropic torus stays within `max_error` and has
+evener triangles; `min_length` holds; bad and hopeless targets are refused. WASM smoke
 checks a smaller sphere remesh.
 
 ## Lean target

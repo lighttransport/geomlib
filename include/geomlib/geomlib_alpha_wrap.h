@@ -3,7 +3,8 @@
  *
  * Produces a watertight, intersection-free enclosing surface from arbitrary
  * input geometry by offsetting a signed-distance representation and extracting
- * the offset isosurface.
+ * the offset isosurface. Closed input gets an inner shell as well. For a single wrap that
+ * lies on the input, see geomlib_repair_volume() with GEOMLIB_VOLUME_WRAP.
  */
 
 #ifndef GEOMLIB_ALPHA_WRAP_H
