@@ -2280,3 +2280,28 @@ The final strict Release executable reproduced the scan and CAD
 measurements above. All 960 generated cases matched the pre-retry
 baseline byte for byte with timing off. The focused strict C11 suite
 passed 27/27, including the closed shell and open boundary tests.
+
+## UV atlas and texture baking (2026-12-31)
+
+Goal: take a clean mesh to a low-poly mesh with UVs and baked maps. `tools/asset_bench`
+measures atlases on generated shapes, `tests/asset_fixtures.h` holds the shapes and an
+independent UV check. `stretch99`: 99% of the area is stretched less than this (largest of
+s1 and 1/s2 at one common scale). `cover` is true UV area, not chart boxes.
+
+### Baseline at cbe4bc2
+
+LSCM charts packed with MaxRects, 1024 texels. `normals` is the default segmentation.
+
+| Shape | Mode | Triangles | Charts | Seam / diagonal | stretch99 | Mirrored | Overlapping texels | Cover | Time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bevel_box | normals | 44 | 6 | 6.56 | 1.13 | 0 | 0 | 58.8% | 0.00 s |
+| genus2 | normals | 9,152 | 71 | 19.04 | 1.58 | 0 | 0 | 37.1% | 0.03 s |
+| shell | normals | 30,984 | 56 | 14.22 | 127 | 5,833 | 0 | 47.5% | 0.20 s |
+| scan_patch | normals | 7,304 | 57 | 6.92 | 1.53 | 0 | 0 | 30.8% | 0.03 s |
+| blob | normals | 17,224 | 24 | 8.42 | 1.16 | 0 | 0 | 46.9% | 0.07 s |
+| noisy_blob | normals | 32,722 | 335 | 36.13 | > 1e6 | 10,688 | 4,442 | 14.1% | 0.30 s |
+| noisy_blob | planar | 32,722 | 495 | 52.60 | 149 | 2,804 | 1,209 | 30.7% | 0.48 s |
+| noisy_fine | normals | 133,182 | 510 | 46.74 | > 1e6 | 48,031 | 22,209 | 22.5% | 2.19 s |
+
+Noisy shapes fragment, collapse and overlap. Mirrored counts include whole charts that the
+harmonic fallback turned over.
