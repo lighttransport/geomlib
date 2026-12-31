@@ -72,7 +72,7 @@ static int run_repair(int cells)
     for (const broken::shape &shape : broken::all()) {
         if (!only_shape.empty() && only_shape != shape.name) continue;
         broken::soup soup = shape.build(cells);
-        for (const char *how : {"input", "mesh", "wrap"}) {
+        for (const char *how : {"input", "mesh", "wrap", "surface"}) {
             if (!only_mode.empty() && only_mode != how) continue;
             geomlib_trimesh m, out;
             if (!soup.mesh(&m)) return 1;
@@ -80,6 +80,7 @@ static int run_repair(int cells)
             bool made = false;
             auto start = std::chrono::steady_clock::now();
             if (!std::strcmp(how, "mesh")) rc = geomlib_repair_mesh(&m, true);
+            if (!std::strcmp(how, "surface")) rc = geomlib_repair_surface(&m, NULL, NULL);
             if (!std::strcmp(how, "wrap")) {
                 geomlib_alpha_wrap_params p = geomlib_alpha_wrap_params_default();
                 p.resolution = 128;

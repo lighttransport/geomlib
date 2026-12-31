@@ -12,85 +12,65 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { uint32_t a, b; } edge_key;
+typedef struct { uint32_t a, b, face; } face_edge;   /* a <= b */
 
-static int cmp_edge_key(const void *pa, const void *pb)
+static int cmp_face_edge(const void *pa, const void *pb)
 {
-    const edge_key *x = (const edge_key *)pa;
-    const edge_key *y = (const edge_key *)pb;
-    if (x->a < y->a) return -1;
-    if (x->a > y->a) return 1;
-    if (x->b < y->b) return -1;
-    if (x->b > y->b) return 1;
-    return 0;
+    const face_edge *x = (const face_edge *)pa;
+    const face_edge *y = (const face_edge *)pb;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return x->face < y->face ? -1 : x->face > y->face;
 }
 
+/* Detaching a face takes it off all of its edges and adds only edges of its own. So one pass
+ * over the edges in order is enough: those already done never fill up again. */
 int geomlib_repair_nonmanifold_edges(geomlib_trimesh *mesh, size_t *detached_out)
 {
-    size_t detached = 0;
-    size_t *counts;
-    edge_key *keys;
-    size_t t, k, pass;
+    size_t detached = 0, count, i, j;
+    face_edge *edges;
+    uint8_t *gone;
+    int rc = GEOMLIB_MESH_SUCCESS;
 
     if (!mesh || !mesh->indices) return GEOMLIB_MESH_ERROR_INVALID;
-    counts = (size_t *)calloc(mesh->triangle_count, sizeof(size_t));
-    keys = (edge_key *)malloc(3 * mesh->triangle_count * sizeof(edge_key));
-    if (!counts || !keys) {
-        free(counts); free(keys);
+    count = 3 * mesh->triangle_count;
+    edges = (face_edge *)malloc((count ? count : 1) * sizeof(face_edge));
+    gone = (uint8_t *)calloc(mesh->triangle_count ? mesh->triangle_count : 1, 1);
+    if (!edges || !gone) {
+        free(edges); free(gone);
         return GEOMLIB_MESH_ERROR_MEMORY;
     }
-
-    for (pass = 0; pass < mesh->triangle_count; ++pass) {
-        size_t ne = 0;
-        int found = 0;
-        memset(counts, 0, mesh->triangle_count * sizeof(size_t));
-        for (t = 0; t < mesh->triangle_count; ++t) {
-            uint32_t v[3] = { mesh->indices[t*3], mesh->indices[t*3+1], mesh->indices[t*3+2] };
-            for (k = 0; k < 3; ++k) {
-                keys[ne].a = v[k] < v[(k+1)%3] ? v[k] : v[(k+1)%3];
-                keys[ne].b = v[k] < v[(k+1)%3] ? v[(k+1)%3] : v[k];
-                ++ne;
+    for (i = 0; i < count; ++i) {
+        uint32_t a = mesh->indices[i], b = mesh->indices[i % 3 == 2 ? i - 2 : i + 1];
+        edges[i].a = a < b ? a : b;
+        edges[i].b = a < b ? b : a;
+        edges[i].face = (uint32_t)(i / 3);
+    }
+    qsort(edges, count, sizeof(face_edge), cmp_face_edge);
+    for (i = 0; i < count && rc == GEOMLIB_MESH_SUCCESS; i = j) {
+        size_t alive = 0, k;
+        for (j = i; j < count && edges[j].a == edges[i].a && edges[j].b == edges[i].b; ++j)
+            alive += !gone[edges[j].face];
+        /* Detach the last faces first by giving them vertices of their own. */
+        for (k = j; alive > 2 && k-- > i;) {
+            uint32_t face = edges[k].face;
+            size_t c, same = 0;
+            if (gone[face]) continue;
+            for (c = i; c < j; ++c) same += edges[c].face == face;
+            for (c = 0; c < 3 && rc == GEOMLIB_MESH_SUCCESS; ++c) {
+                uint32_t *v = &mesh->indices[(size_t)face * 3 + c], fresh = (uint32_t)mesh->vertex_count;
+                geomlib_vec3 p = mesh->vertices[*v];
+                rc = geomlib_trimesh_add_vertex(mesh, p, NULL, NULL);
+                if (rc == GEOMLIB_MESH_SUCCESS) *v = fresh;
             }
-        }
-        qsort(keys, ne, sizeof(edge_key), cmp_edge_key);
-        for (t = 0; t < ne;) {
-            size_t j = t + 1;
-            while (j < ne && cmp_edge_key(&keys[t], &keys[j]) == 0) ++j;
-            if (j - t > 2) { found = 1; break; }
-            t = j;
-        }
-        if (!found) break;
-
-        /* keys[t] is the over-used edge. Detach the last triangle incident to
-         * it by duplicating all three of its vertices. */
-        {
-            uint32_t a = keys[t].a, b = keys[t].b;
-            size_t victim = (size_t)-1;
-            for (k = 0; k < mesh->triangle_count; ++k) {
-                uint32_t v0 = mesh->indices[k*3], v1 = mesh->indices[k*3+1],
-                         v2 = mesh->indices[k*3+2];
-                if ((v0 == a && v1 == b) || (v0 == b && v1 == a) ||
-                    (v1 == a && v2 == b) || (v1 == b && v2 == a) ||
-                    (v2 == a && v0 == b) || (v2 == b && v0 == a)) {
-                    victim = k;
-                }
-            }
-            if (victim == (size_t)-1) break;
-            {
-                uint32_t old[3] = { mesh->indices[victim*3], mesh->indices[victim*3+1],
-                                    mesh->indices[victim*3+2] };
-                uint32_t fresh[3];
-                for (k = 0; k < 3; ++k) {
-                    fresh[k] = (uint32_t)mesh->vertex_count;
-                    geomlib_trimesh_add_vertex(mesh, mesh->vertices[old[k]], NULL, NULL);
-                }
-                for (k = 0; k < 3; ++k) mesh->indices[victim*3+k] = fresh[k];
-            }
+            if (rc != GEOMLIB_MESH_SUCCESS) break;
+            gone[face] = 1;
+            alive -= same;
             ++detached;
         }
     }
-
-    free(counts); free(keys);
+    free(edges); free(gone);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     /* Detaching triangles can leave vertices with disconnected fans. */
     if (detached > 0) geomlib_split_nonmanifold_vertices(mesh);
     if (detached_out) *detached_out = detached;
