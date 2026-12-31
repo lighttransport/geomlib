@@ -35,6 +35,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_clean_mesh.c
     ${GEOMLIB_ROOT}/src/geomlib_point_prepare.c
     ${GEOMLIB_ROOT}/src/geomlib_screened_poisson.c
+    ${GEOMLIB_ROOT}/src/geomlib_mesh_from_points.c
     ${GEOMLIB_ROOT}/src/geomlib_tetramesh.c
     ${GEOMLIB_ROOT}/src/geomlib_cfd.c
     ${GEOMLIB_ROOT}/src/geomlib_optimize.c

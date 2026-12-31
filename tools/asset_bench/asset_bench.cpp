@@ -4,6 +4,7 @@
  * `--grid n` the grid of the volumetric repair.
  * `--scan` reconstructs sampled shapes instead, from `--points n` points each; `--capture name`
  * picks how they were sampled ("splats" for splats). */
+#include "converted.h"
 #include "scan_fixtures.h"
 
 #include <chrono>
@@ -206,6 +207,62 @@ static int run_scan(size_t points, uint32_t grid, int depth)
     return 0;
 }
 
+/* A file from scripts/convert_asset.py with points or splats -> a mesh with colors */
+static int run_points(const std::string &path, int depth, float trim, float length, const std::string &to)
+{
+    converted c;
+    if (!read_converted(path.c_str(), &c) || c.faces) { std::printf("cannot read points or splats\n"); return 1; }
+    geomlib_from_points_params p = geomlib_from_points_params_default();
+    geomlib_from_points_stats st;
+    geomlib_trimesh out;
+    float *colors = NULL;
+    int rc;
+    p.num_threads = 4;
+    p.poisson.depth = depth;
+    p.poisson.trim = trim;
+    p.clean.target_length = length;
+    auto start = std::chrono::steady_clock::now();
+    if (c.splats.count()) {
+        rc = geomlib_mesh_from_splats(c.splats.position.data(), c.splats.scale.data(), c.splats.rotation.data(),
+                                      c.splats.opacity.data(), c.splats.count(), c.splats.color.data(), 3, &p, &out,
+                                      &colors, &st);
+    } else {
+        std::vector<float> given;
+        for (geomlib_vec3 v : c.points.colors) { given.push_back(v.x); given.push_back(v.y); given.push_back(v.z); }
+        geomlib_pointcloud cloud;
+        std::memset(&cloud, 0, sizeof cloud);
+        cloud.points = c.points.points.data();
+        cloud.normals = c.points.normals.empty() ? NULL : c.points.normals.data();
+        cloud.point_count = c.points.points.size();
+        rc = geomlib_mesh_from_points(&cloud, given.empty() ? NULL : given.data(), 3, &p, &out,
+                                      given.empty() ? NULL : &colors, &st);
+    }
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("prepare: repeated=%zu outliers=%zu small=%zu used=%zu spacing=%g noise=%g disagree=%.4f\n",
+                st.prepare.repeated, st.prepare.outliers, st.prepare.small_groups, st.points_used, st.prepare.spacing,
+                st.prepare.noise, st.prepare.disagreement);
+    if (rc) { std::printf("failed (%d) %.2fs\n", rc, s); return 1; }
+    broken::report r = broken::check(out, false);
+    std::printf("mesh: tris=%zu parts=%d chi=%d open=%zu bad=%zu cross=%zu depth=%d cell=%g %.0f MiB %.2fs\n",
+                out.triangle_count, r.parts, r.chi, r.open, r.crowded + r.turned + r.pinched, st.poisson.crossing_pairs,
+                st.poisson.depth, st.poisson.cell_size, st.poisson.peak_memory / 1048576.0, s);
+    if (!to.empty()) {
+        std::FILE *f = std::fopen(to.c_str(), "wb");
+        if (!f) { std::printf("cannot write\n"); return 1; }
+        for (size_t v = 0; v < out.vertex_count; ++v) {
+            std::fprintf(f, "v %.7g %.7g %.7g", out.vertices[v].x, out.vertices[v].y, out.vertices[v].z);
+            if (colors) std::fprintf(f, " %.4g %.4g %.4g", colors[3 * v], colors[3 * v + 1], colors[3 * v + 2]);
+            std::fputc('\n', f);
+        }
+        for (size_t t = 0; t < out.triangle_count; ++t)
+            std::fprintf(f, "f %u %u %u\n", out.indices[3 * t] + 1, out.indices[3 * t + 1] + 1, out.indices[3 * t + 2] + 1);
+        std::fclose(f);
+    }
+    std::free(colors);
+    geomlib_trimesh_free(&out);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     geomlib_trimesh m;
@@ -213,6 +270,8 @@ int main(int argc, char **argv)
     bool repair = false, scans = false;
     size_t points = 20000;
     int depth = 8;
+    float trim = 0, length = 0;
+    std::string from, to;
     int cells = 40;
     uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
@@ -223,11 +282,16 @@ int main(int argc, char **argv)
         else if (a == "--grid" && i + 1 < argc) grid = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--repair") repair = true;
         else if (a == "--scan") scans = true;
+        else if (a == "--from" && i + 1 < argc) from = argv[++i];     /* points or splats */
+        else if (a == "--to" && i + 1 < argc) to = argv[++i];
+        else if (a == "--trim" && i + 1 < argc) trim = (float)std::atof(argv[++i]);
+        else if (a == "--length" && i + 1 < argc) length = (float)std::atof(argv[++i]);
         else if (a == "--depth" && i + 1 < argc) depth = std::atoi(argv[++i]);
         else if (a == "--points" && i + 1 < argc) points = (size_t)std::atol(argv[++i]);
         else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
+    if (!from.empty()) return run_points(from, depth, trim, length, to);
     if (repair) return run_repair(cells, grid);
     if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {

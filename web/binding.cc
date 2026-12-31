@@ -946,6 +946,70 @@ val makeCleanMesh(Mesh& mesh, int cells, float targetLength, float maxError) {
     return output;
 }
 
+static val scanResult(int rc, Mesh* mesh, float* colors, const geomlib_from_points_stats& stats) {
+    val output = val::object();
+    output.set("success", rc == GEOMLIB_MESH_SUCCESS);
+    if (rc != GEOMLIB_MESH_SUCCESS) { delete mesh; return output; }
+    output.set("mesh", val(mesh, allow_raw_pointers()));
+    if (colors) output.set("colors", val(typed_memory_view(3 * mesh->mesh.vertex_count, colors)).call<val>("slice"));
+    free(colors);
+    output.set("pointsUsed", (unsigned int)stats.points_used);
+    output.set("noise", stats.prepare.noise);
+    output.set("depth", stats.poisson.depth);
+    output.set("cellSize", stats.poisson.cell_size);
+    return output;
+}
+
+// positions, and optionally normals and colors, as flat arrays of 3 numbers per point.
+// trim 0 closes the surface; targetLength 0 keeps the faces as they are.
+val meshFromPoints(val positions, val normals, val colors, int depth, float trim, float targetLength) {
+    std::vector<float> p = convertJSArrayToNumberVector<float>(positions);
+    std::vector<float> n = convertJSArrayToNumberVector<float>(normals);
+    std::vector<float> c = convertJSArrayToNumberVector<float>(colors);
+    geomlib_from_points_params params = geomlib_from_points_params_default();
+    geomlib_from_points_stats stats = {};
+    geomlib_pointcloud cloud = {};
+    float* out = nullptr;
+    if (p.empty() || p.size() % 3 || (!n.empty() && n.size() != p.size()) || (!c.empty() && c.size() != p.size()))
+        return scanResult(GEOMLIB_MESH_ERROR_INVALID, nullptr, nullptr, stats);
+    cloud.points = reinterpret_cast<geomlib_vec3*>(p.data());
+    cloud.normals = n.empty() ? nullptr : reinterpret_cast<geomlib_vec3*>(n.data());
+    cloud.point_count = p.size() / 3;
+    params.poisson.depth = depth;
+    params.poisson.trim = trim;
+    params.clean.target_length = targetLength;
+    Mesh* mesh = new Mesh();
+    geomlib_trimesh_free(&mesh->mesh);
+    int rc = geomlib_mesh_from_points(&cloud, c.empty() ? nullptr : c.data(), 3, &params, &mesh->mesh,
+                                      c.empty() ? nullptr : &out, &stats);
+    return scanResult(rc, mesh, out, stats);
+}
+
+// Per splat: position 3, scale 3 (not its logarithm), rotation 4 (w first), opacity 1, color 3.
+val meshFromSplats(val positions, val scales, val rotations, val opacities, val colors, int depth, float trim,
+                   float targetLength) {
+    std::vector<float> p = convertJSArrayToNumberVector<float>(positions);
+    std::vector<float> s = convertJSArrayToNumberVector<float>(scales);
+    std::vector<float> q = convertJSArrayToNumberVector<float>(rotations);
+    std::vector<float> o = convertJSArrayToNumberVector<float>(opacities);
+    std::vector<float> c = convertJSArrayToNumberVector<float>(colors);
+    geomlib_from_points_params params = geomlib_from_points_params_default();
+    geomlib_from_points_stats stats = {};
+    float* out = nullptr;
+    size_t count = o.size();
+    if (!count || p.size() != 3 * count || s.size() != 3 * count || q.size() != 4 * count ||
+        (!c.empty() && c.size() != 3 * count))
+        return scanResult(GEOMLIB_MESH_ERROR_INVALID, nullptr, nullptr, stats);
+    params.poisson.depth = depth;
+    params.poisson.trim = trim;
+    params.clean.target_length = targetLength;
+    Mesh* mesh = new Mesh();
+    geomlib_trimesh_free(&mesh->mesh);
+    int rc = geomlib_mesh_from_splats(p.data(), s.data(), q.data(), o.data(), count, c.empty() ? nullptr : c.data(), 3,
+                                      &params, &mesh->mesh, c.empty() ? nullptr : &out, &stats);
+    return scanResult(rc, mesh, out, stats);
+}
+
 val generateTextureAtlasCustom(
     Mesh& mesh,
     int segmentation,
@@ -5446,6 +5510,8 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("generateTextureAtlas", &generateTextureAtlas);
     function("bakeMaps", &bakeMaps);
     function("makeCleanMesh", &makeCleanMesh);
+    function("meshFromPoints", &meshFromPoints);
+    function("meshFromSplats", &meshFromSplats);
     function("generateTextureAtlasCustom", &generateTextureAtlasCustom);
 
     // CFD Utilities

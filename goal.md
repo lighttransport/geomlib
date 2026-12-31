@@ -2437,3 +2437,10 @@ Euler characteristic. Mean distance from the true shape with 64 cells, in shape 
   of normals outward; the other four are a sharp pocket seen by few splats.
 - Outliers that link up among themselves, and splat floaters that became groups of points,
   built junk surfaces. Both are dropped by how they fill space, and splats before sampling.
+
+### One call, with colors
+
+`geomlib_mesh_from_points` and `geomlib_mesh_from_splats`, 20,000 points or 15,000 splats, then
+quads, atlas and a 256 texel color bake, on all five shapes: clean meshes with the right topology,
+no UV overlaps, at most 0.007 % bake misses, baked colors within 0.0032 of the true ones on
+average (allowed: 0.03). No real scans or captures have been tried: none were at hand.

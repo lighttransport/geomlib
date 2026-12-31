@@ -1153,6 +1153,35 @@ check(cleaned.success && cleaned.clean && cleaned.usedVolume && cleaned.crossing
       cleaned.parts === 1 && Math.abs(cleaned.volume - 1.875) < 0.02,
       'two crossing boxes become one clean part');
 
+{
+  // A ball of points and of flat splats, red on one side and blue on the other
+  const pos = [], colors = [], scales = [], rotations = [], opacities = [], count = 4000;
+  for (let i = 0; i < count; i++) {
+    const z = 1 - (2 * i + 1) / count, r = Math.sqrt(1 - z * z), a = i * 2.399963229728653;
+    const n = [r * Math.cos(a), r * Math.sin(a), z];
+    pos.push(...n);
+    colors.push(n[0] > 0 ? 1 : 0, 0, n[0] > 0 ? 0 : 1);
+    // Turns the z axis, the shortest one, to the normal
+    const w = Math.sqrt((1 + z) / 2);
+    scales.push(0.04, 0.04, 0.002);
+    rotations.push(w, -n[1] / (2 * w), n[0] / (2 * w), 0);
+    opacities.push(0.9);
+  }
+  const good = (s) => {
+    if (!s.success) return false;
+    const v = s.mesh.getVertices();
+    let off = 0, wrong = 0;
+    for (let i = 0; i < v.length; i += 3) {
+      off = Math.max(off, Math.abs(Math.hypot(v[i], v[i + 1], v[i + 2]) - 1));
+      if (Math.abs(v[i]) > 0.2) wrong += (s.colors[i] > 0.5) !== (v[i] > 0);
+    }
+    return v.length > 1000 && s.colors.length === v.length && off < 0.03 && wrong === 0;
+  };
+  check(good(m.meshFromPoints(pos, [], colors, 6, 0, 0.1)), 'colored points become a ball');
+  check(good(m.meshFromSplats(pos, scales, rotations, opacities, colors, 6, 0, 0.1)), 'splats become a ball');
+  check(!m.meshFromPoints([0, 0], [], [], 6, 0, 0).success, 'bad points are refused');
+}
+
 if (failures) {
   console.error(`\n${failures} WebAssembly check(s) failed`);
   process.exit(1);

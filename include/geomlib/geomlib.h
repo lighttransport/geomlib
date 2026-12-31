@@ -51,6 +51,7 @@
 #include "geomlib_clean_mesh.h"
 #include "geomlib_point_prepare.h"
 #include "geomlib_screened_poisson.h"
+#include "geomlib_mesh_from_points.h"
 #include "geomlib_tetramesh.h"
 #include "geomlib_cfd.h"
 #include "geomlib_optimize.h"

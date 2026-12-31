@@ -214,4 +214,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Surface repair](surface_repair.md) — done.
 - [Volume repair](volume_repair.md) — done.
 - [Clean mesh](clean_mesh.md) — done.
+- [Point preparation](point_prepare.md) — done.
+- [Screened Poisson](screened_poisson.md) — done.
+- [Mesh from points or splats](mesh_from_points.md) — done.
 - Future: anisotropic metric-tensor remeshing (restricted Voronoi diagrams).

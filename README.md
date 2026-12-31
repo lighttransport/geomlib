@@ -294,6 +294,27 @@ if (geomlib_make_clean_mesh(&mesh, &cp, &cs) == GEOMLIB_MESH_SUCCESS &&
     geomlib_surface_is_clean(&cs.after)) { /* closed, oriented, manifold, no crossings */ }
 ```
 
+Scanned points and Gaussian splats go through `geomlib_mesh_from_points` and
+`geomlib_mesh_from_splats`: outliers and floaters go, normals are estimated and turned outward,
+and a screened Poisson solver on an octree gives a closed, manifold surface, with colors per
+vertex. `scripts/convert_asset.py` turns PLY and GLB files into text to read them from. See
+`docs/contracts/mesh_from_points.md`.
+
+```c
+geomlib_from_points_params fp = geomlib_from_points_params_default();
+geomlib_trimesh surface;
+float *vertex_colors;
+fp.poisson.depth = 9;             /* up to 512 cells per side */
+fp.poisson.trim = 0;              /* for example 2 keeps an open scan open */
+fp.clean.target_length = 0.05f;   /* 0 = keep all faces */
+if (geomlib_mesh_from_points(&cloud, colors, 3, &fp, &surface, &vertex_colors, NULL) ==
+    GEOMLIB_MESH_SUCCESS) {
+    /* bake vertex_colors to a texture with geomlib_bake */
+    free(vertex_colors);
+    geomlib_trimesh_free(&surface);
+}
+```
+
 ## Wave 2: booleans and registration
 
 - `geomlib_mesh_boolean` performs union, intersection and difference with a
