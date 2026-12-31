@@ -1017,7 +1017,7 @@ static int cmp_dup_face(const void *pa, const void *pb) {
     return 0;
 }
 
-int geomlib_remove_duplicate_faces(geomlib_trimesh *mesh) {
+static int remove_duplicate_faces(geomlib_trimesh *mesh, int repair_stacks) {
     if (!mesh || mesh->triangle_count == 0) {
         return GEOMLIB_MESH_ERROR_INVALID;
     }
@@ -1043,15 +1043,34 @@ int geomlib_remove_duplicate_faces(geomlib_trimesh *mesh) {
             } else if (v2 <= v0 && v2 <= v1) {
                 uint32_t t = v2; v2 = v1; v1 = v0; v0 = t;
             }
+            if (repair_stacks && v1 > v2) {
+                uint32_t t = v1; v1 = v2; v2 = t;
+            }
             keys[i].v[0] = v0; keys[i].v[1] = v1; keys[i].v[2] = v2;
             keys[i].idx = (uint32_t)i;
             keep[i] = true;
         }
         qsort(keys, T, sizeof(dup_face), cmp_dup_face);
-        for (i = 1; i < T; ++i)
-            if (keys[i].v[0] == keys[i - 1].v[0] && keys[i].v[1] == keys[i - 1].v[1] &&
-                keys[i].v[2] == keys[i - 1].v[2])
-                keep[keys[i].idx] = false;
+        /* A coincident front/back pair may represent a two-sided sheet.
+         * For a stack with an extra copy, keep one of each winding unless
+         * one side outnumbers the other, in which case keep the majority. */
+        for (i = 0; i < T;) {
+            size_t end = i + 1;
+            while (end < T && !memcmp(keys[i].v, keys[end].v, sizeof(keys[i].v))) ++end;
+            if (end > i + 1) {
+                size_t count[2] = {0}, first[2] = {0};
+                for (size_t j = i; j < end; ++j) {
+                    uint32_t idx = keys[j].idx;
+                    const uint32_t *f = mesh->indices + 3 * (size_t)idx;
+                    int rev = repair_stacks && ((f[0] > f[1]) ^ (f[1] > f[2]) ^ (f[0] > f[2]));
+                    if (!count[rev]++) first[rev] = idx;
+                    keep[idx] = false;
+                }
+                if (count[0] >= count[1]) keep[first[0]] = true;
+                if (count[1] >= count[0]) keep[first[1]] = true;
+            }
+            i = end;
+        }
         free(keys);
 
         /* Count faces to keep */
@@ -1083,6 +1102,14 @@ int geomlib_remove_duplicate_faces(geomlib_trimesh *mesh) {
         free(keep);
     }
     return GEOMLIB_MESH_SUCCESS;
+}
+
+int geomlib_remove_duplicate_faces(geomlib_trimesh *mesh) {
+    return remove_duplicate_faces(mesh, 0);
+}
+
+int geomlib_fq_repair_stacks(geomlib_trimesh *mesh) {
+    return remove_duplicate_faces(mesh, 1);
 }
 
 int geomlib_split_nonmanifold_vertices(geomlib_trimesh *mesh) {

@@ -1187,21 +1187,40 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
         slot_rev[sa] = sb;
         slot_rev[sb] = sa;
     }
-    for (round = 0; round < rounds; ++round) {
-        size_t head = 0, tail = 0, best_n = 0;
-        double best = -1e-12;
-        int best_sign = 0;
-        for (i = 0; i < V; ++i) parent[i] = UINT32_MAX;
-        if (V == 0) break;
+    /* Each fundamental cycle consists of a chord and two tree paths.
+     * The tree is fixed. Cache lengths and screen out losing cycles
+     * using root-to-vertex residual sums, then score contenders in the
+     * original traversal order. */
+    double *prefix = V >= 4096 ? malloc(V * sizeof(*prefix)) : NULL;
+    uint32_t *length = prefix ? malloc(c->ne * sizeof(*length)) : NULL;
+    size_t tail = 0;
+    for (i = 0; i < V; ++i) parent[i] = UINT32_MAX;
+    if (V) {
         parent[0] = 0;
         queue[tail++] = 0;
-        while (head < tail) {
-            uint32_t x = queue[head++];
-            for (j = c->voff[x]; j < c->voff[x + 1]; ++j) {
-                uint32_t y = c->nb[j];
-                if (parent[y] != UINT32_MAX) continue;
-                parent[y] = x;
-                queue[tail++] = y;
+    }
+    for (size_t head = 0; head < tail; ++head) {
+        uint32_t x = queue[head];
+        for (j = c->voff[x]; j < c->voff[x + 1]; ++j) {
+            uint32_t y = c->nb[j];
+            if (parent[y] != UINT32_MAX) continue;
+            parent[y] = x;
+            queue[tail++] = y;
+        }
+    }
+    for (round = 0; round < rounds; ++round) {
+        size_t best_n = 0;
+        double best = -1e-12;
+        int best_sign = 0;
+        if (length && round) {
+            prefix[0] = 0;
+            for (i = 1; i < tail; ++i) {
+                uint32_t x = queue[i], y = parent[x];
+                for (j = c->voff[y]; j < c->voff[y + 1]; ++j)
+                    if (c->nb[j] == x) break;
+                uint32_t e = slot_edge[j];
+                double turn = y == c->ea[e] ? c->T[e] : -c->T[e];
+                prefix[x] = prefix[y] + turn - ((double)PI_F / 2.0) * c->kdir[j];
             }
         }
         for (k = 0; k < c->ne; ++k) {
@@ -1210,6 +1229,13 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
             double sr = 0.0;
             if (parent[a] == b || parent[b] == a) continue; /* tree edge */
             if (parent[a] == UINT32_MAX || parent[b] == UINT32_MAX) continue;
+            if (length && round) {
+                /* The theta terms telescope. Leave a margin for rounding. */
+                for (j = c->voff[a]; j < c->voff[a + 1]; ++j)
+                    if (c->nb[j] == b) break;
+                double sum = prefix[a] - prefix[b] + c->T[k] - ((double)PI_F / 2.0) * c->kdir[j];
+                if (length[k] * q2 - (double)PI_F * fabs(sum) > best + 1e-6) continue;
+            }
             ++stamp;
             for (x = a;; x = parent[x]) { mark[x] = stamp; if (parent[x] == x) break; }
             for (x = b; mark[x] != stamp; x = parent[x]) {}
@@ -1235,6 +1261,7 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
                     if (c->nb[sl] == x) break;
                 if (nc < 2 * V) cyc[nc++] = sl;
             }
+            if (length && !round) length[k] = (uint32_t)nc;
             for (t = 0; t < nc; ++t) {
                 uint32_t sl = cyc[t], xx = slot_vert[sl], yy = c->nb[sl], e = slot_edge[sl];
                 double Td = (xx == c->ea[e]) ? (double)c->T[e] : -(double)c->T[e];
@@ -1281,6 +1308,7 @@ static void orient_cycle_search(orient_conn *c, const float *theta, int rounds)
                 "energy=%.6g->%.6g min-cycle-dE=%.3g\n",
                 applied, bad, energy0, energy1, last_best);
     }
+    free(length); free(prefix);
     free(slot_edge);
     free(slot_rev);
     free(slot_vert);
@@ -1425,53 +1453,59 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
          * the prescribed cones instead of fresh pairs. */
         {
             int32_t *delta = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
-            uint32_t *parent = (uint32_t *)malloc((c.V ? c.V : 1) * sizeof(uint32_t));
-            uint32_t *queue = (uint32_t *)malloc((c.V ? c.V : 1) * sizeof(uint32_t));
-            uint8_t *seen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
-            uint8_t *frozen = (uint8_t *)calloc(c.V ? c.V : 1, 1);
-            int guard = 0;
-            if (!delta || !parent || !queue || !seen || !frozen) {
-                free(delta); free(parent); free(queue); free(seen); free(frozen);
+            uint32_t *dist = (uint32_t *)calloc(c.V, sizeof(uint32_t));
+            uint32_t *queue = (uint32_t *)malloc(c.V * sizeof(uint32_t));
+            if (!delta || !dist || !queue) {
+                free(delta); free(dist); free(queue);
                 rc = GEOMLIB_MESH_ERROR_MEMORY;
                 goto done;
             }
-            for (i = 0; i < c.V; ++i) delta[i] = target ? c.q[i] - target[i] : c.q[i];
-            while (guard++ < 100000) {
-                size_t head = 0, tail = 0, pos = c.V;
-                for (i = 0; i < c.V; ++i)
-                    if (delta[i] < 0) { parent[i] = (uint32_t)i; queue[tail++] = (uint32_t)i; }
-                if (tail == 0) break;
-                for (i = 0; i < c.V; ++i)
-                    if (delta[i] > 0 && !frozen[i]) { pos = i; break; }
+            size_t deficits = 0, pos = 0;
+            for (i = 0; i < c.V; ++i) {
+                delta[i] = target ? c.q[i] - target[i] : c.q[i];
+                if (delta[i] < 0) ++deficits;
+            }
+            /* Reverse the multi-source search. Finish just the first
+             * layer containing deficits and start the path at the lowest
+             * numbered one. Following decreasing distances in adjacency
+             * order preserves the forward BFS tie break. */
+            for (int guard = 0; guard < 100000 && deficits; ++guard) {
+                while (pos < c.V && delta[pos] <= 0) ++pos;
                 if (pos == c.V) break;
-                memset(seen, 0, c.V);
-                for (i = 0; i < tail; ++i) seen[queue[i]] = 1;
-                while (head < tail) {
-                    uint32_t x = queue[head++];
-                    for (j = 0; j < c.cnt[x]; ++j) {
-                        uint32_t y = c.nb[c.voff[x] + j];
-                        if (seen[y]) continue;
-                        seen[y] = 1;
-                        parent[y] = x;
-                        queue[tail++] = (uint32_t)y;
+                size_t head = 0, tail = 1;
+                uint32_t root = UINT32_MAX;
+                queue[0] = (uint32_t)pos;
+                dist[pos] = 1;
+                while (head < tail && root == UINT32_MAX) {
+                    size_t end = tail;
+                    while (head < end) {
+                        uint32_t x = queue[head++];
+                        for (j = c.voff[x]; j < c.voff[x + 1]; ++j) {
+                            uint32_t y = c.nb[j];
+                            if (dist[y]) continue;
+                            dist[y] = dist[x] + 1;
+                            queue[tail++] = y;
+                            if (delta[y] < 0 && y < root) root = y;
+                        }
                     }
                 }
-                if (!seen[pos]) { frozen[pos] = 1; continue; }
-                {
-                    uint32_t x = (uint32_t)pos;
-                    delta[x] -= 1;
-                    c.q[x] -= 1;
-                    while (parent[x] != x) {
-                        uint32_t y = parent[x];
-                        for (j = 0; j < c.cnt[x]; ++j)
-                            if (c.nb[c.voff[x] + j] == y) { c.kdir[c.voff[x] + j] -= 1; break; }
-                        for (j = 0; j < c.cnt[y]; ++j)
-                            if (c.nb[c.voff[y] + j] == x) { c.kdir[c.voff[y] + j] += 1; break; }
+                if (root == UINT32_MAX) ++pos;
+                else {
+                    --delta[pos];
+                    --c.q[pos];
+                    if (++delta[root] == 0) --deficits;
+                    ++c.q[root];
+                    for (uint32_t x = root; x != pos;) {
+                        for (j = c.voff[x]; j < c.voff[x + 1]; ++j)
+                            if (dist[c.nb[j]] + 1 == dist[x]) break;
+                        uint32_t y = c.nb[j];
+                        ++c.kdir[j];
+                        for (j = c.voff[y]; j < c.voff[y + 1]; ++j)
+                            if (c.nb[j] == x) { --c.kdir[j]; break; }
                         x = y;
                     }
-                    delta[x] += 1;
-                    c.q[x] += 1;
                 }
+                for (i = 0; i < tail; ++i) dist[queue[i]] = 0;
             }
             if (!target) {
                 /* Prescribe |4 chi| unit cones. Placement is centralized in
@@ -1482,7 +1516,7 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
                 int32_t sign = expect >= 0 ? 1 : -1;
                 target = (int32_t *)malloc((c.V ? c.V : 1) * sizeof(int32_t));
                 if (!target) {
-                    free(delta); free(parent); free(queue); free(seen); free(frozen);
+                    free(delta); free(dist); free(queue);
                     rc = GEOMLIB_MESH_ERROR_MEMORY; goto done;
                 }
                 if (ncone > c.V) ncone = c.V;
@@ -1491,7 +1525,7 @@ int geomlib_field_miq_internal(const geomlib_trimesh *mesh,
                 if (getenv("FQ_DEBUG"))
                     fprintf(stderr, "miq: cone set has %zu vertices (sign %d)\n", ncone, sign);
             }
-            free(delta); free(parent); free(queue); free(seen); free(frozen);
+            free(delta); free(dist); free(queue);
         }
         /* Integer improvement over the repaired matching (circulation
          * preserving). */

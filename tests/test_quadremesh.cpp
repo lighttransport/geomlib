@@ -3870,6 +3870,37 @@ static void test_proxy_coverage(void)
           "nearby sheets receive separate ridge targets");
 }
 
+static void test_repeated_faces()
+{
+    /* A double-sided sheet must stay double-sided. In a stack with
+     * two forward copies and one reversed copy retain the majority. */
+    uint32_t faces[] = {1,0,2, 2,0,1, 1,2,0, 4,5,3, 5,4,3};
+    geomlib_trimesh mesh = {};
+    mesh.indices = faces;
+    mesh.triangle_count = 5;
+    check(geomlib_fq_repair_stacks(&mesh) == GEOMLIB_MESH_SUCCESS &&
+          mesh.triangle_count == 3 && faces[0] == 2 && faces[1] == 0 && faces[2] == 1 &&
+          faces[3] == 4 && faces[6] == 5, "field repair resolves a stack and retains a two-sided face");
+    check(geomlib_remove_duplicate_faces(&mesh) == GEOMLIB_MESH_SUCCESS && mesh.triangle_count == 3,
+          "ordinary duplicate removal preserves opposite windings");
+}
+
+static void test_balanced_cones()
+{
+    geomlib_trimesh torus = make_torus(1.0f, .35f, 24, 16);
+    std::vector<int32_t> cones(torus.vertex_count);
+    for (int i = 0; i < 14; ++i) cones[i] = i < 7 ? 1 : -1;
+    double *potential = nullptr;
+    int rc = geomlib_fq_place_cones(&torus, cones.data(), 14, &potential);
+    bool ok = rc == GEOMLIB_MESH_SUCCESS && potential &&
+              std::count(cones.begin(), cones.end(), 1) == 7 &&
+              std::count(cones.begin(), cones.end(), -1) == 7;
+    for (size_t i = 0; ok && i < torus.vertex_count; ++i) ok = std::isfinite(potential[i]);
+    check(ok, "torus cone placement keeps distinct cancelling charges and finite scale");
+    std::free(potential);
+    geomlib_trimesh_free(&torus);
+}
+
 static void test_small_closed_shell(void)
 {
     /* A thin convex shell can shrink to two overlapping triangles in
@@ -4119,6 +4150,8 @@ int main(int argc, char **argv)
     test_p5_fallback_safety();
     if (test_group("degenerate")) test_p5_degenerate_safety();
     if (test_group("closed")) {
+        test_repeated_faces();
+        test_balanced_cones();
         test_small_closed_shell();
         test_scene_selection();
         test_proxy_coverage();

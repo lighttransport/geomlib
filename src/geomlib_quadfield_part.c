@@ -33,6 +33,7 @@
 #define FQ_PART_MAX_UNFOLD 1
 /* Below this many triangles the cones and cuts have no room. */
 #define FQ_PART_MIN_TRIANGLES 128
+#define FQ_HANDLE_PAIRS 7
 #define FQ_LARGE_PATCH 2048
 /* Largest mesh that is refined for another try. */
 #define FQ_OPEN_MAX_REFINED 30000
@@ -412,17 +413,17 @@ static void part_chord_range(size_t begin, size_t end, unsigned thread_id, void 
  * keep their orientation, and no already sound face can violate a gate. */
 static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double quad,
                            const size_t *start, const uint32_t *fan, geomlib_vec3 *original,
-                           double *errors, const geomlib_trimesh *source)
+                           double *errors, const geomlib_trimesh *source, int direct)
 {
     uint32_t *targets = malloc(q->quad_count * sizeof(*targets));
     if (!targets) return GEOMLIB_MESH_ERROR_MEMORY;
     int rc = geomlib_fq_ridge_targets(source, q, quad, targets);
     if (rc != GEOMLIB_MESH_SUCCESS) { free(targets); return rc; }
     part_chords chords = {q, acc, errors, source->vertices, targets};
-    const double threshold = 0.70 * quad;
+    const double threshold = (direct ? .64 : .70) * quad;
     memcpy(original, q->vertices, q->vertex_count * sizeof(geomlib_vec3));
     qm_project_batch(q->quad_count, part_chord_range, &chords);
-    for (int sweep = 0; sweep < 6; ++sweep) {
+    for (int sweep = 0; sweep < (direct ? 8 : 6); ++sweep) {
         double step = quad * 0.15 / (1 << sweep);
         int active = 0;
         for (size_t i = 0; i < q->vertex_count; ++i) {
@@ -439,17 +440,24 @@ static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double
             x = fabsf(n.x) < 0.8f ? geomlib_vec3_create(1, 0, 0) : geomlib_vec3_create(0, 1, 0);
             x = geomlib_vec3_normalize(geomlib_vec3_cross(n, x));
             y = geomlib_vec3_cross(n, x);
-            for (int d = 0; d < 8; ++d) {
+            for (int d = 0; d < (direct ? 14 : 8); ++d) {
                 double angle = d * (M_PI / 4.0), error = 0;
                 geomlib_vec3 trial = geomlib_vec3_add(at, geomlib_vec3_add(
                     geomlib_vec3_mul(x, (float)(step * cos(angle))), geomlib_vec3_mul(y, (float)(step * sin(angle)))));
+                if (direct && d >= 8) {
+                    float shift = (float)((d & 1 ? 1 : -1) * step * 2);
+                    trial = at;
+                    if (d < 10) trial.x += shift;
+                    else if (d < 12) trial.y += shift;
+                    else trial.z += shift;
+                }
                 if (!geomlib_accel_closest_point(acc, trial, &q->vertices[i], NULL, NULL) ||
-                    geomlib_vec3_length(geomlib_vec3_sub(q->vertices[i], original[i])) > 0.3 * quad ||
+                    geomlib_vec3_length(geomlib_vec3_sub(q->vertices[i], original[i])) > (direct ? .6 : .3) * quad ||
                     !part_keeps_fan(q, original, fan + start[i], start[i + 1] - start[i])) continue;
                 for (size_t j = start[i]; j < start[i + 1] && error < worst; ++j) {
                     uint32_t f = fan[j];
-                    if (part_split(q, q->quads + 4 * (size_t)f, 0) < 0.47f ||
-                        part_corner_score(q, f, 2.0) < 0.8) { error = HUGE_VAL; break; }
+                    if (part_split(q, q->quads + 4 * (size_t)f, 0) < (direct ? .24f : .47f) ||
+                        part_corner_score(q, f, 2.0) < (direct ? .50 : .8)) { error = HUGE_VAL; break; }
                     error = fmax(error, part_ridge_error(&chords, f));
                 }
                 if (error < worst) { worst = error; best = q->vertices[i]; }
@@ -461,6 +469,12 @@ static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double
         if (!active) break;
     }
     free(targets);
+    /* Direct fits refresh targets until both errors are small. */
+    if (direct) {
+        for (size_t i = 0; i < q->quad_count; ++i)
+            if (errors[i] > .80 * quad) return GEOMLIB_MESH_ERROR_INVALID;
+        return GEOMLIB_MESH_SUCCESS;
+    }
     /* A target may now be closer to a different face. Only the actual
      * chord is binding here. Source coverage is checked separately. */
     for (size_t i = 0; i < q->quad_count; ++i)
@@ -469,7 +483,7 @@ static int part_fit_ridges(geomlib_quadmesh *q, const geomlib_accel *acc, double
     return GEOMLIB_MESH_SUCCESS;
 }
 
-enum { FQ_FIT_NORMAL, FQ_FIT_DEGENERATE };
+enum { FQ_FIT_NORMAL, FQ_FIT_DEGENERATE, FQ_FIT_PAIRED, FQ_FIT_DIRECT };
 
 /* The fits above average over all quads, which can leave dents next to sharp corners of
  * the boundary. Move the vertices of the flat quads one by one to where the worst corner
@@ -478,7 +492,8 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
                             int mode, const geomlib_trimesh *proxy)
 {
     int degenerate = mode == FQ_FIT_DEGENERATE;
-    const double scale = proxy ? 0.805 / 0.475 : 1.2;
+    int direct = mode == FQ_FIT_DIRECT;
+    const double scale = proxy ? 0.805 / 0.475 : (mode == FQ_FIT_PAIRED ? 1.0 : 1.2);
     /* Nearly collapsed pairings need smaller steps than a dented field
      * mesh. For both closed fits, bound movement from the initial mesh. */
     const double flat = proxy ? 0.805 : degenerate ? 0.1 : (rim ? 0.35 : 0.25);
@@ -503,7 +518,7 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
     double *cached = malloc(q->quad_count * sizeof(*cached));
     if (cached)
         for (i = 0; i < q->quad_count; ++i) cached[i] = 2.0;
-    for (sweep = 0; sweep < 40 && step > (rim ? 0.005 : 0.0005) * quad; ++sweep) {
+    for (sweep = 0; !direct && sweep < 40 && step > (rim ? 0.005 : 0.0005) * quad; ++sweep) {
         for (i = 0, moved = 0; i < n; ++i) {
             geomlib_vec3 at = q->vertices[i], best = at, e1, e2, nn = {0.0f, 0.0f, 0.0f};
             size_t edge = rim ? rim->at[i] : SIZE_MAX, best_edge = edge;
@@ -557,14 +572,14 @@ static int part_fit_corners(geomlib_quadmesh *q, const geomlib_accel *acc, fq_ri
         if (!moved || (!rim && sweep % 6 == 5)) step *= 0.5;
     }
     /* A quad is split along the diagonal at its first vertex. Take the better one. */
-    for (i = 0; i < q->quad_count; ++i) {
+    for (i = 0; !direct && i < q->quad_count; ++i) {
         uint32_t *v = &q->quads[4 * i], first = v[0];
         float a = part_split(q, v, 0), b = part_split(q, v, 1);
         if (a >= (proxy ? 0.475f : 0.35f) || b <= a) continue;
         v[0] = v[1]; v[1] = v[2]; v[2] = v[3]; v[3] = first;
     }
     int rc = GEOMLIB_MESH_SUCCESS;
-    if (proxy) rc = cached ? part_fit_ridges(q, acc, quad, start, fan, original, cached, proxy)
+    if (proxy) rc = cached ? part_fit_ridges(q, acc, quad, start, fan, original, cached, proxy, direct)
                            : GEOMLIB_MESH_ERROR_MEMORY;
     free(cached);
     free(original); free(start); free(fan);
@@ -1028,7 +1043,7 @@ static void part_profile(struct timespec *last, const char *stage)
 }
 
 /* One field on one connected closed part. */
-static int closed_attempt(const geomlib_trimesh *work, long long chi, double want, int miq,
+static int closed_attempt(const geomlib_trimesh *work, long long chi, double want, int miq, int balanced,
                           const geomlib_quadremesh_params *p, const geomlib_trimesh *source,
                           geomlib_accel **acc,
                           geomlib_quadmesh *out, double *score_out)
@@ -1051,13 +1066,20 @@ static int closed_attempt(const geomlib_trimesh *work, long long chi, double wan
              : geomlib_orientation_field_internal(work, &field, 1);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     part_profile(&last, "orientation");
-    if (chi == 0) {
+    if (chi == 0 && !balanced) {
         /* A torus needs no cones, and those of the field cancel out. */
         cones = (int32_t *)calloc(work->vertex_count, sizeof(int32_t));
         if (!cones) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
         rc = geomlib_compute_cut_graph(work, &seams, &ns);
     } else {
         rc = geomlib_field_cones_internal(work, &field, &cones, &ncone, 0);
+        if (rc == GEOMLIB_MESH_SUCCESS && balanced) {
+            /* A thin handle may absorb nearly the entire cone-free grid.
+             * Seven cancelling pairs give the curvature solver freedom to
+             * move scale between the handle and the rest of the surface. */
+            ncone = 2 * FQ_HANDLE_PAIRS;
+            for (size_t i = 0; i < ncone; ++i) cones[i] = i < ncone / 2 ? 1 : -1;
+        }
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_fq_place_cones(work, cones, ncone, &potential);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_cut_graph_through_cones(work, cones, &seams, &ns);
     }
@@ -1308,7 +1330,7 @@ static geomlib_quadmesh part_clone_mesh(const geomlib_quadmesh *q)
 /* A pairing fallback can leave a few thin quads. Extra Laplacian steps with the
  * boundary held still often lift their Jacobian; keep them when they do. */
 static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_params *p,
-                              const geomlib_accel *acc, double quad)
+                              const geomlib_accel *acc, double quad, int fit_mode)
 {
     static const int steps[] = {2, 5, 10, 15};
     geomlib_quadmesh_stats st, best_st;
@@ -1353,7 +1375,7 @@ static void part_improve_open(geomlib_quadmesh *q, const geomlib_quadremesh_para
             if (rim.at) {
                 size_t k;
                 for (k = 0; k < q->vertex_count; ++k) rim.at[k] = SIZE_MAX;
-                if (part_fit_corners(&cand, acc, &rim, quad, FQ_FIT_NORMAL, NULL) == GEOMLIB_MESH_SUCCESS &&
+                if (part_fit_corners(&cand, acc, &rim, quad, fit_mode, NULL) == GEOMLIB_MESH_SUCCESS &&
                     geomlib_quadmesh_compute_stats(&cand, &st) == GEOMLIB_MESH_SUCCESS &&
                     st.min_scaled_jacobian > base) {
                     geomlib_quadmesh_free(q);
@@ -1473,7 +1495,7 @@ static int part_open_once(const geomlib_trimesh *part, double quad, part_search 
         else if (search == PART_BALANCE_RIM) rc = GEOMLIB_MESH_ERROR_INVALID;
         else rc = part_pairing(part, quad, p, acc, 0, !two_sided, out);
     }
-    if (rc == GEOMLIB_MESH_SUCCESS && out->quad_count) part_improve_open(out, p, acc, quad);
+    if (rc == GEOMLIB_MESH_SUCCESS && out->quad_count) part_improve_open(out, p, acc, quad, FQ_FIT_NORMAL);
     geomlib_accel_free(acc);
     geomlib_trimesh_free(&fine);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(out);
@@ -2356,6 +2378,35 @@ static int part_try_jagged(const geomlib_trimesh *part, double quad, double area
         part_rim_loops(edges, count, part->vertex_count, &loops) != GEOMLIB_MESH_SUCCESS) goto done;
     chi = (long long)part->vertex_count - (long long)(part->triangle_count + count) / 2;
     sharp = part_sharp_rim(part, edges, count);
+    /* Large sheets with several holes can spend most of the solve
+     * unfolding the same inverted triangles. Try a stricter matching
+     * with the original rim locked before building a cut. */
+    if (part->triangle_count >= 65536 && loops > 1 && p->min_quad_angle <= 45 &&
+        p->max_quad_angle >= 135) {
+        geomlib_quadmesh q = {0};
+        fq_open_quality quality;
+        geomlib_quadremesh_params locked = *p;
+        locked.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+        locked.min_quad_angle = 45;
+        locked.max_quad_angle = 135;
+        locked.target_edge_length = (float)(2.3 * quad);
+        acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
+        if (!acc) goto done;
+        if (!geomlib_qm_pair(part, &locked, 0, acc, &q)) {
+            part_improve_open(&q, p, acc, quad, FQ_FIT_PAIRED);
+            if (!q.triangle_count && !geomlib_quadmesh_validate(&q, NULL) &&
+                !part_open_quality(part, quad, area, &q, &quality) && quality.loops == loops &&
+                quality.chi == chi && quality.jac > .2 && quality.deviation <= 15 &&
+                !part_wants_retry(&quality) && quality.cover <= 1.03 &&
+                part_retains_corners(part, edges, sharp, &q)) {
+                *out = q;
+                goto done;
+            }
+        }
+        geomlib_quadmesh_free(&q);
+        geomlib_accel_free(acc);
+        acc = NULL;
+    }
     if (sharp < (part->triangle_count >= FQ_LARGE_PATCH ? 96u : 32u) || 3 * sharp < count) goto done;
     /* Only the compacted sharp corners are needed during pairing. */
     {
@@ -2380,7 +2431,7 @@ static int part_try_jagged(const geomlib_trimesh *part, double quad, double area
             geomlib_quadmesh_free(&q);
             continue;
         }
-        part_improve_open(&q, p, acc, quad);
+        part_improve_open(&q, p, acc, quad, FQ_FIT_NORMAL);
         if (geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
             /* The split doubles the premesh rim. Unless at least 5%
              * of its edges were removed, prefer the field solve. This keeps
@@ -2783,6 +2834,86 @@ static double part_block_score(const geomlib_trimesh *part, const geomlib_quadme
     return fabs(ratio - 1) + error / (part->vertex_count * quad * quad);
 }
 
+/* Reject coarse grids that lose a protrusion or bridge a recess. */
+static int part_block_close(const geomlib_trimesh *part, const geomlib_quadmesh *q,
+                            const geomlib_accel *acc, double quad)
+{
+    for (size_t i = 0; i < q->quad_count; ++i)
+        if (!(part_chord(q, i, acc) <= .85 * quad)) return 0;
+    for (size_t i = 0; i < part->vertex_count; ++i) {
+        size_t j;
+        for (j = 0; j < q->quad_count; ++j)
+            if (geomlib_fq_face_distance2(q, j, part->vertices[i]) <= quad * quad) break;
+        if (j == q->quad_count) return 0;
+    }
+    return 1;
+}
+
+/* For a closed part check the two output triangles, then sample all
+ * source edges, including sharp ones, with the reverse coverage index. */
+static int part_pair_near(const geomlib_trimesh *part, const geomlib_accel *acc,
+                          const geomlib_quadmesh *q, double quad)
+{
+    for (size_t i = 0; i < q->quad_count; ++i)
+        if (!(part_chord(q, i, acc) <= .85 * quad)) return 0;
+    uint8_t *edges = malloc(part->triangle_count);
+    if (!edges) return 0;
+    memset(edges, 7, part->triangle_count);
+    int rc = geomlib_fq_covers_source(part, q, edges, quad);
+    free(edges);
+    return rc == GEOMLIB_MESH_SUCCESS;
+}
+
+/* A full split halves each matched edge. Retry with stricter matches on
+ * scans, or simplify runs of nearly collinear crease edges on CAD parts.
+ * Commit the new mesh only after topology, shape and distance checks. */
+static void part_retry_pair(const geomlib_trimesh *part, const geomlib_accel *acc,
+                            double quad, double want, long long chi,
+                            const geomlib_quadremesh_params *p, geomlib_quadmesh *out)
+{
+    geomlib_quadmesh_stats old, st;
+    geomlib_quadremesh_params trial = *p;
+    geomlib_quadmesh q = {0};
+    if (geomlib_quadmesh_compute_stats(out, &old) != GEOMLIB_MESH_SUCCESS ||
+        (old.min_scaled_jacobian > .2f && old.min_corner_jacobian > .2f)) return;
+
+    int large = part->triangle_count >= 65536;
+    float straight = 0.0f;
+    if (large) {
+        trial.min_quad_angle = fmaxf(45, p->min_quad_angle);
+        trial.max_quad_angle = fminf(135, p->max_quad_angle);
+        trial.target_edge_length = (float)(2.2 * quad);
+    } else {
+        /* Keep turns above 45 degrees. The caller still controls
+         * the dihedral threshold used to identify sharp edges. */
+        straight = 0.70710678f;
+        trial.target_edge_length = (float)(2 * quad);
+        trial.pre_remesh_passes = 3;
+    }
+    trial.output_mode = GEOMLIB_QUAD_OUTPUT_ALL_QUAD;
+    if (geomlib_qm_pair(part, &trial, straight, acc, &q) != GEOMLIB_MESH_SUCCESS) goto done;
+    if (q.triangle_count || !q.quad_count || q.quad_count < FQ_OPEN_MIN_RATIO * want ||
+        (large ? q.quad_count > FQ_OPEN_MAX_RATIO * want : q.quad_count >= out->quad_count)) goto done;
+    part_improve_open(&q, p, acc, quad, FQ_FIT_PAIRED);
+    disk_choose_splits(&q);
+    if (geomlib_quadmesh_validate(&q, &st) != GEOMLIB_MESH_SUCCESS ||
+        st.euler_characteristic != chi || st.boundary_edges) goto done;
+    if (large) {
+        if (st.mean_scaled_jacobian < .8f ||
+            st.min_scaled_jacobian <= .2f || st.min_corner_jacobian <= .2f ||
+            st.mean_angle_deviation > 15) goto done;
+    } else if (st.mean_scaled_jacobian < old.mean_scaled_jacobian ||
+               st.min_scaled_jacobian <= old.min_scaled_jacobian ||
+               st.min_corner_jacobian <= old.min_corner_jacobian ||
+               st.mean_angle_deviation >= old.mean_angle_deviation) goto done;
+    if (!part_pair_near(part, acc, &q, quad)) goto done;
+    geomlib_quadmesh_free(out);
+    *out = q;
+    return;
+done:
+    geomlib_quadmesh_free(&q);
+}
+
 /* For an oversized closed pairing with poor corners, sample cubical
  * boundaries on translated grids. Try isotropic cells first, then
  * elongated cells for a thin cross-section. Keep the field solution
@@ -2806,26 +2937,36 @@ static int part_block(const geomlib_trimesh *part, const geomlib_accel *acc, dou
     /* 240 isotropic scale/phase pairs. The elongated grid enumerates
      * three axes, twelve scales and 3 x 5 x 5 translations. */
     enum { isotropic = 240, elongated = 3 * 12 * 3 * 5 * 5 };
-    for (int tr = 0; tr < isotropic + elongated; tr++) {
-        if (tr == isotropic && out->vertices) break;
+    /* Last resort for thin mechanical parts: vary the three pitches
+     * independently, with a different period for the grid translation.
+     * Stop at the first candidate passing the additional distance checks. */
+    enum { independent = isotropic + elongated, trials = 3000 };
+    for (int tr = 0; tr < independent + trials; tr++) {
+        if ((tr == isotropic || tr >= independent) && out->vertices) break;
         int iso = tr < isotropic, t = iso ? tr : tr - isotropic;
         float h = quad * (iso ? .78 + .035 * (t % 15) : 1.09 + .012 * ((t / 3) % 12)), origin[3], pitch[3];
         int n = 1;
         for (int j = 0; j < 3; j++) {
             pitch[j] = h * (iso ? 1 : j == t % 3 ? 1.75 : .68);
+            if (tr >= independent) {
+                static const int stride2[3] = {47, 127, 337};
+                int u = tr - independent;
+                pitch[j] = quad * (.55 + 1.32 * ((u * stride2[j]) % 997) / 997.0);
+            }
             step[j] = n;
             double span = (hi[j] - lo[j]) / pitch[j];
-            if (!(span >= 0 && span < 20000 / n - 5)) return out->vertices != NULL;
+            if (!(span >= 0 && span < 20000 / n - 5)) { n = 0; break; }
             dim[j] = 5 + (int)span;
             n *= dim[j];
             static const int stride[3] = {37, 59, 83};
             double shift;
-            if (iso) shift = (t * stride[j]) % 101 / 101.0 - .5;
+            if (iso || tr >= independent) shift = (t * stride[j]) % 101 / 101.0 - .5;
             else if (j == t % 3) shift = .12 + .02 * ((t / 36) % 3);
             else shift = ((t / (j == (t + 1) % 3 ? 108 : 540)) % 5 - 2) * .125;
             origin[j] = (lo[j] + hi[j] - pitch[j] * dim[j]) * .5 + pitch[j] * shift;
         }
 
+        if (!n) continue;
         unsigned char *inside = calloc(n, 1);
         uint32_t *id = calloc(n, sizeof(*id));
         geomlib_quadmesh q = {0};
@@ -2895,7 +3036,7 @@ static int part_block(const geomlib_trimesh *part, const geomlib_accel *acc, dou
             if (!geomlib_quadmesh_validate(&q, &st) && st.min_corner_jacobian > .2 &&
                 st.min_scaled_jacobian > .2 && st.mean_angle_deviation <= 15) {
                 double score = part_block_score(part, &q, volume, quad) + err / (q.vertex_count * quad);
-                if (!(score < best)) {
+                if (!(score < best) || (tr >= independent && !part_block_close(part, &q, acc, quad))) {
                     geomlib_quadmesh_free(&q);
                     continue;
                 }
@@ -2937,7 +3078,7 @@ static int part_proxy_solve(const geomlib_trimesh *part, geomlib_trimesh *reduce
     geomlib_quadmesh_stats st;
     struct timespec last = {0};
     double score;
-    int rc = closed_attempt(reduced, 2, want / (1u << (2 * levels)), 0, p, part, NULL, q, &score);
+    int rc = closed_attempt(reduced, 2, want / (1u << (2 * levels)), 0, 0, p, part, NULL, q, &score);
     geomlib_trimesh_free(reduced);
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     /* A conforming split multiplies the face count by exactly four. */
@@ -3096,16 +3237,44 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
     if (chi == 2 && want < 6.0) want = 6.0;
     rc = part_refine(part, &fine, &work);
     if (rc == GEOMLIB_MESH_SUCCESS) {
+        int balanced = 0;
         for (k = 0; k < 2; ++k) {
-            rc = closed_attempt(work, chi, want, k ? !p->use_miq : p->use_miq != 0,
-                                p, part, &acc, out, &score);
+            int miq = k && !balanced ? !p->use_miq : p->use_miq != 0;
+            rc = closed_attempt(work, chi, want, miq, balanced, p, part, &acc, out, &score);
+            /* A coarse torus can legitimately lose area to short chords.
+             * Require room for at least eight faces per added singularity. */
+            if (rc == GEOMLIB_MESH_SUCCESS && chi == 0 && want >= 16 * FQ_HANDLE_PAIRS &&
+                work->vertex_count >= 2 * FQ_HANDLE_PAIRS &&
+                part_quad_area(out) < 0.5 * area) {
+                geomlib_quadmesh_free(out);
+                rc = GEOMLIB_MESH_ERROR_INVALID;
+                balanced = 1;
+            }
             if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) break;
         }
         if (rc == GEOMLIB_MESH_SUCCESS && p->project_to_surface && p->smoothing_iterations > 0)
             part_closed_dents(out, acc, quad, want, chi);
+        if (rc == GEOMLIB_MESH_SUCCESS && part->triangle_count >= 65536 &&
+            p->project_to_surface && p->smoothing_iterations > 0 && !p->max_memory_bytes) {
+            geomlib_quadmesh_stats st;
+            if (!geomlib_quadmesh_compute_stats(out, &st) && st.min_corner_jacobian < .7 &&
+                st.min_corner_jacobian > .2 && st.min_scaled_jacobian > .2) {
+                /* Refresh nearest-face targets as the fitted ridge advances. */
+                for (int pass = 0; pass < 10; ++pass)
+                    if (part_fit_corners(out, acc, NULL, quad, FQ_FIT_DIRECT, part) !=
+                        GEOMLIB_MESH_ERROR_INVALID) break;
+            }
+        }
         if (rc != GEOMLIB_MESH_SUCCESS && rc != GEOMLIB_MESH_ERROR_MEMORY) {
             if (!acc) acc = geomlib_accel_create(part, GEOMLIB_ACCEL_BUILTIN);
             rc = acc ? part_pairing(part, quad, p, acc, 1, 0, out) : GEOMLIB_MESH_ERROR_MEMORY;
+            if (rc == GEOMLIB_MESH_SUCCESS && part->triangle_count >= 65536 && p->project_to_surface &&
+                p->smoothing_iterations > 0 && !p->max_memory_bytes) {
+                part_improve_open(out, p, acc, quad, FQ_FIT_PAIRED);
+                /* Corner fitting scores both diagonals. Emit the better split. */
+                disk_choose_splits(out);
+                part_retry_pair(part, acc, quad, want, chi, p, out);
+            }
         }
         if (rc == GEOMLIB_MESH_SUCCESS && chi == 2 && want == 6 && p->project_to_surface &&
             p->smoothing_iterations > 0)
@@ -3118,9 +3287,11 @@ int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,
         geomlib_quadmesh_stats st;
         if (geomlib_quadmesh_compute_stats(out, &st) == GEOMLIB_MESH_SUCCESS &&
             (st.min_scaled_jacobian <= 0.2f || st.min_corner_jacobian <= 0.2f) &&
-            part_block(part, acc, quad, want, chi, &cand)) {
+            acc && part_block(part, acc, quad, want, chi, &cand)) {
             geomlib_quadmesh_free(out);
             *out = cand;
+        } else if (acc) {
+            part_retry_pair(part, acc, quad, want, chi, p, out);
         }
     }
     geomlib_accel_free(acc);

@@ -2115,3 +2115,168 @@ Consistent sub-20-second processing on the automatic path is an optional
 research task. It is outside the release criteria. Keep the four-thread
 CPU-only setup, five timed runs, separate distance run and current
 quality gates. Record concurrent load when reporting a timing change.
+
+### Handle coverage, CAD repair and scan performance (2026-12-31)
+
+#### Closed surfaces
+
+A periodic map on a genus-one input can reproduce the Euler characteristic
+while concentrating nearly all the grid on a small handle. Compare the
+polished area with the input area. Below half, discard the map and retry
+with seven positive and seven negative unit cones. The placement solver
+now carries each cone's sign as it moves and accounts for opposite signs
+in the interaction energy and loop periods. Preserve the ordinary solve
+for small targets. Four coarse torus rows regressed when the retry was
+allowed without enough room for the 14 singularities.
+
+For large direct field meshes with moderate corner distortion, refresh
+the reverse-distance targets during ridge fitting. In addition to the
+tangent directions, sample along the three coordinate axes to reach
+steep features. Project every trial to the source and check all incident
+faces. The automatic proxy still uses its original limits.
+
+| Fumane member | 717 | 446 |
+| --- | ---: | ---: |
+| Triangles | 400,000 | 868,042 |
+| Requested / actual quads | 154,685 / 154,861 | 326,913 / 326,666 |
+| Euler characteristic | 0 | 4 |
+| Minimum scaled Jacobian | 0.402931 | 0.238741 |
+| Minimum corner Jacobian | 0.225283 | 0.500394 |
+| Previous maximum input distance | 288.660632 | 3.356562 |
+| Maximum input distance | 0.907226 | 0.845649 |
+| Maximum output distance | 0.639657 | 0.638537 |
+| Maximum crease distance | 0.840723 | 0.845486 |
+
+Both whole scenes have zero triangles and no boundary edges in the
+output. On 446 the minimum corner Jacobian fell from 0.528568 while
+the scaled minimum held. Distances are sampled in requested edge lengths.
+Neither result is a proxy benchmark.
+
+#### CAD
+
+The original row 11 has one triangle stored three times, twice in one
+winding and once reversed. The field driver retains a majority winding
+for stacked duplicates and keeps both sides of a balanced pair. Ordinary
+duplicate removal keeps its existing orientation-sensitive behavior.
+The repaired mesh has 704 triangles. A separate run with the redundant
+faces removed before import returned the same hash, `f3b7ebb06f260a43`.
+Its Euler characteristic is -22. Comparing directly to the nonmanifold
+706-triangle soup still produces topology and boundary warnings.
+
+The last grid search on small axis-aligned components now varies all
+three pitches independently. Candidates must pass the count, shape,
+topology and volume tests, plus source-vertex and output-centroid checks.
+Extra CAD row 1 dropped from 2,562 to 1,648 quads, still above 619
+requested. Maximum input, output and crease distances rose from
+0.049523, 0.078759 and 0.058702 to 0.728916, 0.405478 and 0.860148.
+The other 16 CAD rows matched the previous results excluding time and
+memory. All 18 runs return meshes. Ten still miss size and scaled
+Jacobian checks, including the repaired case.
+
+#### Large Stanford scans
+
+MIQ now finds the nearest deficit by searching from the surplus vertex.
+Finishing the first matching breadth-first layer preserves the source
+tie break. The cycle search reuses the spanning tree, caches lengths and
+screens candidates using tree path sums. Contenders still use the full
+cycle calculation. The old and new MIQ direction arrays agreed byte for
+byte on two 2,048-triangle patches and the 10,000-triangle Armadillo.
+
+Both intact inputs had previously reached the 150-second timeout under
+load. In the shared validation run Armadillo took 64.93 seconds wall
+including distance sampling. Both lattice attempts failed. Pairing gave
+174,008 quads with Euler characteristic two and maximum input distance
+0.448884. The minimum scaled and corner Jacobians were 0.000015 and
+-0.689975. The shape and skew warnings remain.
+
+Bunny took 6.09 seconds wall including sampling. A stricter match with
+the rim locked produced 27,489 quads for 26,417 requested. It preserved
+all five loops and all sharp corners, with 99.3% area coverage and no
+reported boundary gap. Minimum scaled and corner Jacobians were 0.226
+and 0.23. Maximum input and output distances were 0.492244 and 0.274232.
+The four CPU threads were shared, so these times establish completion
+under the previous timeout. They are single observations.
+
+#### Checks for the scan changes
+
+All 27 focused strict C11 tests passed. The complete 960-row generated
+sweep matched the previous solver byte for byte after the coarse torus
+guard. All 231 WebAssembly smoke checks passed. Eight focused ASan and
+UBSan tests passed with leak detection on the build preceding the
+coarse-target guard. The automatic distance run on the million-triangle
+member 12 retained 392,600 quads, hash `4fb21950c7ae4f03` and all six
+sampled distances without fallback. This was a single validation run.
+
+### Closed pairing retries and scan density
+
+The full-resolution reference after fitting and choosing diagonals had
+64 Armadillo quads below the 0.2 corner threshold. The worst face had
+one vertex incident to two quads and three vertices incident to four
+each. Its corner score was -0.167034. Normal probes and extra fitting
+sweeps each reproduced the original hash. A fresh match with tighter
+angle constraints changed connectivity and cleared the dent. Only large
+closed pairings with a poor Jacobian go through this second solve. The
+candidate must validate, retain the Euler characteristic, have no rim,
+meet the count and shape limits and pass sampled distance checks.
+
+| Armadillo | Before retry | After retry |
+| --- | ---: | ---: |
+| Quads for 138,353 requested | 174,008 | 153,536 |
+| Minimum scaled Jacobian | 0.276987 | 0.259100 |
+| Minimum corner Jacobian | -0.167034 | 0.305932 |
+| Mean angle deviation | 9.593091 | 9.790442 |
+| Irregular vertices | 20,909 | 27,585 |
+| Maximum input distance | 0.453733 | 0.452384 |
+| Maximum output distance | 0.362682 | 0.353604 |
+| Maximum crease distance | 0.453733 | 0.452384 |
+
+For small closed mechanical parts the repair first tries the existing
+block search. An oversized pairing with a poor Jacobian can then retry
+edge collapse along creases. Both trials retain the original dihedral
+threshold. A trial must reduce the count, improve both minimum Jacobians
+and angle deviation, retain the mean scaled Jacobian or improve it,
+and pass topology and distance checks. Sample all source triangle edges
+for this check. An oversized grid now skips to the next pitch instead
+of terminating the search. That change alone reproduced all 18 CAD
+rows excluding time and memory.
+
+On CAD row 5 the 1,412 input triangles give a mean edge of 5.852 model
+units. Of 803 edges with a dihedral above 45 degrees, 739 are shorter
+than that length. The bounding box measures 10 by 17.91 by 39.5 units.
+A uniform pitch near the requested length leaves fewer than two cells
+across the narrow dimension on a part with Euler characteristic -20.
+
+The stricter scan pairing returns Armadillo hash `1f3aee38de840dd5`.
+The two pairing attempts add work. One run took 41.51 seconds wall
+including distance checks. The stricter match raises the number of
+irregular vertices and reduces the minimum scaled Jacobian while keeping
+it above the threshold. Bunny retained hash `eeac79f948b9acd5`.
+
+For CAD, preserve the dihedral feature threshold and permit collapse along
+a crease at turns below 45 degrees, subject to the existing link and
+orientation checks. Require a smaller all-quad result with the same Euler
+characteristic and no boundary, improved minimum scaled and corner
+Jacobians, equal or better mean scaled Jacobian and lower mean angular
+error. Check each output triangle centroid against the input and sample
+the source vertices, triangle centers and all edge midpoints in reverse.
+Retain the original if any test fails. A second trial at three times the
+requested pitch added no accepted results on the 18 rows and was removed.
+
+| CAD row | Requested | Before | After | Minimum scaled | Minimum corner | Maximum input error before and after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 322 | 1,028 | 934 | 0.266553 | 0.268235 | 0.259553 to 0.879209 |
+| 5 | 92 | 1,516 | 1,372 | 0.009570 | 0.011693 | 0.076596 to 0.517752 |
+| 9 | 291 | 1,412 | 1,372 | 0.286192 | 0.283649 | 0.095875 to 0.779102 |
+
+Rows 3 and 9 cleared both Jacobian warnings. Row 5 still has poor
+elements. The other 15 rows matched their previous mesh hashes.
+Across 18 inputs, ten size warnings, eight scaled Jacobian warnings,
+seven corner warnings and nine skew warnings remain. The largest
+source errors on the three changed rows coincide with crease errors.
+The pitch increase costs feature fidelity even though the measured
+distances stay within the existing limits.
+
+The final strict Release executable reproduced the scan and CAD
+measurements above. All 960 generated cases matched the pre-retry
+baseline byte for byte with timing off. The focused strict C11 suite
+passed 27/27, including the closed shell and open boundary tests.

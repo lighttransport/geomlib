@@ -356,3 +356,25 @@ minimum corner Jacobian of at least 0.8 and mean angle deviation at most
 targets use the median wall time and the largest of the five process
 peaks. The stretch limits are 35 seconds and 400 MiB. The research limits
 are 20 seconds and 256 MiB.
+
+### Checks for difficult direct solves
+
+Use `--off-stdin --distance` for these comparisons. Keep the original
+triangle order and use `FQ_PROFILE=1` to distinguish a proxy from a
+full-resolution solve. Set `FQ_DEBUG=1` to inspect the cone counts.
+
+- On a well-resolved genus-one surface, an extracted grid covering less
+  than half the source area triggers a retry with seven positive and
+  seven negative cones. A small periodic grid can lose area to chords.
+  The retry needs a target of at least 112 quads.
+- Large closed field results with moderate corner distortion can receive
+  additional ridge fitting. This uses the ordinary direct quality checks.
+  Report the six sampled distances independently. Passing direct validation
+  does not imply the stronger shape guarantees required of a proxy.
+- For large sheets with multiple holes, a boundary-preserving pairing
+  trial precedes the lattice search. Check the loop count, retained corners,
+  boundary gap, area coverage, Euler characteristic, density and shape.
+- For overlapping STL triangles, report both the raw topology and the
+  topology after removing redundant coincident faces. An unmatched extra
+  copy can change the Euler characteristic of the raw triangle soup.
+  Keep size and Jacobian warnings visible even if the mesh validates.

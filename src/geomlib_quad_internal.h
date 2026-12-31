@@ -289,6 +289,9 @@ int geomlib_fq_wrapped(const geomlib_trimesh *cut, const double *uv, size_t *cou
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
                       const int *dof, const double *off, double *uv, size_t *folds);
 
+/* Resolve repeated coincident triangles before component extraction. */
+int geomlib_fq_repair_stacks(geomlib_trimesh *mesh);
+
 /* Quads of one connected part with a boundary. A part that is not an oriented manifold
  * gets the result of the pairing method. */
 int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,

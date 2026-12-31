@@ -465,7 +465,8 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     }
     rc = geomlib_qm_copy_trimesh(input, &work);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    geomlib_remove_duplicate_faces(&work);
+    rc = geomlib_fq_repair_stacks(&work);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     geomlib_orient_consistently(&work);
     geomlib_remove_isolated_vertices(&work);
     if (work.triangle_count == 0) { rc = GEOMLIB_MESH_ERROR_INVALID; goto done; }

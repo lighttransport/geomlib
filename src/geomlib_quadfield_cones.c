@@ -312,8 +312,6 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
         total += cones[v];
         if (cones[v] == 0) continue;
         if (cones[v] != 1 && cones[v] != -1) return GEOMLIB_MESH_SUCCESS;
-        if (sign != 0.0 && sign != cones[v]) return GEOMLIB_MESH_SUCCESS;
-        sign = cones[v];
         ++j;
     }
     if (j != ncone || (total & 3) != 0) return GEOMLIB_MESH_SUCCESS;
@@ -349,24 +347,28 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
         rc = cones_loops(m, w, u, &s, nloop, base, h);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
-    for (sweep = 0; sweep < 40 && moved; ++sweep) {
+    for (sweep = 0; sweep < (total ? 40 : 10) && moved; ++sweep) {
         /* First the spread of the cones, then more and more the loops. */
         double loops = nloop ? fmin(100.0, 1.0 * pow(2.0, sweep)) : 0.0;
         moved = loops > 0.0 && loops < 100.0;
         for (j = 0; j < ncone; ++j) {
+            /* Opposite charges reverse the interaction energy. Keep each
+             * charge attached to its moving vertex throughout the sweep. */
             size_t best = at[j];
+            sign = cones[at[j]];
             double e0, eb;
             for (v = 0; v < V; ++v) pot[v] = -sign * q * u[v];
             for (i = 0; i < ncone; ++i) {
                 const double *gi = g + i * V;
                 if (i == j) continue;
-                for (v = 0; v < V; ++v) pot[v] += q * q * gi[v];
+                double interaction = sign * cones[at[i]] * q * q;
+                for (v = 0; v < V; ++v) pot[v] += interaction * gi[v];
             }
             for (i = 0; i < nloop; ++i) {
                 const double *hi = h + i * V;
                 double r = base[i];
                 size_t c;
-                for (c = 0; c < ncone; ++c) if (c != j) r -= sign * hi[at[c]];
+                for (c = 0; c < ncone; ++c) if (c != j) r -= cones[at[c]] * hi[at[c]];
                 for (v = 0; v < V; ++v) {
                     double d = r - sign * hi[v];
                     d -= floor(d + 0.5);
@@ -377,6 +379,8 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
             e0 = eb = pot[at[j]];
             for (v = 0; v < V; ++v) if (pot[v] < eb - 1e-9) { eb = pot[v]; best = v; }
             if (best == at[j] || !(eb < e0 - 1e-6)) continue;
+            cones[at[j]] = 0;
+            cones[best] = (int32_t)sign;
             at[j] = (uint32_t)best;
             moved = 1;
             for (v = 0; v < V; ++v) rhs[v] = -1.0 / (double)V;
@@ -385,8 +389,6 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
             if (rc != GEOMLIB_MESH_SUCCESS) goto done;
         }
     }
-    memset(cones, 0, V * sizeof(int32_t));
-    for (j = 0; j < ncone; ++j) cones[at[j]] = (int32_t)sign;
     /* The closed lattice needs one more solve with this exact matrix.
      * If the optional buffer is unavailable it can still factor afresh. */
     *potential = (double *)malloc(V * sizeof(double));
@@ -401,7 +403,7 @@ int geomlib_fq_place_cones(const geomlib_trimesh *m, int32_t *cones, size_t ncon
         fprintf(stderr, "; loop turns off by");
         for (i = 0; i < nloop; ++i) {
             double r = base[i];
-            for (j = 0; j < ncone; ++j) r -= sign * h[i * V + at[j]];
+            for (j = 0; j < ncone; ++j) r -= cones[at[j]] * h[i * V + at[j]];
             fprintf(stderr, " %.3f", r - floor(r + 0.5));
         }
         fprintf(stderr, "\n");
