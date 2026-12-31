@@ -37,6 +37,7 @@
 #include "geomlib_healing.h"
 #include "geomlib_remeshing.h"
 #include "geomlib_parameterization.h"
+#include "geomlib_slim.h"
 #include "geomlib_curvature.h"
 #include "geomlib_geodesic.h"
 #include "geomlib_decimation.h"

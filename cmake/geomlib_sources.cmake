@@ -18,6 +18,7 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_healing.c
     ${GEOMLIB_ROOT}/src/geomlib_remeshing.c
     ${GEOMLIB_ROOT}/src/geomlib_parameterization.c
+    ${GEOMLIB_ROOT}/src/geomlib_slim.c
     ${GEOMLIB_ROOT}/src/geomlib_curvature.c
     ${GEOMLIB_ROOT}/src/geomlib_geodesic.c
     ${GEOMLIB_ROOT}/src/geomlib_decimation.c

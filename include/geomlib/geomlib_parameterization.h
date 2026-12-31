@@ -32,7 +32,9 @@ extern "C" {
 typedef enum geomlib_param_method {
     GEOMLIB_PARAM_LSCM,        /* Least Squares Conformal Maps (angle-preserving) */
     GEOMLIB_PARAM_HARMONIC,    /* Harmonic/Tutte (guaranteed bijective) */
-    GEOMLIB_PARAM_ARAP         /* As-Rigid-As-Possible (shape-preserving, future) */
+    GEOMLIB_PARAM_ARAP,        /* As-Rigid-As-Possible with a pinned boundary */
+    GEOMLIB_PARAM_SLIM         /* Low distortion, free boundary, no folds. Disks only.
+                                * See geomlib_slim.h */
 } geomlib_param_method;
 
 /* Boundary shape for parameterization */

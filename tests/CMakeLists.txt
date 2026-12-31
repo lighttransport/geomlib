@@ -91,6 +91,10 @@ add_executable(test_curvature test_curvature.cpp)
 target_link_libraries(test_curvature PRIVATE geomlib)
 add_test(NAME test_curvature COMMAND test_curvature)
 
+add_executable(test_slim test_slim.cpp)
+target_link_libraries(test_slim PRIVATE geomlib)
+add_test(NAME test_slim COMMAND test_slim)
+
 add_executable(test_atlas test_atlas.cpp)
 target_link_libraries(test_atlas PRIVATE geomlib)
 add_test(NAME test_atlas COMMAND test_atlas)

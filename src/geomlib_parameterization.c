@@ -14,6 +14,7 @@
  */
 
 #include "geomlib/geomlib_parameterization.h"
+#include "geomlib/geomlib_slim.h"
 #include "geomlib/geomlib_healing.h"
 #include "geomlib/geomlib_sparse.h"
 #include "geomlib_sparse_chol.h"
@@ -819,12 +820,16 @@ int geomlib_parameterize(const geomlib_trimesh *mesh,
             rc = geomlib_parameterize_arap(mesh, params->boundary,
                                            params->max_iterations, uvs);
             break;
+        case GEOMLIB_PARAM_SLIM:
+            rc = geomlib_parameterize_slim(mesh, NULL, uvs, NULL);
+            break;
         default:
             return GEOMLIB_MESH_ERROR_INVALID;
     }
     if (rc == GEOMLIB_MESH_SUCCESS && params->normalize_uvs)
-        normalize_uvs(uvs, params->method == GEOMLIB_PARAM_LSCM &&
-                           params->boundary == GEOMLIB_BOUNDARY_NATURAL);
+        normalize_uvs(uvs, params->method == GEOMLIB_PARAM_SLIM ||
+                           (params->method == GEOMLIB_PARAM_LSCM &&
+                            params->boundary == GEOMLIB_BOUNDARY_NATURAL));
     return rc;
 }
 
