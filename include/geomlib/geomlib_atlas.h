@@ -19,14 +19,18 @@ typedef enum geomlib_atlas_segmentation {
     GEOMLIB_ATLAS_SEG_PLANARITY,      /* Nearly flat charts: see
                                        * geomlib_atlas_segment_mesh */
     GEOMLIB_ATLAS_SEG_NORMAL_CLUSTER, /* Segment by normal clustering */
-    GEOMLIB_ATLAS_SEG_DISTORTION      /* Segment by parameterization distortion */
+    GEOMLIB_ATLAS_SEG_DISTORTION,     /* Segment by triangle shape: see
+                                       * geomlib_atlas_segment_mesh */
+    GEOMLIB_ATLAS_SEG_MERGE           /* Few charts of limited stretch. Suits noisy meshes. */
 } geomlib_atlas_segmentation;
 
 /* Chart packing methods */
 typedef enum geomlib_atlas_packing {
     GEOMLIB_ATLAS_PACK_SHELF,         /* Shelf packing (bottom-left) */
     GEOMLIB_ATLAS_PACK_MAXRECTS,      /* MaxRects rectangle packing */
-    GEOMLIB_ATLAS_PACK_GUILLOTINE     /* Guillotine packing */
+    GEOMLIB_ATLAS_PACK_GUILLOTINE,    /* Guillotine packing */
+    GEOMLIB_ATLAS_PACK_BITMAP         /* Chart shapes on a texel grid, with padding in
+                                       * texels and several pages */
 } geomlib_atlas_packing;
 
 /* Chart structure */
@@ -44,19 +48,25 @@ typedef struct geomlib_atlas_chart {
     /* Placement in atlas */
     geomlib_vec2 atlas_offset;
     geomlib_vec2 atlas_scale;
+    uint32_t page;                    /* BITMAP: page of the chart. The final u runs from
+                                       * page to page + 1 (as in UDIM rows). */
 } geomlib_atlas_chart;
 
 /* Atlas generation parameters */
 typedef struct geomlib_atlas_params {
     geomlib_atlas_segmentation segmentation;
     geomlib_atlas_packing packing;
-    geomlib_param_method parameterization;  /* LSCM or Harmonic. LSCM charts
+    geomlib_param_method parameterization;  /* LSCM, Harmonic or SLIM. LSCM charts
                                              * that fold or overlap themselves
-                                             * use the harmonic map instead. */
+                                             * use the harmonic map instead. SLIM
+                                             * splits charts that overlap, are no
+                                             * disk or stretch too much. */
 
     /* Segmentation parameters */
     float normal_threshold;           /* Normal angle threshold (degrees) */
-    float distortion_threshold;       /* Max stretch ratio for chart */
+    float distortion_threshold;       /* Max stretch ratio for chart. With SLIM: 99% of the
+                                       * area of a chart must stay below it (largest of the
+                                       * stretch and the inverse shrinkage; <= 1 = no limit) */
 
     /* Packing parameters */
     float gutter_width;               /* Space between charts (in atlas units) */
@@ -65,6 +75,18 @@ typedef struct geomlib_atlas_params {
 
     /* Quality parameters */
     bool optimize_rotation;           /* Rotate charts for better packing */
+
+    /* MERGE segmentation */
+    float crease_angle;               /* Do not merge charts whose common border is sharper
+                                       * than this on average (degrees, <= 0 = off) */
+    const uint32_t *face_labels;      /* Optional label per triangle: charts never cross from
+                                       * one label to another. Not copied. */
+
+    /* BITMAP packing */
+    uint32_t texture_size;            /* Texels per side, 16 to 65536 (0 = 1024) */
+    uint32_t padding_pixels;          /* Free texels between charts, at least */
+    uint32_t max_pages;               /* 0 = 1, at most 1024 */
+    float texels_per_unit;            /* Texels per unit of length (0 = as many as fit) */
 } geomlib_atlas_params;
 
 /* Atlas generation result */
@@ -82,6 +104,11 @@ typedef struct geomlib_atlas {
     float max_stretch;                /* Maximum stretch ratio */
 
     size_t chart_capacity;            /* Charts that fit in `charts` */
+
+    /* Set by BITMAP packing, else 0 */
+    uint32_t page_count;
+    uint32_t texture_size;
+    float texels_per_unit;
 } geomlib_atlas;
 
 /* Default atlas parameters */
@@ -114,6 +141,10 @@ int geomlib_generate_atlas(
  * - DISTORTION: triangles connected by shared edges whose edge length ratio
  *   is within a factor of that of the first triangle of the chart. Every chart
  *   passes each directed edge at most once, so it has a boundary and can unfold.
+ * - MERGE: disks grown within normal_threshold of their mean normal, with noise in the
+ *   normals smoothed out, then joined smallest first while the joined chart is a disk and
+ *   unfolds within distortion_threshold. Takes trial maps, so it is much slower. Use with
+ *   GEOMLIB_PARAM_SLIM. Weld the mesh first: charts end at edges that are not shared.
  * Returns GEOMLIB_MESH_ERROR_INVALID if an index is out of range. */
 int geomlib_atlas_segment_mesh(
     const geomlib_trimesh *mesh,
@@ -121,14 +152,26 @@ int geomlib_atlas_segment_mesh(
     geomlib_atlas *atlas
 );
 
-/* Parameterize all charts */
+/* Parameterize all charts. SLIM may split charts (without a stretch limit here). */
 int geomlib_atlas_parameterize_charts(
     const geomlib_trimesh *mesh,
     geomlib_atlas *atlas,
     geomlib_param_method method
 );
 
-/* Pack charts into the unit square. All charts get the same atlas_scale. Gutters
+/* Defaults for meshes that are generated or scanned: MERGE, SLIM and BITMAP with 4 texels
+ * of padding. */
+geomlib_atlas_params geomlib_atlas_params_quality(void);
+
+/* Pack charts for BITMAP packing, which needs the mesh for the shapes. Fails with
+ * GEOMLIB_MESH_ERROR_INVALID when the charts do not fit into max_pages. */
+int geomlib_atlas_pack_charts_bitmap(
+    const geomlib_trimesh *mesh,
+    geomlib_atlas *atlas,
+    const geomlib_atlas_params *params
+);
+
+/* Pack charts into the unit square. BITMAP is an error here: see above. All charts get the same atlas_scale. Gutters
  * become narrower than gutter_width when there are too many charts for it. */
 int geomlib_atlas_pack_charts(
     geomlib_atlas *atlas,

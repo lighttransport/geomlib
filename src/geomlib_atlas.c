@@ -4,6 +4,9 @@
 
 #include "geomlib/geomlib_atlas.h"
 #include "geomlib/geomlib_healing.h"
+#include "geomlib/geomlib_parallel.h"
+#include "geomlib/geomlib_slim.h"
+#include "geomlib_atlas_internal.h"
 #include "geomlib_corners.h"
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +20,7 @@
 /* Default parameters */
 geomlib_atlas_params geomlib_atlas_params_default(void) {
     geomlib_atlas_params params;
+    memset(&params, 0, sizeof(params));
     params.segmentation = GEOMLIB_ATLAS_SEG_AUTO;
     params.packing = GEOMLIB_ATLAS_PACK_SHELF;
     params.parameterization = GEOMLIB_PARAM_LSCM;
@@ -28,12 +32,26 @@ geomlib_atlas_params geomlib_atlas_params_default(void) {
     params.normalize_charts = true;
     params.optimize_rotation = true;
 
+    params.crease_angle = 75.0f;
+    params.texture_size = 1024;
+    params.padding_pixels = 4;
+    params.max_pages = 1;
+
+    return params;
+}
+
+geomlib_atlas_params geomlib_atlas_params_quality(void) {
+    geomlib_atlas_params params = geomlib_atlas_params_default();
+    params.segmentation = GEOMLIB_ATLAS_SEG_MERGE;
+    params.packing = GEOMLIB_ATLAS_PACK_BITMAP;
+    params.parameterization = GEOMLIB_PARAM_SLIM;
     return params;
 }
 
 /* Create atlas */
 geomlib_atlas geomlib_atlas_create(size_t max_charts) {
     geomlib_atlas atlas;
+    memset(&atlas, 0, sizeof(atlas));
     atlas.charts = max_charts ? calloc(max_charts, sizeof(geomlib_atlas_chart)) : NULL;
     atlas.chart_capacity = atlas.charts ? max_charts : 0;
     atlas.chart_count = 0;
@@ -87,7 +105,7 @@ static void clear_charts(geomlib_atlas *atlas)
 }
 
 /* Append a chart holding a copy of `triangles`, growing the array when full. */
-static int add_chart(geomlib_atlas *atlas, const uint32_t *triangles, size_t count)
+int geomlib_atlas_add_chart(geomlib_atlas *atlas, const uint32_t *triangles, size_t count)
 {
     geomlib_atlas_chart *chart;
     if (!atlas->charts || atlas->chart_count >= atlas->chart_capacity) {
@@ -296,7 +314,7 @@ static int grow_charts(const geomlib_trimesh *mesh, geomlib_atlas *atlas,
             if (stacked - first > 1)
                 qsort(stack + first, stacked - first, sizeof(*stack), compare_uint32);
         }
-        rc = add_chart(atlas, members, member_count);
+        rc = geomlib_atlas_add_chart(atlas, members, member_count);
     }
 
     free(assigned);
@@ -359,14 +377,138 @@ static double uv_cross(geomlib_vec2 a, geomlib_vec2 b, geomlib_vec2 c)
     return ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
 }
 
+/* The edges with a single triangle; the caller frees them. */
+static int find_boundary(const geomlib_trimesh *chart, chart_edge **result, size_t *count)
+{
+    size_t n = chart->triangle_count * 3, boundary = 0;
+    chart_edge *edges = (chart_edge *)malloc((n + 1) * sizeof(*edges));
+    if (!edges) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t a = chart->indices[i], b = chart->indices[i - i % 3 + (i + 1) % 3];
+        edges[i] = a < b ? (chart_edge){a, b} : (chart_edge){b, a};
+    }
+    qsort(edges, n, sizeof(*edges), compare_chart_edges);
+    for (size_t i = 0, j; i < n; i = j) {
+        for (j = i + 1; j < n && !compare_chart_edges(&edges[i], &edges[j]); ++j) {}
+        if (j - i == 1) edges[boundary++] = edges[i];
+    }
+    *result = edges;
+    *count = boundary;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Whether any two boundary edges cross. With `marks` all their ends are marked, without
+ * the search ends at the first. `segments` has room for all edges. */
+static bool find_crossings(const chart_edge *edges, size_t count, const geomlib_vec2 *uvs,
+                           uv_segment *segments, uint8_t *marks)
+{
+    bool found = false;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t a = edges[i].a, b = edges[i].b;
+        if (uvs[a].x > uvs[b].x) { uint32_t t = a; a = b; b = t; }
+        segments[i] = (uv_segment){uvs[a], uvs[b], a, b};
+    }
+    qsort(segments, count, sizeof(*segments), compare_segments);
+    for (size_t i = 0; i < count; ++i) {
+        const uv_segment *s = &segments[i];
+        for (size_t j = i + 1; j < count && segments[j].p.x <= s->q.x; ++j) {
+            const uv_segment *r = &segments[j];
+            if (s->a == r->a || s->a == r->b || s->b == r->a || s->b == r->b) continue;
+            if (uv_cross(s->p, s->q, r->p) * uv_cross(s->p, s->q, r->q) < 0.0 &&
+                uv_cross(r->p, r->q, s->p) * uv_cross(r->p, r->q, s->q) < 0.0) {
+                if (!marks) return true;
+                marks[s->a] = marks[s->b] = marks[r->a] = marks[r->b] = 1;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+/* Whether no two boundary edges cross in the UVs. */
+static int check_boundary(const geomlib_trimesh *chart, const geomlib_vec2 *uvs, bool *injective)
+{
+    size_t count;
+    chart_edge *edges;
+    uv_segment *segments;
+    int rc = find_boundary(chart, &edges, &count);
+    *injective = false;
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    segments = (uv_segment *)malloc((count + 1) * sizeof(*segments));
+    if (segments) *injective = !find_crossings(edges, count, uvs, segments, NULL);
+    else rc = GEOMLIB_MESH_ERROR_MEMORY;
+    free(edges);
+    free(segments);
+    return rc;
+}
+
+/* Move a vertex towards the middle of its neighbors, unless that folds a triangle. */
+static void pull_in(const geomlib_trimesh *chart, const uint32_t *start, const uint32_t *corner,
+                    uint32_t v, geomlib_vec2 *uvs)
+{
+    double x = 0.0, y = 0.0, n = 2.0 * (start[v + 1] - start[v]);
+    geomlib_vec2 old = uvs[v];
+    for (uint32_t i = start[v]; i < start[v + 1]; ++i)
+        for (uint32_t k = 1; k < 3; ++k) {
+            geomlib_vec2 u = uvs[chart->indices[corner[i] - corner[i] % 3 + (corner[i] + k) % 3]];
+            x += u.x / n;
+            y += u.y / n;
+        }
+    for (double step = 0.5; step > 0.05; step *= 0.5) {
+        bool good = true;
+        uvs[v] = (geomlib_vec2){(float)(old.x + step * (x - old.x)), (float)(old.y + step * (y - old.y))};
+        for (uint32_t i = start[v]; i < start[v + 1] && good; ++i) {
+            const uint32_t *t = &chart->indices[corner[i] - corner[i] % 3];
+            good = uv_cross(uvs[t[0]], uvs[t[1]], uvs[t[2]]) > 0.0;
+        }
+        if (good) return;
+    }
+    uvs[v] = old;
+}
+
+/* Teeth on the two sides of a gap often touch once a chart is flat. Pull their tips in. */
+static int part_boundary(const geomlib_trimesh *chart, geomlib_vec2 *uvs, bool *ok)
+{
+    size_t nv = chart->vertex_count, nc = 3 * chart->triangle_count, count;
+    chart_edge *edges;
+    uv_segment *segments = NULL;
+    uint8_t *marks = NULL;
+    uint32_t *start = NULL, *corner = NULL;
+    int rc = find_boundary(chart, &edges, &count);
+    *ok = false;
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    segments = (uv_segment *)malloc((count + 1) * sizeof(*segments));
+    marks = (uint8_t *)calloc(nv, 1);
+    if (!segments || !marks) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    if (!find_crossings(edges, count, uvs, segments, NULL)) { *ok = true; goto done; }
+    start = (uint32_t *)calloc(nv + 1, sizeof(uint32_t));
+    corner = (uint32_t *)malloc(nc * sizeof(uint32_t));
+    if (!start || !corner) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    for (size_t c = 0; c < nc; ++c) start[chart->indices[c] + 1]++;
+    for (size_t v = 0; v < nv; ++v) start[v + 1] += start[v];
+    for (size_t c = 0; c < nc; ++c) corner[start[chart->indices[c]]++] = (uint32_t)c;
+    for (size_t v = nv; v > 0; --v) start[v] = start[v - 1];
+    start[0] = 0;
+    for (int round = 0; round < 30; ++round) {
+        size_t marked = 0;
+        if (!find_crossings(edges, count, uvs, segments, marks)) { *ok = true; break; }
+        for (size_t v = 0; v < nv; ++v) marked += marks[v];
+        if (marked > 32 && marked > count / 10) break; /* large parts lie over each other */
+        for (uint32_t v = 0; v < nv; ++v) {
+            if (marks[v]) pull_in(chart, start, corner, v, uvs);
+            marks[v] = 0;
+        }
+    }
+done:
+    free(edges); free(segments); free(marks); free(start); free(corner);
+    return rc;
+}
+
 /* Whether the UVs neither fold over nor let the chart overlap itself: all
  * triangles face the same way and no two boundary edges cross. */
 static int check_injective(const geomlib_trimesh *chart, const geomlib_vec2 *uvs, bool *injective)
 {
-    size_t n = chart->triangle_count * 3, boundary = 0;
     bool positive = false, negative = false;
-    chart_edge *edges;
-    uv_segment *segments;
 
     *injective = false;
     for (size_t t = 0; t < chart->triangle_count; ++t) {
@@ -377,104 +519,197 @@ static int check_injective(const geomlib_trimesh *chart, const geomlib_vec2 *uvs
         else if (area < -1e-9) negative = true; /* ignore slivers */
     }
     if (positive == negative) return GEOMLIB_MESH_SUCCESS;
+    return check_boundary(chart, uvs, injective);
+}
 
-    edges = (chart_edge *)malloc((n + 1) * sizeof(*edges));
-    segments = (uv_segment *)malloc((n + 1) * sizeof(*segments));
-    if (!edges || !segments) {
-        free(edges);
-        free(segments);
-        return GEOMLIB_MESH_ERROR_MEMORY;
+typedef struct { double stretch, area; } face_stretch;
+
+static int compare_stretch(const void *pa, const void *pb)
+{
+    double x = ((const face_stretch *)pa)->stretch, y = ((const face_stretch *)pb)->stretch;
+    return x < y ? -1 : x > y;
+}
+
+/* The stretch that 99% of the area stays below, for UVs in the units of the surface. */
+static int measure_stretch(const geomlib_trimesh *chart, const geomlib_vec2 *uvs, double *result)
+{
+    face_stretch *faces = (face_stretch *)malloc(chart->triangle_count * sizeof(*faces));
+    double total = 0.0, seen = 0.0;
+    size_t n = 0;
+    if (!faces) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t t = 0; t < chart->triangle_count; ++t) {
+        const uint32_t *v = &chart->indices[t * 3];
+        geomlib_vec3 e1 = geomlib_vec3_sub(chart->vertices[v[1]], chart->vertices[v[0]]);
+        geomlib_vec3 e2 = geomlib_vec3_sub(chart->vertices[v[2]], chart->vertices[v[0]]);
+        double l = geomlib_vec3_length(e1), h, x, a, b, c, d, sum, det, big;
+        double area = 0.5 * geomlib_vec3_length(geomlib_vec3_cross(e1, e2));
+        if (!(area > 0.0) || !(l > 0.0)) continue;
+        x = geomlib_vec3_dot(e1, e2) / l;
+        h = 2.0 * area / l;
+        a = ((double)uvs[v[1]].x - uvs[v[0]].x) / l;
+        c = ((double)uvs[v[1]].y - uvs[v[0]].y) / l;
+        b = ((double)uvs[v[2]].x - uvs[v[0]].x - a * x) / h;
+        d = ((double)uvs[v[2]].y - uvs[v[0]].y - c * x) / h;
+        det = fabs(a * d - b * c);
+        sum = a * a + b * b + c * c + d * d;
+        big = 0.5 * (sqrt(sum + 2.0 * det) + sqrt(fmax(sum - 2.0 * det, 0.0)));
+        faces[n].stretch = det > 0.0 ? fmax(big, big / det) : INFINITY;
+        faces[n++].area = area;
+        total += area;
     }
-    for (size_t i = 0; i < n; ++i) {
-        uint32_t a = chart->indices[i], b = chart->indices[i - i % 3 + (i + 1) % 3];
-        edges[i] = a < b ? (chart_edge){a, b} : (chart_edge){b, a};
+    qsort(faces, n, sizeof(*faces), compare_stretch);
+    *result = 1.0;
+    for (size_t i = 0; i < n && seen < 0.99 * total; ++i) {
+        *result = faces[i].stretch;
+        seen += faces[i].area;
     }
-    qsort(edges, n, sizeof(*edges), compare_chart_edges);
-    for (size_t i = 0, j; i < n; i = j) {
-        for (j = i + 1; j < n && !compare_chart_edges(&edges[i], &edges[j]); ++j) {}
-        if (j - i == 1) {
-            uint32_t a = edges[i].a, b = edges[i].b;
-            if (uvs[a].x > uvs[b].x) { uint32_t t = a; a = b; b = t; }
-            segments[boundary++] = (uv_segment){uvs[a], uvs[b], a, b};
-        }
-    }
-    qsort(segments, boundary, sizeof(*segments), compare_segments);
-    *injective = true;
-    for (size_t i = 0; i < boundary && *injective; ++i) {
-        const uv_segment *s = &segments[i];
-        for (size_t j = i + 1; j < boundary && segments[j].p.x <= s->q.x; ++j) {
-            const uv_segment *r = &segments[j];
-            if (s->a == r->a || s->a == r->b || s->b == r->a || s->b == r->b) continue;
-            if (uv_cross(s->p, s->q, r->p) * uv_cross(s->p, s->q, r->q) < 0.0 &&
-                uv_cross(r->p, r->q, s->p) * uv_cross(r->p, r->q, s->q) < 0.0) {
-                *injective = false;
-                break;
-            }
-        }
-    }
-    free(edges);
-    free(segments);
+    free(faces);
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* The faces as a mesh of their own, with the vertices in the order of the mesh. `local`
+ * has an entry per mesh vertex, UINT32_MAX before and after the call. */
+static int extract_chart(const geomlib_trimesh *mesh, const uint32_t *faces, size_t count,
+                         uint32_t *local, geomlib_trimesh *chart, uint32_t **map_out)
+{
+    size_t n = 0;
+    uint32_t *map, *shrunk;
+    int rc;
+    *map_out = NULL;
+    if (count > SIZE_MAX / (3 * sizeof(uint32_t)) - 1) return GEOMLIB_MESH_ERROR_MEMORY;
+    map = malloc((count * 3 + 1) * sizeof(uint32_t));
+    if (!map) return GEOMLIB_MESH_ERROR_MEMORY;
+    for (size_t i = 0; i < count * 3; i++) {
+        uint32_t v = mesh->indices[(size_t)faces[i / 3] * 3 + i % 3];
+        if (local[v] != UINT32_MAX) continue;
+        local[v] = 0;
+        map[n++] = v;
+    }
+    qsort(map, n, sizeof(*map), compare_uint32);
+    for (size_t i = 0; i < n; i++) local[map[i]] = (uint32_t)i;
+    shrunk = realloc(map, (n + 1) * sizeof(uint32_t));
+    if (shrunk) map = shrunk;
+    rc = geomlib_trimesh_init(chart, n, count);
+    for (size_t i = 0; i < n && rc == GEOMLIB_MESH_SUCCESS; i++)
+        rc = geomlib_trimesh_add_vertex(chart, mesh->vertices[map[i]], NULL, NULL);
+    for (size_t t = 0; t < count && rc == GEOMLIB_MESH_SUCCESS; t++) {
+        const uint32_t *v = &mesh->indices[(size_t)faces[t] * 3];
+        rc = geomlib_trimesh_add_triangle(chart, local[v[0]], local[v[1]], local[v[2]]);
+    }
+    for (size_t i = 0; i < n; i++) local[map[i]] = UINT32_MAX;
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        geomlib_trimesh_free(chart);
+        free(map);
+        return rc;
+    }
+    *map_out = map;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Unfold a chart with SLIM. `ok` is false when it is no disk, overlaps itself or
+ * stretches too much; a single triangle is always fine. */
+static int flatten_slim(const geomlib_trimesh *chart, double max_stretch, bool trial,
+                        geomlib_uv_coords *uv, bool *ok)
+{
+    geomlib_slim_params params = geomlib_slim_params_default();
+    geomlib_slim_stats stats;
+    double stretch = 0.0;
+    int rc, iterations = trial ? 12 : 30;
+    *ok = false;
+    if (chart->triangle_count == 1) {
+        /* Also for triangles without an area, which have no disk to map */
+        const uint32_t *v = chart->indices;
+        geomlib_vec3 e1 = geomlib_vec3_sub(chart->vertices[v[1]], chart->vertices[v[0]]);
+        geomlib_vec3 e2 = geomlib_vec3_sub(chart->vertices[v[2]], chart->vertices[v[0]]);
+        float l = geomlib_vec3_length(e1);
+        float h = geomlib_vec3_length(geomlib_vec3_cross(e1, e2));
+        uv->uvs[v[0]] = (geomlib_vec2){0, 0};
+        uv->uvs[v[2]] = l > 0.0f ? (geomlib_vec2){geomlib_vec3_dot(e1, e2) / l, h / l}
+                                 : (geomlib_vec2){geomlib_vec3_length(e2), 0};
+        uv->uvs[v[1]] = (geomlib_vec2){l, 0};
+        for (size_t i = 0; i < chart->vertex_count; ++i)
+            if (!isfinite(uv->uvs[i].x) || !isfinite(uv->uvs[i].y)) uv->uvs[i] = (geomlib_vec2){0, 0};
+        *ok = true;
+        return GEOMLIB_MESH_SUCCESS;
+    }
+    /* The conformal map is close where it does not fold; else start from a circle. */
+    rc = geomlib_parameterize_lscm_free(chart, UINT32_MAX, UINT32_MAX, uv);
+    if (rc == GEOMLIB_MESH_ERROR_MEMORY) return rc;
+    params.use_initial = rc == GEOMLIB_MESH_SUCCESS;
+    for (int done = 0; done < iterations;) {
+        params.max_iterations = trial ? 3 : iterations;
+        rc = geomlib_parameterize_slim(chart, &params, uv, &stats);
+        if (rc != GEOMLIB_MESH_SUCCESS)
+            return rc == GEOMLIB_MESH_ERROR_MEMORY ? rc : GEOMLIB_MESH_SUCCESS;
+        if (stats.flipped) return GEOMLIB_MESH_SUCCESS;
+        done += params.max_iterations;
+        /* A trial only asks whether the limit can be met: more steps do not hurt later. */
+        if (max_stretch > 1.0) {
+            rc = measure_stretch(chart, uv->uvs, &stretch);
+            if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+        }
+        if (stretch <= max_stretch || stats.iterations < params.max_iterations) break;
+        params.use_initial = true;
+    }
+    if (max_stretch > 1.0 && !(stretch <= max_stretch)) return GEOMLIB_MESH_SUCCESS;
+    return part_boundary(chart, uv->uvs, ok);
+}
+
+int geomlib_atlas_can_flatten(const geomlib_trimesh *mesh, const uint32_t *faces, size_t count,
+                              float max_stretch, uint32_t *local, bool *ok)
+{
+    geomlib_trimesh chart;
+    geomlib_uv_coords uv;
+    uint32_t *map;
+    int rc = extract_chart(mesh, faces, count, local, &chart, &map);
+    *ok = false;
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    uv = geomlib_uv_coords_create(chart.vertex_count, 0);
+    /* Leave a margin: the final map runs longer and can stretch single parts a little more. */
+    rc = uv.uvs ? flatten_slim(&chart, max_stretch > 1.0f ? 1.0 + 0.9 * (max_stretch - 1.0) : 0.0, true, &uv, ok) : GEOMLIB_MESH_ERROR_MEMORY;
+    geomlib_uv_coords_free(&uv);
+    geomlib_trimesh_free(&chart);
+    free(map);
+    return rc;
+}
+
 /* Parameterize a single chart. `local` has an entry per mesh vertex, UINT32_MAX before
- * and after the call. */
+ * and after the call. With SLIM, `ok` tells whether the chart must be split. */
 static int parameterize_chart(
     const geomlib_trimesh *mesh,
     geomlib_atlas_chart *chart,
     geomlib_param_method method,
-    uint32_t *local
+    float max_stretch,
+    uint32_t *local,
+    bool *ok
 ) {
-    size_t vertex_count = 0;
+    size_t vertex_count;
     geomlib_trimesh chart_mesh;
-    uint32_t *map, *shrunk;
-    int result = GEOMLIB_MESH_SUCCESS;
+    int result;
 
+    *ok = true;
     free(chart->uvs);
     free(chart->vertex_map);
     chart->uvs = NULL;
     chart->vertex_map = NULL;
     chart->vertex_count = 0;
 
-    /* The vertices of the chart in the order of the mesh */
-    if (chart->triangle_count > SIZE_MAX / (3 * sizeof(uint32_t))) return GEOMLIB_MESH_ERROR_MEMORY;
-    map = malloc((chart->triangle_count * 3 + 1) * sizeof(uint32_t));
-    if (!map) return GEOMLIB_MESH_ERROR_MEMORY;
-    for (size_t i = 0; i < chart->triangle_count * 3; i++) {
-        uint32_t v = mesh->indices[(size_t)chart->triangles[i / 3] * 3 + i % 3];
-        if (local[v] != UINT32_MAX) continue;
-        local[v] = 0;
-        map[vertex_count++] = v;
-    }
-    qsort(map, vertex_count, sizeof(*map), compare_uint32);
-    for (size_t i = 0; i < vertex_count; i++) local[map[i]] = (uint32_t)i;
-    shrunk = realloc(map, (vertex_count + 1) * sizeof(uint32_t));
-    if (shrunk) map = shrunk;
-    chart->vertex_map = map;
-    chart->vertex_count = vertex_count;
-
-    /* Build chart mesh */
-    result = geomlib_trimesh_init(&chart_mesh, vertex_count, chart->triangle_count);
-    for (size_t i = 0; i < vertex_count && result == GEOMLIB_MESH_SUCCESS; i++)
-        result = geomlib_trimesh_add_vertex(&chart_mesh, mesh->vertices[chart->vertex_map[i]],
-                                            NULL, NULL);
-    for (size_t t = 0; t < chart->triangle_count && result == GEOMLIB_MESH_SUCCESS; t++) {
-        const uint32_t *v = &mesh->indices[(size_t)chart->triangles[t] * 3];
-        result = geomlib_trimesh_add_triangle(&chart_mesh, local[v[0]], local[v[1]], local[v[2]]);
-    }
-    for (size_t i = 0; i < vertex_count; i++) local[chart->vertex_map[i]] = UINT32_MAX;
-    if (result != GEOMLIB_MESH_SUCCESS) {
-        geomlib_trimesh_free(&chart_mesh);
-        return result;
-    }
+    result = extract_chart(mesh, chart->triangles, chart->triangle_count, local, &chart_mesh,
+                           &chart->vertex_map);
+    if (result != GEOMLIB_MESH_SUCCESS) return result;
+    vertex_count = chart->vertex_count = chart_mesh.vertex_count;
 
     /* Parameterize */
     geomlib_param_params uv_params = geomlib_param_params_default(method);
     geomlib_uv_coords uv_coords = geomlib_uv_coords_create(vertex_count,
                                                            chart->triangle_count);
 
-    result = uv_coords.uvs ? geomlib_parameterize(&chart_mesh, &uv_params, &uv_coords)
-                           : GEOMLIB_MESH_ERROR_MEMORY;
+    if (!uv_coords.uvs)
+        result = GEOMLIB_MESH_ERROR_MEMORY;
+    else if (method == GEOMLIB_PARAM_SLIM)
+        result = flatten_slim(&chart_mesh, max_stretch, false, &uv_coords, ok);
+    else
+        result = geomlib_parameterize(&chart_mesh, &uv_params, &uv_coords);
     if (method == GEOMLIB_PARAM_LSCM && result != GEOMLIB_MESH_ERROR_MEMORY) {
         bool injective = false;
         if (result == GEOMLIB_MESH_SUCCESS)
@@ -487,7 +722,7 @@ static int parameterize_chart(
         }
     }
 
-    if (result == GEOMLIB_MESH_SUCCESS) {
+    if (result == GEOMLIB_MESH_SUCCESS && *ok) {
         chart->uvs = uv_coords.uvs;
         uv_coords.uvs = NULL;
 
@@ -551,7 +786,7 @@ static int segment_as_one(const geomlib_trimesh *mesh, geomlib_atlas *atlas)
     if (!members) return GEOMLIB_MESH_ERROR_MEMORY;
     members[0] = 0;
     for (size_t i = 1; i < count; ++i) members[i] = (uint32_t)(count - i);
-    rc = add_chart(atlas, members, count);
+    rc = geomlib_atlas_add_chart(atlas, members, count);
     free(members);
     if (rc != GEOMLIB_MESH_SUCCESS) clear_charts(atlas);
     return rc;
@@ -578,11 +813,102 @@ int geomlib_atlas_segment_mesh(
             return segment_by_normals(mesh, params, true, atlas);
         case GEOMLIB_ATLAS_SEG_DISTORTION:
             return segment_by_distortion(mesh, params, atlas);
+        case GEOMLIB_ATLAS_SEG_MERGE:
+            return geomlib_atlas_segment_merge(mesh, params, atlas);
 
         default:
             /* Fallback: single chart */
             return segment_as_one(mesh, atlas);
     }
+}
+
+/* Replace chart c by at least two smaller ones: the first takes its place. */
+static int split_chart(geomlib_chart_graph *graph, geomlib_atlas *atlas, size_t c)
+{
+    geomlib_atlas_chart old = atlas->charts[c];
+    size_t first = atlas->chart_count;
+    int rc = geomlib_atlas_split_faces(graph, old.triangles, old.triangle_count, atlas);
+    if (atlas->chart_count > first) {
+        atlas->charts[c] = atlas->charts[--atlas->chart_count];
+        free(old.triangles);
+        free(old.uvs);
+        free(old.vertex_map);
+    }
+    return rc;
+}
+
+typedef struct {
+    const geomlib_trimesh *mesh;
+    geomlib_atlas *atlas;
+    geomlib_param_method method;
+    float max_stretch;
+    size_t first;
+    uint32_t **local;            /* per worker */
+    int *status;                 /* per chart from `first`: error code, or -1 to split */
+} flatten_job;
+
+static void flatten_range(size_t begin, size_t end, unsigned worker, void *user)
+{
+    flatten_job *job = (flatten_job *)user;
+    size_t nv = job->mesh->vertex_count;
+    uint32_t *local = job->local[worker];
+    if (!local) {
+        local = job->local[worker] = malloc((nv + 1) * sizeof(uint32_t));
+        if (local) memset(local, 0xff, nv * sizeof(uint32_t));
+    }
+    for (size_t i = begin; i < end; ++i) {
+        bool ok = true;
+        job->status[i] = !local ? GEOMLIB_MESH_ERROR_MEMORY :
+            parameterize_chart(job->mesh, &job->atlas->charts[job->first + i], job->method,
+                               job->max_stretch, local, &ok);
+        if (!ok && job->status[i] == GEOMLIB_MESH_SUCCESS) job->status[i] = -1;
+    }
+}
+
+#define FLATTEN_WORKERS 4
+
+static int parameterize_charts(
+    const geomlib_trimesh *mesh,
+    geomlib_atlas *atlas,
+    geomlib_param_method method,
+    float max_stretch
+) {
+    int result = GEOMLIB_MESH_SUCCESS;
+    geomlib_chart_graph graph;
+    bool have_graph = false;
+    uint32_t *local[FLATTEN_WORKERS] = {NULL};
+    size_t first = 0;
+    /* Pieces of split charts are appended or take the place of the chart, and are done in
+     * the next round. The result does not depend on the number of workers. */
+    while (first < atlas->chart_count && result == GEOMLIB_MESH_SUCCESS) {
+        size_t count = atlas->chart_count - first, bad = 0;
+        flatten_job job = {mesh, atlas, method, max_stretch, first, local, NULL};
+        job.status = (int *)malloc(count * sizeof(int));
+        if (!job.status) { result = GEOMLIB_MESH_ERROR_MEMORY; break; }
+        geomlib_parallel_for(count, 1, FLATTEN_WORKERS, flatten_range, &job);
+        for (size_t i = 0; i < count && result == GEOMLIB_MESH_SUCCESS; ++i)
+            if (job.status[i] > 0) result = job.status[i];
+        /* Good charts to the front */
+        for (size_t i = 0; i < count; ++i) {
+            geomlib_atlas_chart swap;
+            if (job.status[i] < 0) { bad++; continue; }
+            if (!bad) continue;
+            swap = atlas->charts[first + i];
+            memmove(&atlas->charts[first + i - bad + 1], &atlas->charts[first + i - bad], bad * sizeof(swap));
+            atlas->charts[first + i - bad] = swap;
+        }
+        free(job.status);
+        first += count - bad;
+        if (bad && !have_graph && result == GEOMLIB_MESH_SUCCESS) {
+            result = geomlib_chart_graph_init(&graph, mesh, NULL);
+            have_graph = result == GEOMLIB_MESH_SUCCESS;
+        }
+        for (size_t c = first; c < first + bad && result == GEOMLIB_MESH_SUCCESS; ++c)
+            result = split_chart(&graph, atlas, c);
+    }
+    if (have_graph) geomlib_chart_graph_free(&graph);
+    for (int i = 0; i < FLATTEN_WORKERS; ++i) free(local[i]);
+    return result;
 }
 
 /* Parameterize all charts */
@@ -592,15 +918,7 @@ int geomlib_atlas_parameterize_charts(
     geomlib_param_method method
 ) {
     if (!mesh || !atlas) return GEOMLIB_MESH_ERROR_INVALID;
-
-    int result = GEOMLIB_MESH_SUCCESS;
-    uint32_t *local = malloc((mesh->vertex_count + 1) * sizeof(uint32_t));
-    if (!local) return GEOMLIB_MESH_ERROR_MEMORY;
-    memset(local, 0xff, mesh->vertex_count * sizeof(uint32_t));
-    for (size_t c = 0; c < atlas->chart_count && result == GEOMLIB_MESH_SUCCESS; c++)
-        result = parameterize_chart(mesh, &atlas->charts[c], method, local);
-    free(local);
-    return result;
+    return parameterize_charts(mesh, atlas, method, 0.0f);
 }
 
 /* Rotate chart UVs to minimize bounding-box area (chart-local copy only). */
@@ -882,13 +1200,29 @@ int geomlib_atlas_pack_charts(
     geomlib_atlas *atlas,
     const geomlib_atlas_params *params
 ) {
-    if (!atlas || !params) return GEOMLIB_MESH_ERROR_INVALID;
+    if (!atlas || !params || params->packing == GEOMLIB_ATLAS_PACK_BITMAP)
+        return GEOMLIB_MESH_ERROR_INVALID;
 
     if (params->optimize_rotation) {
         for (size_t c = 0; c < atlas->chart_count; ++c)
             optimize_chart_rotation(&atlas->charts[c]);
     }
+    atlas->page_count = atlas->texture_size = 0;
+    atlas->texels_per_unit = 0.0f;
     return place_charts(atlas, params);
+}
+
+int geomlib_atlas_pack_charts_bitmap(
+    const geomlib_trimesh *mesh,
+    geomlib_atlas *atlas,
+    const geomlib_atlas_params *params
+) {
+    if (!mesh || !atlas || !params) return GEOMLIB_MESH_ERROR_INVALID;
+    if (params->optimize_rotation) {
+        for (size_t c = 0; c < atlas->chart_count; ++c)
+            optimize_chart_rotation(&atlas->charts[c]);
+    }
+    return geomlib_atlas_pack_bitmap(mesh, atlas, params);
 }
 
 /* A vertex holds one UV, so a vertex used by several charts gets a copy for
@@ -1066,6 +1400,8 @@ void geomlib_atlas_compute_stats(
                                         (uv1.y - uv0.y) * (uv2.x - uv0.x));
         }
     }
+    /* Bitmap packing nests shapes, so their boxes would count too much. */
+    if (atlas->page_count) atlas->coverage = (float)(100.0 * total_uv_area / atlas->page_count);
     double scale = 1.0;
     if (total_3d_area > 0.0 && total_uv_area > 0.0)
         scale = sqrt(total_uv_area / total_3d_area);
@@ -1138,7 +1474,8 @@ int geomlib_generate_atlas(
     if (result != GEOMLIB_MESH_SUCCESS) return result;
 
     /* Step 2: Parameterize each chart */
-    result = geomlib_atlas_parameterize_charts(mesh, atlas, params->parameterization);
+    result = parameterize_charts(mesh, atlas, params->parameterization,
+                                 params->distortion_threshold);
     if (result != GEOMLIB_MESH_SUCCESS) return result;
 
     if (params->normalize_charts) {
@@ -1147,7 +1484,9 @@ int geomlib_generate_atlas(
     }
 
     /* Step 3: Pack charts into atlas */
-    result = geomlib_atlas_pack_charts(atlas, params);
+    result = params->packing == GEOMLIB_ATLAS_PACK_BITMAP
+                 ? geomlib_atlas_pack_charts_bitmap(mesh, atlas, params)
+                 : geomlib_atlas_pack_charts(atlas, params);
     if (result != GEOMLIB_MESH_SUCCESS) return result;
 
     /* Step 4: Apply UVs to mesh */

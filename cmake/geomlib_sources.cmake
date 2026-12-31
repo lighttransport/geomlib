@@ -26,6 +26,8 @@ set(GEOMLIB_SOURCES
     ${GEOMLIB_ROOT}/src/geomlib_quality.c
     ${GEOMLIB_ROOT}/src/geomlib_subdivision.c
     ${GEOMLIB_ROOT}/src/geomlib_atlas.c
+    ${GEOMLIB_ROOT}/src/geomlib_atlas_charts.c
+    ${GEOMLIB_ROOT}/src/geomlib_atlas_pack.c
     ${GEOMLIB_ROOT}/src/geomlib_tetramesh.c
     ${GEOMLIB_ROOT}/src/geomlib_cfd.c
     ${GEOMLIB_ROOT}/src/geomlib_optimize.c

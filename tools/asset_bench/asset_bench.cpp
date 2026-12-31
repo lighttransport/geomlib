@@ -1,4 +1,5 @@
-/* UV atlas quality on generated shapes, or on the mesh files given as arguments. */
+/* UV atlas quality on generated shapes, or on the mesh files given as arguments.
+ * `--shape name` runs one shape, `--mode name` one mode, to run several side by side. */
 #include "asset_fixtures.h"
 
 #include <chrono>
@@ -15,12 +16,16 @@ struct mode {
 static const mode modes[] = {
     {"normals", GEOMLIB_ATLAS_SEG_AUTO, GEOMLIB_ATLAS_PACK_MAXRECTS, GEOMLIB_PARAM_LSCM},
     {"planar", GEOMLIB_ATLAS_SEG_PLANARITY, GEOMLIB_ATLAS_PACK_MAXRECTS, GEOMLIB_PARAM_LSCM},
+    {"quality", GEOMLIB_ATLAS_SEG_MERGE, GEOMLIB_ATLAS_PACK_BITMAP, GEOMLIB_PARAM_SLIM},
 };
+
+static std::string only_shape, only_mode;
 
 static void run(const char *name, const geomlib_trimesh &input)
 {
     double size = geomlib_vec3_length(geomlib_aabb_size(geomlib_trimesh_compute_aabb(&input)));
     for (const mode &m : modes) {
+        if (!only_mode.empty() && only_mode != m.name) continue;
         geomlib_trimesh mesh;
         geomlib_trimesh_init(&mesh, input.vertex_count, input.triangle_count);
         for (size_t i = 0; i < input.vertex_count; ++i)
@@ -54,30 +59,43 @@ static void run(const char *name, const geomlib_trimesh &input)
 int main(int argc, char **argv)
 {
     geomlib_trimesh m;
-    if (argc > 1) {
-        for (int i = 1; i < argc; ++i) {
-            std::FILE *f = std::fopen(argv[i], "rb");
-            std::string data;
-            char buffer[65536];
-            size_t n;
-            if (!f) { std::printf("cannot open input %d\n", i); return 1; }
-            while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0) data.append(buffer, n);
-            std::fclose(f);
-            if (geomlib_mesh_load_mem(&m, NULL, data.data(), data.size()) != GEOMLIB_IO_SUCCESS) {
-                std::printf("cannot read input %d\n", i);
-                return 1;
-            }
-            run(("input" + std::to_string(i)).c_str(), m);
-            geomlib_trimesh_free(&m);
-        }
-        return 0;
+    std::vector<std::string> files;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--shape" && i + 1 < argc) only_shape = argv[++i];
+        else if (a == "--mode" && i + 1 < argc) only_mode = argv[++i];
+        else files.push_back(a);
     }
-    if (asset::bevel_box(&m)) { run("bevel_box", m); geomlib_trimesh_free(&m); }
-    if (asset::genus2(48, &m)) { run("genus2", m); geomlib_trimesh_free(&m); }
-    if (asset::shell(56, &m)) { run("shell", m); geomlib_trimesh_free(&m); }
-    if (asset::scan_patch(80, &m)) { run("scan_patch", m); geomlib_trimesh_free(&m); }
-    if (asset::blob(48, 0.0f, &m)) { run("blob", m); geomlib_trimesh_free(&m); }
-    if (asset::blob(64, 0.04f, &m)) { run("noisy_blob", m); geomlib_trimesh_free(&m); }
-    if (asset::blob(128, 0.04f, &m)) { run("noisy_fine", m); geomlib_trimesh_free(&m); }
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::FILE *f = std::fopen(files[i].c_str(), "rb");
+        std::string data;
+        std::vector<char> buffer(65536);
+        size_t n;
+        if (!f) { std::printf("cannot open input %zu\n", i + 1); return 1; }
+        while ((n = std::fread(buffer.data(), 1, buffer.size(), f)) > 0) data.append(buffer.data(), n);
+        std::fclose(f);
+        if (geomlib_mesh_load_mem(&m, NULL, data.data(), data.size()) != GEOMLIB_IO_SUCCESS) {
+            std::printf("cannot read input %zu\n", i + 1);
+            return 1;
+        }
+        run(("input" + std::to_string(i + 1)).c_str(), m);
+        geomlib_trimesh_free(&m);
+    }
+    if (!files.empty()) return 0;
+    const std::pair<const char *, std::function<bool()>> shapes[] = {
+        {"bevel_box", [&] { return asset::bevel_box(&m); }},
+        {"genus2", [&] { return asset::genus2(48, &m); }},
+        {"shell", [&] { return asset::shell(56, &m); }},
+        {"scan_patch", [&] { return asset::scan_patch(80, &m); }},
+        {"blob", [&] { return asset::blob(48, 0.0f, &m); }},
+        {"noisy_blob", [&] { return asset::blob(64, 0.04f, &m); }},
+        {"noisy_fine", [&] { return asset::blob(128, 0.04f, &m); }},
+    };
+    for (auto &s : shapes) {
+        if (!only_shape.empty() && only_shape != s.first) continue;
+        if (!s.second()) { std::printf("%s: cannot build\n", s.first); return 1; }
+        run(s.first, m);
+        geomlib_trimesh_free(&m);
+    }
     return 0;
 }
