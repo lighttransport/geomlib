@@ -925,6 +925,27 @@ val bakeMaps(Mesh& target, const Mesh& source, int size, int padding, float cage
     return output;
 }
 
+// Repair a broken mesh in place; targetLength 0 keeps the faces as they are.
+val makeCleanMesh(Mesh& mesh, int cells, float targetLength, float maxError) {
+    val output = val::object();
+    geomlib_clean_params params = geomlib_clean_params_default();
+    geomlib_clean_stats stats;
+    output.set("success", false);
+    if (cells < 8 || cells > 1024) return output;
+    params.volume.cells = cells;
+    params.target_length = targetLength;
+    params.max_error = maxError;
+    if (geomlib_make_clean_mesh(&mesh.mesh, &params, &stats) != GEOMLIB_MESH_SUCCESS) return output;
+    output.set("success", true);
+    output.set("clean", geomlib_surface_is_clean(&stats.after));
+    output.set("usedVolume", stats.used_volume);
+    output.set("remeshed", stats.remeshed);
+    output.set("parts", (unsigned int)stats.after.parts);
+    output.set("crossingsBefore", (unsigned int)stats.before.crossing_pairs);
+    output.set("volume", stats.after.volume);
+    return output;
+}
+
 val generateTextureAtlasCustom(
     Mesh& mesh,
     int segmentation,
@@ -5424,6 +5445,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     // Texture Atlas
     function("generateTextureAtlas", &generateTextureAtlas);
     function("bakeMaps", &bakeMaps);
+    function("makeCleanMesh", &makeCleanMesh);
     function("generateTextureAtlasCustom", &generateTextureAtlasCustom);
 
     // CFD Utilities

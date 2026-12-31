@@ -2357,3 +2357,31 @@ Good is one part, the wanted Euler characteristic and no defect. No shape gets t
 | cad | 3 | 0 | 40 | 8, 2.0 s |
 
 The wrap has an inner shell on nearly every shape, so its volume is that of a thin skin.
+
+### Results
+
+`geomlib_make_clean_mesh` (surface repair, 64-cell grid if needed, isotropic remesh with
+target 0.15 and error 0.005) returns every shape clean, with the wanted parts and Euler
+characteristic. Only overlap, handle and cad, whose parts cross, use the grid.
+
+| Volumetric repair, 4 threads, about 100,000 triangles | Time | Working memory |
+|---|---:|---:|
+| wrap, 256 cells (target: 10 s) | 6.0 s | 47.8 MiB |
+| winding, 256 cells | 6.3 s | 28.0 MiB |
+| wrap, 512 cells (target: 1 GiB) | 19.6 s | 191 MiB |
+| winding, 512 cells | 25.3 s | 118 MiB |
+
+- **Remesh**, torus of radii 1 and 0.25: asked for an error of 0.01 it reaches 0.0070 with
+  2,596 faces; asked for 0.002, 0.0017 with 13,648. Smallest angle 29 degrees or more.
+- **End to end**: broken blob, 67,524 faces after cleaning, 2,378 after quads, 2 charts, no
+  overlaps, no bake misses.
+- **Box edges**: off by at most 0.014 cells on five of six grids. At 48 cells one corner
+  tip that no grid line passes is cut by 0.155 cells, above the target of 0.1. Letting sharp
+  vertices leave their cell by a whole cell instead of a half changed nothing.
+- **Found on the way**: faces hanging by a corner became flat pillows when holes were filled,
+  and rims that touch themselves crossed after remeshing. Both are fixed in surface repair.
+  It can still leave crossing fills on coarse rims (a ball of 4,132 faces: 2 pairs); the grid
+  then takes over.
+- **Changes to the plan**: hash sets of nodes and cells instead of 8x8x8 blocks. Instead of
+  projecting back to the input, vertices are placed from the input's own faces and backed off
+  where faces cross.

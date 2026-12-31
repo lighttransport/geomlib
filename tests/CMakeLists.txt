@@ -99,6 +99,10 @@ add_executable(test_atlas_quality test_atlas_quality.cpp)
 target_link_libraries(test_atlas_quality PRIVATE geomlib)
 add_test(NAME test_atlas_quality COMMAND test_atlas_quality)
 
+add_executable(test_clean_mesh test_clean_mesh.cpp)
+target_link_libraries(test_clean_mesh PRIVATE geomlib)
+add_test(NAME test_clean_mesh COMMAND test_clean_mesh)
+
 add_executable(test_volume_repair test_volume_repair.cpp)
 target_link_libraries(test_volume_repair PRIVATE geomlib)
 geomlib_add_grouped_test(test_volume_repair shapes mixed sharp thin limits soups)

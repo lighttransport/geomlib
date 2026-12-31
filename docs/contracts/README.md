@@ -211,4 +211,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [SLIM parameterization](slim.md) — done.
 - [Quality texture atlas](atlas.md) — done.
 - [Texture baking](bake.md) — done.
+- [Surface repair](surface_repair.md) — done.
+- [Volume repair](volume_repair.md) — done.
+- [Clean mesh](clean_mesh.md) — done.
 - Future: anisotropic metric-tensor remeshing (restricted Voronoi diagrams).

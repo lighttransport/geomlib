@@ -281,6 +281,19 @@ if (geomlib_bake(&low, &high, &bp, &maps) == GEOMLIB_MESH_SUCCESS)
 geomlib_atlas_free(&atlas);
 ```
 
+Broken input (generated meshes, scans) goes through `geomlib_make_clean_mesh` first. It
+repairs the surface, rebuilds it through a sparse grid only if parts still cross or stay open,
+and remeshes if asked to. See `docs/contracts/clean_mesh.md`.
+
+```c
+geomlib_clean_params cp = geomlib_clean_params_default();
+geomlib_clean_stats cs;
+cp.target_length = 0.05f;   /* longest edge; 0 = do not remesh */
+cp.max_error = 0.002f;      /* shorter edges where the surface bends */
+if (geomlib_make_clean_mesh(&mesh, &cp, &cs) == GEOMLIB_MESH_SUCCESS &&
+    geomlib_surface_is_clean(&cs.after)) { /* closed, oriented, manifold, no crossings */ }
+```
+
 ## Wave 2: booleans and registration
 
 - `geomlib_mesh_boolean` performs union, intersection and difference with a

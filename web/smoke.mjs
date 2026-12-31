@@ -1140,6 +1140,19 @@ for (let i = 0; baked.success && i < baked.texels.length; i++) {
 check(baked.success && baked.misses === 0 && bakeUnit && bakeCovered > 128 * 128 * 0.4,
       'atlas and normal map of a sphere from a finer one');
 
+const crossingBox = m.weldVertices(m.createBox(1, 1, 1), 1e-5);
+const crossingPos = [], crossingIdx = [];
+for (const shift of [0, 0.5]) {
+  const first = crossingPos.length / 3, v = crossingBox.getVertices(), idx = crossingBox.getIndices();
+  for (let i = 0; i < v.length; i++) crossingPos.push(v[i] + shift);
+  for (let i = 0; i < idx.length; i++) crossingIdx.push(first + idx[i]);
+}
+const crossing = m.createMeshFromArrays(crossingPos, [], [], crossingIdx);
+const cleaned = m.makeCleanMesh(crossing, 32, 0.2, 0.01);
+check(cleaned.success && cleaned.clean && cleaned.usedVolume && cleaned.crossingsBefore > 0 &&
+      cleaned.parts === 1 && Math.abs(cleaned.volume - 1.875) < 0.02,
+      'two crossing boxes become one clean part');
+
 if (failures) {
   console.error(`\n${failures} WebAssembly check(s) failed`);
   process.exit(1);
