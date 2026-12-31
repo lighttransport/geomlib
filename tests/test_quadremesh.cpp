@@ -22,6 +22,7 @@
 #include <geomlib/geomlib_topology.h>
 extern "C" {
 #include "../src/geomlib_quad_internal.h"
+#include "../src/geomlib_premesh.h"
 }
 
 #include <algorithm>
@@ -527,6 +528,11 @@ static void test_sphere(void)
             geomlib_quadmesh_stats ast;
             check(geomlib_quadmesh_validate(&all, &ast) == GEOMLIB_MESH_SUCCESS,
                   "sphere all-quad: output is valid");
+            geomlib_quadmesh_stats fit = {};
+            geomlib_qm_fit_stats(&all, &fit);
+            check(fit.min_scaled_jacobian == ast.min_scaled_jacobian &&
+                  fit.min_corner_jacobian == ast.min_corner_jacobian &&
+                  fit.mean_corner_jacobian == ast.mean_corner_jacobian, "fit score matches full stats");
             geomlib_quadmesh_free(&all);
         } else {
             check(false, "sphere all-quad: remesh succeeds");
@@ -3821,6 +3827,187 @@ static void test_translated_pullback()
     }
 }
 
+static void test_proxy_coverage(void)
+{
+    geomlib_vec3 v[] = {{-2, -2, 0}, {2, -2, 0}, {2, 2, 0}, {-2, 2, 0}};
+    uint32_t face[] = {0, 1, 2, 3}, tri[] = {0, 1, 2};
+    geomlib_quadmesh q = {};
+    q.vertices = v;
+    q.quads = face;
+    q.vertex_count = 4;
+    q.quad_count = 1;
+    geomlib_vec3 points[] = {{-1, 0, 1.05f}, {0, -1, 1.05f}, {1, 1, 1.05f}};
+    geomlib_trimesh src = {};
+    src.vertices = points;
+    src.indices = tri;
+    src.vertex_count = 3;
+    src.triangle_count = 1;
+    uint8_t sharp = 0;
+    check(geomlib_fq_covers_source(&src, &q, &sharp, 1) == GEOMLIB_MESH_SUCCESS,
+          "proxy coverage uses face interiors across bin boundaries");
+    sharp = 1;
+    check(geomlib_fq_covers_source(&src, &q, &sharp, 1) == GEOMLIB_MESH_ERROR_INVALID,
+          "crease samples have a tighter distance gate");
+    sharp = 0;
+    points[1].z = 1.2f;
+    check(geomlib_fq_covers_source(&src, &q, &sharp, 1) == GEOMLIB_MESH_ERROR_INVALID,
+          "proxy coverage rejects a missed source vertex");
+}
+
+static void test_scene_selection(void)
+{
+    const double smooth = geomlib_fq_proxy_limit(400000, 140000);
+    const double dense = geomlib_fq_proxy_limit(800000, 280000);
+    check(smooth > 0 && smooth < dense && dense < 0.01 &&
+          dense == geomlib_fq_proxy_limit(1600000, 560000),
+          "more output quads allow more normal variation up to a fixed limit");
+    check(!geomlib_fq_proxy_limit(200000, 75000) &&
+          !geomlib_fq_proxy_limit(1000000, 200000) &&
+          !geomlib_fq_proxy_limit(1000000, 600000),
+          "small, coarse and highly refined requests keep the original solver");
+
+    /* Two edge-disconnected squares sharing one vertex. Interleaving the
+     * faces exercises both the stable grouping and remap reset. */
+    geomlib_vec3 points[] = {{0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
+                             {-1,0,0}, {-1,-1,0}, {0,-1,0}};
+    uint32_t faces[] = {0,1,2, 0,4,5, 0,2,3, 0,5,6};
+    geomlib_trimesh scene = {};
+    scene.vertices = points;
+    scene.vertex_count = 7;
+    scene.indices = faces;
+    scene.triangle_count = 4;
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    p.target_edge_length = 1;
+    geomlib_quadmesh q = {};
+    geomlib_quadmesh_stats st = {};
+    check(geomlib_quadrangulate_field(&scene, &p, &q) == GEOMLIB_MESH_SUCCESS &&
+          geomlib_quadmesh_validate(&q, &st) == GEOMLIB_MESH_SUCCESS &&
+          st.euler_characteristic == 2 && q.quad_count == 2 && q.vertex_count == 8 &&
+          q.vertices[q.quads[0]].x >= 0 && q.vertices[q.quads[4]].x <= 0,
+          "interleaved scene components keep their order and independent vertices");
+    geomlib_quadmesh_free(&q);
+    faces[3] = 7;
+    check(geomlib_quadrangulate_field(&scene, &p, &q) == GEOMLIB_MESH_ERROR_INVALID &&
+          !q.vertices && !q.quads, "invalid scene index never reaches the vertex remap");
+}
+
+static void test_closed_proxy(void)
+{
+    geomlib_trimesh input = make_rough_sphere(32, 16, 0.025f);
+    geomlib_trimesh a = {}, b = {};
+    check(geomlib_qm_copy_trimesh(&input, &a) == GEOMLIB_MESH_SUCCESS &&
+          geomlib_qm_copy_trimesh(&input, &b) == GEOMLIB_MESH_SUCCESS, "proxy copies");
+    const size_t target = input.triangle_count / 4;
+    geomlib_proxy_filter filter = {geomlib_fq_proxy_limit(800000, 280000), 0};
+    check(geomlib_premesh_proxy(&a, target, 0.38f, 45, nullptr, &filter) == GEOMLIB_MESH_ERROR_INVALID &&
+          filter.mean > filter.limit && a.triangle_count == input.triangle_count &&
+          !std::memcmp(input.indices, a.indices, 3 * a.triangle_count * sizeof(uint32_t)),
+          "the automatic roughness check skips the solve before changing the input");
+    int ra = geomlib_premesh_proxy(&a, target, 0.38f, 45, nullptr, nullptr);
+    int rb = geomlib_premesh_proxy(&b, target, 0.38f, 45, nullptr, nullptr);
+    check(ra == GEOMLIB_MESH_SUCCESS && rb == ra, "proxy coarsening");
+    if (ra == GEOMLIB_MESH_SUCCESS && rb == ra) {
+        geomlib_euler_characteristic topo = geomlib_compute_euler_characteristic(&a);
+        check(a.triangle_count == target && topo.chi == 2 && !topo.boundaries && topo.components == 1,
+              "proxy retains one closed shell at requested size");
+        check(a.vertex_count == b.vertex_count && a.triangle_count == b.triangle_count &&
+              !std::memcmp(a.vertices, b.vertices, a.vertex_count * sizeof(*a.vertices)) &&
+              !std::memcmp(a.indices, b.indices, 3 * a.triangle_count * sizeof(*a.indices)),
+              "proxy reduction is deterministic");
+    }
+    geomlib_trimesh_free(&a);
+    geomlib_trimesh_free(&b);
+    geomlib_qm_copy_trimesh(&input, &a);
+    std::swap(a.indices[0], a.indices[1]);
+    check(geomlib_premesh_proxy(&a, target, 0.38f, 45, nullptr, nullptr) == GEOMLIB_MESH_ERROR_INVALID,
+          "reversed face rejects closed proxy");
+    geomlib_trimesh_free(&a);
+    geomlib_qm_copy_trimesh(&input, &a);
+    std::vector<uint8_t> sharp(a.triangle_count);
+    check(geomlib_premesh_proxy(&a, target, 0.38f, 0.001f, sharp.data(), nullptr) == GEOMLIB_MESH_ERROR_INVALID,
+          "protected features prevent reaching proxy target");
+    check(std::any_of(sharp.begin(), sharp.end(), [](uint8_t v) { return v != 0; }),
+          "proxy records original crease edges before collapsing");
+    geomlib_trimesh_free(&a);
+    geomlib_trimesh_free(&input);
+
+    geomlib_trimesh open = make_grid(10);
+    check(geomlib_premesh_proxy(&open, 50, 0.4f, 45, nullptr, nullptr) == GEOMLIB_MESH_ERROR_INVALID,
+          "proxy rejects open surface");
+    geomlib_trimesh_free(&open);
+
+    /* Exercise the eligibility boundary without needing a scan fixture. */
+    geomlib_trimesh m = make_rough_sphere(256, 129, 0.02f);
+    geomlib_quadremesh_params p = geomlib_quadremesh_params_default();
+    geomlib_quadmesh out = {};
+    const char *old = std::getenv("FQ_PROXY");
+    bool was_set = old != nullptr;
+    std::string saved = old ? old : "";
+    unsetenv("FQ_PROXY");
+    check(geomlib_fq_try_proxy(&m, &p, &out) == GEOMLIB_MESH_ERROR_INVALID && !out.vertices,
+          "automatic selection skips small shells");
+    setenv("FQ_PROXY", "8", 1);
+    p.max_memory_bytes = 1024;
+    check(geomlib_quadrangulate_field(&m, &p, &out) == GEOMLIB_MESH_ERROR_MEMORY &&
+          !out.vertices && !out.quads, "proxy honors preflight cap");
+    p.max_memory_bytes = 0;
+    p.use_miq = 1;
+    check(geomlib_fq_try_proxy(&m, &p, &out) == GEOMLIB_MESH_ERROR_INVALID,
+          "MIQ keeps original solver");
+    p.use_miq = 0;
+    p.project_to_surface = 0;
+    check(geomlib_fq_try_proxy(&m, &p, &out) == GEOMLIB_MESH_ERROR_INVALID,
+          "projection is required for a proxy");
+    p.project_to_surface = 1;
+    std::swap(m.indices[0], m.indices[1]);
+    check(geomlib_fq_try_proxy(&m, &p, &out) == GEOMLIB_MESH_ERROR_INVALID &&
+          !out.vertices && !out.quads, "proxy failure discards candidate");
+    std::swap(m.indices[0], m.indices[1]);
+    /* Its mean angle deviation is about 0.63 degrees, above the
+     * experimental limit even after the shape and density checks pass. */
+    check(geomlib_fq_try_proxy(&m, &p, &out) == GEOMLIB_MESH_ERROR_INVALID &&
+          !out.vertices && !out.quads, "rough sphere misses the proxy quality threshold");
+    check(geomlib_quadrangulate_field(&m, &p, &out) == GEOMLIB_MESH_SUCCESS,
+          "proxy rejection recovers through the direct solver");
+    geomlib_quadmesh_stats result = {};
+    check(geomlib_quadmesh_validate(&out, &result) == GEOMLIB_MESH_SUCCESS &&
+          result.euler_characteristic == 2 && !result.boundary_edges,
+          "recovered mesh is closed and valid");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&m);
+
+    /* The disconnected sheet must keep its boundary. The much larger
+     * closed component should get its own automatic decision. */
+    geomlib_trimesh sphere = {}, sheet = make_grid(1), scene = {};
+    geomlib_create_sphere(&sphere, 1, 640, 321);
+    setenv("FQ_PROXY", "0", 1);
+    check(geomlib_fq_try_proxy(&sphere, &p, &out) == GEOMLIB_MESH_ERROR_INVALID &&
+          !out.vertices, "explicit direct mode bypasses automatic selection");
+    unsetenv("FQ_PROXY");
+    for (size_t i = 0; i < sheet.vertex_count; ++i)
+        sheet.vertices[i] = geomlib_vec3_mul(sheet.vertices[i], 0.05f);
+    geomlib_trimesh_init(&scene, sphere.vertex_count + 4, sphere.triangle_count + 2);
+    append_mesh(&scene, &sheet, 100);
+    append_mesh(&scene, &sphere, 0);
+    geomlib_trimesh_free(&sphere);
+    geomlib_trimesh_free(&sheet);
+    std::string log;
+    bool profile = std::getenv("FQ_PROFILE") != nullptr;
+    if (!profile) setenv("FQ_PROFILE", "1", 1);
+    int rc = run_field_captured(&scene, &p, &out, &log);
+    if (!profile) unsetenv("FQ_PROFILE");
+    if (was_set) setenv("FQ_PROXY", saved.c_str(), 1);
+    check(rc == GEOMLIB_MESH_SUCCESS &&
+          geomlib_quadmesh_validate(&out, &result) == GEOMLIB_MESH_SUCCESS &&
+          result.euler_characteristic == 3 && result.boundary_edges == 4 && !out.triangle_count,
+          "mixed scene retains the closed shell and open square");
+    check(log.find("fq auto: tri=409600 ") != std::string::npos &&
+          log.find("fq proxy: divisor=8 levels=0 rc=0 fallback=0") != std::string::npos,
+          "automatic selection solves the smooth shell on the proxy");
+    geomlib_quadmesh_free(&out);
+    geomlib_trimesh_free(&scene);
+}
+
 int main(int argc, char **argv)
 {
     test_groups_init(argc, argv);
@@ -3867,6 +4054,9 @@ int main(int argc, char **argv)
     test_p5_fallback_safety();
     if (test_group("degenerate")) test_p5_degenerate_safety();
     if (test_group("closed")) {
+        test_scene_selection();
+        test_proxy_coverage();
+        test_closed_proxy();
         test_closed_in_closed_out();
         test_closed_pinned_map();
         test_turned_quad_count();

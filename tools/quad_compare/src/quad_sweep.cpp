@@ -668,6 +668,10 @@ void run(const Case &c, const Mesh &m, int miq, int p5, bool timing, std::map<st
             std::fclose(status);
         }
 #endif
+        if (valid && closed)
+            std::printf(" corner=%.6f min_scaled=%.6f mean_scaled=%.6f mean_dev=%.6f",
+                        st.min_corner_jacobian, st.min_scaled_jacobian, st.mean_scaled_jacobian,
+                        st.mean_angle_deviation);
         if (valid) report_distance(in, q, size);
     }
     if (timing) std::printf(c.group == "holdout" ? " time=%.6f" : " time=%.3f", sec);
@@ -850,6 +854,7 @@ int main(int argc, char **argv) {
         geomlib_trimesh mesh{};
         if (bytes.empty() || std::ferror(stdin) ||
             geomlib_mesh_load_mem(&mesh, "off", bytes.data(), bytes.size()) != GEOMLIB_IO_SUCCESS) return 2;
+        std::vector<char>().swap(bytes);
         Mesh m = from_trimesh(&mesh);
         if (m.f.empty()) return 2;
         for (const auto &v : m.v)

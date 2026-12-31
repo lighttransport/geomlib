@@ -114,6 +114,20 @@ static void qm_corner_quality(const geomlib_quadmesh *q, float *min_out, float *
     *mean_out = q->quad_count ? (float)(sum / (4.0 * (double)q->quad_count)) : 0.0f;
 }
 
+void geomlib_qm_fit_stats(const geomlib_quadmesh *q, geomlib_quadmesh_stats *st)
+{
+    float lo = FLT_MAX;
+    const geomlib_vec3 *v = q->vertices;
+    qm_corner_quality(q, &st->min_corner_jacobian, &st->mean_corner_jacobian);
+    for (size_t i = 0; i < q->quad_count; ++i) {
+        const uint32_t *f = q->quads + 4 * i;
+        float t0 = geomlib_qm_tri_shape(v[f[0]], v[f[1]], v[f[2]]);
+        float t1 = geomlib_qm_tri_shape(v[f[0]], v[f[2]], v[f[3]]);
+        lo = fminf(lo, fminf(t0, t1));
+    }
+    st->min_scaled_jacobian = q->quad_count ? lo : 0.0f;
+}
+
 int geomlib_quadmesh_compute_stats(const geomlib_quadmesh *m,
                                    geomlib_quadmesh_stats *stats)
 {

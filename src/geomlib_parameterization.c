@@ -371,7 +371,7 @@ static int ls_solve_direct(const ls_system *s, size_t nrows, double *x)
     rc = GEOMLIB_MESH_ERROR_INVALID;
     if (geomlib_spmat_from_triplets(rows, cols, vals, n, s->ncols, s->ncols, &ata) !=
         GEOMLIB_SPARSE_SUCCESS) goto cleanup;
-    if (geomlib_chol_factor(&ata, &chol, NULL) == GEOMLIB_SPARSE_SUCCESS) {
+    if (geomlib_chol_factor(&ata, &chol) == GEOMLIB_SPARSE_SUCCESS) {
         geomlib_chol_solve(&chol, rhs, x);
         geomlib_chol_free(&chol);
         rc = GEOMLIB_MESH_SUCCESS;

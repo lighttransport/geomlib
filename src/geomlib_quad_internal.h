@@ -153,6 +153,9 @@ int geomlib_qm_pair(const geomlib_trimesh *input, const geomlib_quadremesh_param
                     float rim_cos, const geomlib_accel *source, geomlib_quadmesh *output);
 int geomlib_qm_copy_trimesh(const geomlib_trimesh *in, geomlib_trimesh *out);
 
+/* Fit score uses only shape metrics while connectivity stays fixed. */
+void geomlib_qm_fit_stats(const geomlib_quadmesh *q, geomlib_quadmesh_stats *st);
+
 /* Shape of a triangle, 0 when it is flat. */
 float geomlib_qm_tri_shape(geomlib_vec3 a, geomlib_vec3 b, geomlib_vec3 c);
 
@@ -168,11 +171,13 @@ int geomlib_qm_build_edges(const geomlib_trimesh *m, qm_edgeset *out);
 void geomlib_qm_project_vertex(geomlib_vec3 *v, const geomlib_accel *acc);
 
 /* Share dispatch policy across independent surface projection passes. */
+#define QM_MAX_WORKERS 4
 static inline void qm_project_batch(size_t count, geomlib_parallel_fn project, void *batch)
 {
-    if (count >= 65536)
-        geomlib_parallel_for(count, 1024, 8, project, batch);
-    else
+    if (count >= 65536) {
+        unsigned n = geomlib_parallel_hardware_threads();
+        geomlib_parallel_for(count, 1024, n > QM_MAX_WORKERS ? QM_MAX_WORKERS : n, project, batch);
+    } else
         project(0, count, 0, batch);
 }
 
@@ -284,14 +289,22 @@ int geomlib_fq_wrapped(const geomlib_trimesh *cut, const double *uv, size_t *cou
 int geomlib_fq_unfold(const geomlib_trimesh *cut, size_t nvar, const int *var, const int *rot,
                       const int *dof, const double *off, double *uv, size_t *folds);
 
-/* Fit squares to the quads on the surface and keep the best state found. With `rim` the
- * boundary vertices stay on the boundary of the input, and its corners in place. */
-int geomlib_fq_fit_best(geomlib_quadmesh *q, const geomlib_accel *acc, fq_rim *rim);
-
 /* Quads of one connected part with a boundary. A part that is not an oriented manifold
  * gets the result of the pairing method. */
 int geomlib_fq_open_part(const geomlib_trimesh *part, double quad,
                          const geomlib_quadremesh_params *p, geomlib_quadmesh *out);
+
+/* Check source vertices, triangle centroids and crease samples. */
+int geomlib_fq_covers_source(const geomlib_trimesh *src, const geomlib_quadmesh *out,
+                             const uint8_t *sharp, double size);
+
+/* Maximum mean squared normal change for automatic proxy selection.
+ * Zero keeps the full-resolution solve. */
+double geomlib_fq_proxy_limit(size_t triangles, double want);
+
+/* Validates a complete input or an individual component before coarsening. */
+int geomlib_fq_try_proxy(const geomlib_trimesh *part, const geomlib_quadremesh_params *p,
+                         geomlib_quadmesh *out);
 
 /* Quads of one connected, closed and oriented part. */
 int geomlib_fq_closed_part(const geomlib_trimesh *part, double quad,

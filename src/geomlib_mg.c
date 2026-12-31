@@ -39,8 +39,8 @@ static int build(geomlib_mg *m, int depth) {
     geomlib_spmat *a = &m->a;
     size_t n = a->nrows, d = m->im ? 2 : 1, ng = 0;
     if (n <= 1024)
-        return (m->im ? geomlib_chol_factor_hermitian(a, m->im, &m->coarse, NULL)
-                      : geomlib_chol_factor(a, &m->coarse, NULL)) == GEOMLIB_SPARSE_SUCCESS;
+        return (m->im ? geomlib_chol_factor_hermitian(a, m->im, &m->coarse)
+                      : geomlib_chol_factor(a, &m->coarse)) == GEOMLIB_SPARSE_SUCCESS;
     if (depth >= 20)
         return 0;
     m->inv = malloc(n * sizeof(double));
@@ -314,7 +314,7 @@ int geomlib_mg_recover(geomlib_mg **solver, geomlib_chol *factor, double *x)
     geomlib_mg_free(m);
     *solver = NULL;
     if (getenv("FQ_PROFILE")) fprintf(stderr, "mg direct recovery n=%zu\n", n);
-    int rc = im ? geomlib_chol_factor_hermitian(&a, im, factor, NULL) : geomlib_chol_factor(&a, factor, NULL);
+    int rc = im ? geomlib_chol_factor_hermitian(&a, im, factor) : geomlib_chol_factor(&a, factor);
     geomlib_spmat_free(&a);
     free(im);
     if (rc == GEOMLIB_SPARSE_SUCCESS) geomlib_chol_solve(factor, x, x);

@@ -12,6 +12,7 @@
  */
 
 #include "geomlib_premesh.h"
+#include "geomlib/geomlib_topology.h"
 
 #include <float.h>
 #include <math.h>
@@ -1013,6 +1014,187 @@ static float pm_crease_cos(float feature_angle)
 {
     return feature_angle > 0.0f && feature_angle < 180.0f
                ? cosf(feature_angle * (float)(M_PI / 180.0)) : -2.0f;
+}
+
+static void pm_proxy_rings(const geomlib_trimesh *m, pm_topo *tp)
+{
+    size_t n = m->vertex_count;
+    memset(tp->off, 0, (n + 2) * sizeof(uint32_t));
+    for (size_t i = 0; i < 3 * m->triangle_count; ++i) ++tp->off[m->indices[i] + 2];
+    for (size_t i = 2; i < n + 2; ++i) tp->off[i] += tp->off[i - 1];
+    for (size_t i = 0; i < 3 * m->triangle_count; ++i)
+        tp->ring[tp->off[m->indices[i] + 1]++] = (uint32_t)(i / 3);
+}
+
+/* Check the link of every vertex. Each directed edge occurs once and
+ * the incident triangles form one cycle. Pin both ends of sharp edges. */
+static int pm_closed_links(const geomlib_trimesh *m, const pm_topo *tp, uint32_t *next,
+                           uint8_t *fixed, float crease, uint8_t *sharp, geomlib_proxy_filter *filter)
+{
+    double variation = 0;
+    memset(next, 0xff, m->vertex_count * sizeof(uint32_t));
+    for (uint32_t v = 0; v < m->vertex_count; ++v) {
+        uint32_t start = PM_NONE, a, lo = tp->off[v], hi = tp->off[v + 1];
+        if (hi - lo < 3) return 0;
+        for (uint32_t j = lo; j < hi; ++j) {
+            uint32_t t = tp->ring[j];
+            const uint32_t *f = m->indices + 3 * (size_t)t;
+            int k = f[0] == v ? 0 : f[1] == v ? 1 : 2;
+            start = f[(k + 1) % 3];
+            if (next[start] != PM_NONE) return 0;
+            next[start] = t;
+        }
+        a = start;
+        for (uint32_t j = lo; j < hi; ++j) {
+            uint32_t t = next[a];
+            if (t == PM_NONE) return 0;
+            const uint32_t *f = m->indices + 3 * (size_t)t;
+            uint32_t b = f[0] == v ? f[2] : f[1] == v ? f[0] : f[1];
+            if (next[b] == PM_NONE) return 0;
+            if (fixed && v < b && (crease > -1.0f || filter)) {
+                geomlib_vec3 x = pm_tri_normal(m, t), y = pm_tri_normal(m, next[b]);
+                float norm = geomlib_vec3_length(x) * geomlib_vec3_length(y);
+                if (!(norm > 0.0f) || !isfinite(norm)) return 0;
+                if (geomlib_vec3_dot(x, y) < crease * norm) fixed[v] = fixed[b] = PM_FIXED;
+                geomlib_vec3 nx = geomlib_vec3_normalize(x), ny = geomlib_vec3_normalize(y);
+                if (filter) {
+                    geomlib_vec3 delta = geomlib_vec3_sub(nx, ny);
+                    variation += geomlib_vec3_dot(delta, delta);
+                }
+                if (sharp && geomlib_vec3_dot(nx, ny) <= crease) {
+                    int corner = f[0] == b ? 0 : f[1] == b ? 1 : 2;
+                    sharp[t] |= (uint8_t)(1u << corner);
+                }
+            }
+            /* Keep the first face available for the wraparound edge. */
+            if (a != start) next[a] = PM_NONE;
+            a = b;
+            if (a == start && j + 1 < hi) return 0;
+        }
+        if (a != start) return 0;
+        next[start] = PM_NONE;
+    }
+    /* v < b visits each of the 3F/2 edges exactly once. */
+    if (filter) {
+        filter->mean = variation / (1.5 * m->triangle_count);
+        if (!(filter->mean <= filter->limit)) return 0;
+    }
+    return 1;
+}
+
+/* The proxy route precedes the ordinary component splitter. Disconnected
+ * shells, even if their total Euler characteristic is two, stay on it. */
+static int pm_connected(const geomlib_trimesh *m, const pm_topo *tp, uint32_t *queue, uint8_t *seen)
+{
+    size_t count = 1;
+    memset(seen, 0, m->vertex_count);
+    seen[0] = 1;
+    queue[0] = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t v = queue[i];
+        for (uint32_t j = tp->off[v]; j < tp->off[v + 1]; ++j) {
+            const uint32_t *f = m->indices + 3 * (size_t)tp->ring[j];
+            uint32_t w = f[0] == v ? f[1] : f[1] == v ? f[2] : f[0];
+            if (!seen[w]) { seen[w] = 1; queue[count++] = w; }
+        }
+    }
+    return count == m->vertex_count;
+}
+
+/* Only the incidence lists change between batches. Keep them compact and
+ * visit vertices in index order, picking their shortest available edge.
+ * The two incident faces are enough for the usual link and movement tests. */
+static size_t pm_proxy_batch(geomlib_trimesh *m, pm_topo *tp, const uint8_t *fixed,
+                             uint8_t *touched, uint32_t *stamp, size_t limit, float len)
+{
+    size_t done = 0, n = m->vertex_count;
+    uint32_t pair[2];
+    pm_topo local = *tp;
+    local.corner_tri = pair;
+    memset(touched, 0, n);
+    memset(stamp, 0, n * sizeof(uint32_t));
+    for (uint32_t v = 0; v < n && done < limit; ++v) {
+        pm_edge edge = {0};
+        uint32_t a = PM_NONE;
+        float best = len * len;
+        if (touched[v] || fixed[v]) continue;
+        for (uint32_t j = tp->off[v]; j < tp->off[v + 1]; ++j) {
+            const uint32_t *f = m->indices + 3 * (size_t)tp->ring[j];
+            uint32_t w = f[0] == v ? f[1] : f[1] == v ? f[2] : f[0];
+            geomlib_vec3 d;
+            float d2;
+            if (touched[w]) continue;
+            d = geomlib_vec3_sub(m->vertices[v], m->vertices[w]);
+            d2 = geomlib_vec3_dot(d, d);
+            if (d2 < best) { a = w; best = d2; }
+        }
+        if (a == PM_NONE) continue;
+        for (uint32_t j = tp->off[v]; j < tp->off[v + 1]; ++j) {
+            const uint32_t *f = m->indices + 3 * (size_t)tp->ring[j];
+            if (f[0] == a || f[1] == a || f[2] == a) {
+                if (edge.count == 2) { ++edge.count; break; }
+                pair[edge.count++] = tp->ring[j];
+            }
+        }
+        if (edge.count != 2 || !pm_link_ok(m, &local, &edge, a, v, fixed, touched, stamp, v + 1)) continue;
+        geomlib_vec3 p = fixed[a] ? m->vertices[a] :
+            geomlib_vec3_mul(geomlib_vec3_add(m->vertices[a], m->vertices[v]), 0.5f);
+        if (!pm_move_ok(m, tp, a, v, p, 3 * len, NULL, NULL) ||
+            !pm_move_ok(m, tp, v, a, p, 3 * len, NULL, NULL)) continue;
+        m->vertices[a] = p;
+        pm_merge(m, tp, a, v, touched);
+        ++done;
+    }
+    if (done) pm_drop_degenerate(m, NULL);
+    return done;
+}
+
+int geomlib_premesh_proxy(geomlib_trimesh *m, size_t target, float len, float feature_angle,
+                           uint8_t *sharp, geomlib_proxy_filter *filter)
+{
+    pm_topo tp = {0};
+    size_t n = m->vertex_count;
+    uint8_t *fixed = NULL, *touched = NULL;
+    uint32_t *stamp = NULL;
+    float crease = pm_crease_cos(feature_angle);
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    if (n < 4 || target < 4 || (target & 1) || target > m->triangle_count ||
+        !(len > 0) || !isfinite(len)) return GEOMLIB_MESH_ERROR_INVALID;
+    if (n > SIZE_MAX / sizeof(uint32_t) - 2 || n > UINT32_MAX - 2 || m->triangle_count > UINT32_MAX / 3 ||
+        m->triangle_count > SIZE_MAX / (3 * sizeof(pm_edge))) return rc;
+    stamp = (uint32_t *)malloc(n * sizeof(uint32_t));
+    fixed = (uint8_t *)calloc(n, 1);
+    touched = (uint8_t *)malloc(n);
+    tp.off = (uint32_t *)malloc((n + 2) * sizeof(uint32_t));
+    tp.ring = (uint32_t *)malloc(3 * m->triangle_count * sizeof(uint32_t));
+    if (!stamp || !fixed || !touched || !tp.off || !tp.ring) goto done;
+    rc = GEOMLIB_MESH_ERROR_INVALID;
+    pm_proxy_rings(m, &tp);
+    if (sharp) memset(sharp, 0, m->triangle_count);
+    if (!pm_closed_links(m, &tp, stamp, fixed, crease, sharp, filter) ||
+        !pm_connected(m, &tp, stamp, touched)) goto done;
+    for (int pass = 0; pass < PM_MAX_SWEEPS && m->triangle_count > target; ++pass) {
+        size_t remaining = (m->triangle_count - target + 1) / 2;
+        if (pass) pm_proxy_rings(m, &tp);
+        if (!pm_proxy_batch(m, &tp, fixed, touched, stamp, remaining, len)) break;
+    }
+    if (m->triangle_count > target || !m->triangle_count) goto done;
+    uint32_t *indices = realloc(m->indices, 3 * m->triangle_count * sizeof(uint32_t));
+    if (indices) {
+        m->indices = indices;
+        m->triangle_capacity = m->triangle_count;
+    }
+    rc = geomlib_remove_isolated_vertices(m);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = pm_flip(m, crease, 0.0f, NULL);
+    if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    pm_proxy_rings(m, &tp);
+    if (m->vertex_count != m->triangle_count / 2 + 2 || !pm_closed_links(m, &tp, stamp, NULL, crease, NULL, NULL) ||
+        !pm_connected(m, &tp, stamp, touched))
+        rc = GEOMLIB_MESH_ERROR_INVALID;
+done:
+    free(fixed); free(touched); free(stamp);
+    pm_topo_free(&tp);
+    return rc;
 }
 
 int geomlib_premesh_flip(geomlib_trimesh *mesh, float feature_angle)

@@ -167,6 +167,11 @@ int geomlib_quadmesh_local_subdivide(const geomlib_quadmesh *in,
  * direction field or the boundary. The quad size is params->target_edge_length, or the mean
  * input edge length when 0. params may be NULL for defaults.
  *
+ * Large smooth closed genus-zero parts may use a reduced field solve
+ * followed by fitting and validation on the original surface. Selection
+ * is per part and keeps the scene's quad size. Set FQ_PROXY=0 to force
+ * full-resolution field solves.
+ *
  * Every connected part keeps its genus and its holes. Rows of quads run along each
  * boundary. A vertex lies on every sharp corner (interior angle under 135 or over 225
  * degrees), except where an outline is jagged at the size of the quads: there corners

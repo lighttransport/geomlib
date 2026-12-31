@@ -1758,4 +1758,169 @@ FQ_ORIENT_DUMP operator/RHS capture.
 Prototype coordinate-bisection ordering in `chol_order_spatial`, gated by
 `FQ_CHOL_SPATIAL=1`. On Fumane index 12 it increased factor entries from
 32.0 M to 77.2 M and orientation wall from 17.1 to 59.1 s. Hash unchanged.
-Not viable as implemented; kept behind the flag for further work.
+The following redesign removes this experiment.
+
+### Four-thread closed-surface proxy experiment (2026-12-31)
+
+On the intact Fumane member 12, `FQ_PROXY=8` reduces 1,035,026 triangles
+to 129,378. It keeps the full input edge length and area for the requested
+392,544 quads. The reduced mesh supplies the orientation, cones, cut,
+lattice and pullback. The cut, basis and proxy are released before indexing
+the original surface for projection.
+
+Check directed vertex links and connectedness before and after reduction.
+Pin crease vertices and collapse independent short edges with link and
+normal checks. Keep a compact vertex-to-face incidence table between
+batches. On the large test the orientation factor shrank from 32,029,650
+to 3,395,385 entries. The default direct solver remains available.
+
+Fitting now reuses vertex counts, the incidence table and closest-triangle
+hints. Workers compute independent fitted squares, then vertices gather
+the contributions in face order. Geometry-only scores avoid rebuilding
+topology at every checkpoint. On the proxy path, stop the global fit when
+gains are small, then improve deficient fans on the original surface and
+reduce triangle centroid errors near ridges. Validate the complete mesh
+before accepting it. Check the output triangle centroids against the
+original surface, then use a spatial hash to verify coverage of source
+vertices, triangle centroids and protected crease samples. A missed
+topology, density, shape or coverage gate discards the candidate and
+runs the ordinary field path. The separate distance run uses independent
+closest-point queries to measure all six distance statistics.
+
+Five sequential strict Release `--off-stdin` processes with at most four
+CPU workers and a 2 GiB address-space guard used the following resources.
+Each run includes the coverage check. Other applications were active on
+the Ryzen 5 2400G with four CPU threads available and boost off. No other
+GeomLib validation jobs overlapped these five runs.
+
+| Run | Wall seconds, including OFF I/O | Peak KiB |
+| --- | ---: | ---: |
+| 1 | 19.481 | 200964 |
+| 2 | 19.738 | 200972 |
+| 3 | 18.951 | 201008 |
+| 4 | 19.658 | 201120 |
+| 5 | 24.094 | 201184 |
+
+The median was 19.658 s and the maximum peak was 196.47 MiB. Both
+the stretch target (35 s, 400 MiB) and research target (20 s, 256 MiB)
+passed on this run set. One run exceeded 20 seconds. The
+sixth run with distance sampling returned the same hash as the five
+timed runs, without recovery. Use `tools/quad_compare/bench_million.py`
+to repeat the measurement.
+
+One subsequent full-resolution direct run with the same executable
+took 116.46 s and peaked at 734,440 KiB (717.23 MiB) during orientation.
+It reproduced the earlier reference hash. Host load varied, so this
+single run is useful for confirming output and memory use. A precise
+speedup estimate would require paired trials under controlled load.
+
+| Metric | Packed direct reference | One-eighth proxy |
+| --- | ---: | ---: |
+| Quads | 392478 | 392600 |
+| Minimum / mean scaled Jacobian | 0.480 / 0.825 | 0.487541 / 0.828737 |
+| Minimum corner Jacobian | 0.853812 | 0.806949 |
+| Mean angle deviation in degrees | 0.2 (rounded) | 0.268897 |
+| Input maximum / mean | 1.033509 / 0.014096 | 1.097441 / 0.013627 |
+| Output maximum / mean | 0.798264 / 0.007441 | 0.795352 / 0.007540 |
+| Crease maximum / mean | 0.927408 / 0.187704 | 0.929377 / 0.185392 |
+| Mesh hash | `211a24e2d4ae2898` | `27304a0fc234ddb0` |
+
+Both outputs have Euler characteristic two, eight irregular vertices,
+zero boundary edges and zero triangles. The proxy clears the 1.10 input
+maximum by only 0.002559 input edge lengths. Before the local ridge
+pass, input, output and crease maxima were 1.126224, 0.926987 and
+1.012774. Uncorrected one-sixteenth solves with zero, one and two
+subdivision rounds missed the distance gates.
+
+The spatial ordering prototype has been removed. It could index real
+matrix rows beyond the vertex coordinates and requeue an unsplit block.
+In a controlled 960-case comparison, the global 25-step cap changed
+132 rows and added one narrow-torus warning. Keep 25 only for large
+packed closed field solves. Public, real fallback and MIQ solves use
+50. Diagnostic captures now distinguish `.packed` and `.real` files.
+
+The first trial kept the proxy opt-in. Of four other large intact scans, member 304
+passed with 274,961 quads. Members 608 and 450 failed before the
+coverage check. Member 584 met the shape gates but missed a crease by
+1.349568 edge lengths. The coverage check now rejects it. The same check
+rejects a quarter-size proxy on member 12 with a crease error of 1.043595.
+Three smaller intact scans near 65,536 faces (574, 614 and 194) rejected
+the proxy and reproduced the respective direct hashes on recovery. These
+attempts cost time, so enabling the proxy for all scans would penalize
+inputs that require recovery.
+
+Compared with the 50-step reference, four of 960 generated rows changed
+with no new flags. All 408 jagged-boundary holdouts were clean. The
+direct path matched on 732 scan patches, 15 larger cuts and 12 CAD
+fixtures, excluding timing and memory fields.
+
+All 268 strict C11 tests passed. The 39 focused and related tests
+passed with both optional backends enabled and with both disabled.
+All 27 focused tests passed under ASan and UBSan with leak detection.
+The sanitized full-scale proxy
+also returned the same hash with no recovery. The strict C11 WebAssembly
+build with Emscripten 7.0.5 passed all 231 smoke checks.
+
+### Automatic field selection for scenes (2026-12-31)
+
+The field solver now tries the one-eighth proxy automatically on suitable
+closed components. `FQ_PROXY=auto` is equivalent to leaving it unset.
+`FQ_PROXY=0` retains full-resolution solving. Explicit divisors still bypass
+the automatic screen for experiments. They retain all final quality checks.
+
+Use the original scene's requested edge length throughout. A single clean
+shell takes the shortcut before component extraction. For mixed inputs,
+group face numbers in input order once and reuse the vertex remap. Only
+reset entries touched by a component. This avoids rescanning every face
+and resetting every vertex for each part. Open sheets, handles and smaller
+components follow the original solver. A rejected proxy is never tried
+again on the unchanged shell.
+
+Estimate the target count Q from the component's area. Require Q at
+least 131,072 and between one quarter and one half of the input triangle
+count. A second check measures the mean squared change in adjacent unit
+normals in the directed link traversal, before any collapse. Cap it at
+`2 * (1 - cos(5.5 degrees)) * min(1, Q / 262144)`. These empirical
+thresholds predict an opportunity to save time. The actual acceptance
+criteria are unchanged.
+
+- In 12 generated sphere and ellipsoid trials with 65,536 through 802,816
+  triangles, the six finer cases passed the proxy gates. The six coarser
+  trials missed the 0.3 degree limit. The automatic size screen separates
+  these two groups.
+- All 14 rough single-shell scans tested with a rejected forced proxy
+  skipped the solve under automatic selection. The internal screen took
+  0.12 to 0.72 s in those loaded runs, excluding CLI parsing. On member
+  98 the automatic and disabled modes produced hash `dee711e9fcb7a134`.
+- An initial limit of 0.01 admitted the 868,034-triangle component of
+  member 446. It failed during fitting and needed a full solve. The
+  tighter limit skips it in 0.54 s and reproduces the recovery hash
+  `898bfa5c704ae599`. The direct result still has JACOBIAN and DENT
+  warnings. Automatic selection cannot fix those defects.
+- Member 304 passed alone and with an interleaved open square. The mixed
+  result had 274,962 quads, Euler characteristic three, four boundary
+  edges, one boundary loop and no lost corners.
+- A 409,600-triangle sphere passed alone but its reindexed mixed-scene
+  counterpart initially missed the angle limit at 0.321918 degrees.
+  When the square score plateaus within 20% above the limit, continuing
+  the existing fitting schedule before discarding the hints brought it
+  to 0.293733 degrees. The closed test group covers that scene.
+
+On the same machine with other compiler jobs active, the strict Release
+automatic benchmark took 28.451, 32.320, 25.753, 26.729 and 28.155 s.
+Median wall was 28.155 s and the highest peak was 201,124 KiB (196.41 MiB).
+This run set passed the stretch target and the research memory target.
+It missed the research time target. All six processes selected the
+one-eighth proxy without recovery. The distance run reproduced the
+earlier hash and all six distance values.
+
+A subsequent pair on the same binary took 27.69 s wall and 20.70 s
+CPU with `FQ_PROXY=8`, then 25.84 s wall and 20.83 s CPU with automatic
+selection. Both returned `27304a0fc234ddb0`. This single pair gives a
+rough comparison under contention. It cannot establish a speed difference.
+
+All 27 focused strict tests passed. The closed group also passed after
+adding the mixed sphere fixture and the extra fit check, both in strict
+Release and under ASan and UBSan with leak detection. All 72 generated
+closed rows matched the preceding build. All 231 WebAssembly smoke checks
+passed.

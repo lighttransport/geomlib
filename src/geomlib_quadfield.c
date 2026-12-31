@@ -8,6 +8,7 @@
  */
 
 #include "geomlib_quad_internal.h"
+#include "geomlib_closest_triangle.h"
 
 #include "geomlib/geomlib_topology.h"
 
@@ -103,43 +104,59 @@ size_t geomlib_fq_map_find(const fq_map *m, uint64_t key)
     return SIZE_MAX;
 }
 
-/* Copy the triangles of `m` whose label is `c`, with their own vertices. */
-static int fq_extract_part(const geomlib_trimesh *m, const uint32_t *label, uint32_t c,
-                           geomlib_trimesh *out)
+/* Group face numbers once in input order. Sharing the vertex remap
+ * avoids a full scene scan and reset for every disconnected piece. */
+typedef struct {
+    uint32_t count, *faces, *end, *map;
+    uint8_t *closed;
+} fq_parts;
+
+static void fq_parts_free(fq_parts *parts)
 {
-    size_t t, nt = 0, nv = 0, i;
-    uint32_t *map = (uint32_t *)malloc((m->vertex_count + 1) * sizeof(uint32_t));
-    geomlib_trimesh src = {0};
-    int rc;
-    if (!map) return GEOMLIB_MESH_ERROR_MEMORY;
-    memset(map, 0xff, m->vertex_count * sizeof(uint32_t));
-    for (t = 0; t < m->triangle_count; ++t) nt += label[t] == c;
-    src.indices = (uint32_t *)malloc((3 * nt + 1) * sizeof(uint32_t));
-    src.vertices = (geomlib_vec3 *)malloc((3 * nt + 1) * sizeof(geomlib_vec3));
-    if (!src.indices || !src.vertices) {
-        free(map); free(src.indices); free(src.vertices);
-        return GEOMLIB_MESH_ERROR_MEMORY;
-    }
-    for (t = 0, i = 0; t < m->triangle_count; ++t) {
-        int k;
-        if (label[t] != c) continue;
-        for (k = 0; k < 3; ++k) {
-            uint32_t v = m->indices[3 * t + (size_t)k];
-            if (map[v] == UINT32_MAX) { map[v] = (uint32_t)nv; src.vertices[nv++] = m->vertices[v]; }
-            src.indices[i++] = map[v];
-        }
-    }
-    src.vertex_count = nv;
-    src.triangle_count = nt;
-    rc = geomlib_qm_copy_trimesh(&src, out);
-    free(map); free(src.indices); free(src.vertices);
-    return rc;
+    free(parts->faces); free(parts->end); free(parts->map); free(parts->closed);
+    memset(parts, 0, sizeof(*parts));
 }
 
-/* Label the triangles by parts connected through edges; closed[c] tells whether
- * every edge of part c has two triangles. */
-static int fq_label_parts(const geomlib_trimesh *m, uint32_t **label_out,
-                          uint8_t **closed_out, uint32_t *count_out)
+static int fq_extract_part(const geomlib_trimesh *m, const fq_parts *parts, uint32_t c,
+                           geomlib_trimesh *out)
+{
+    size_t first = c ? parts->end[c - 1] : 0, nt = parts->end[c] - first;
+    uint32_t *map = parts->map;
+    geomlib_trimesh src = {0};
+    src.indices = (uint32_t *)malloc(3 * nt * sizeof(uint32_t));
+    src.vertex_capacity = m->vertex_count < 3 * nt ? m->vertex_count : 3 * nt;
+    src.triangle_capacity = nt;
+    src.vertices = (geomlib_vec3 *)malloc(src.vertex_capacity * sizeof(geomlib_vec3));
+    if (!src.indices || !src.vertices) {
+        geomlib_trimesh_free(&src);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (size_t t = 0; t < nt; ++t) {
+        const uint32_t *f = m->indices + 3 * (size_t)parts->faces[first + t];
+        for (size_t k = 0; k < 3; ++k) {
+            uint32_t v = f[k];
+            if (map[v] == UINT32_MAX) {
+                map[v] = (uint32_t)src.vertex_count;
+                src.vertices[src.vertex_count++] = m->vertices[v];
+            }
+            src.indices[3 * t + k] = map[v];
+        }
+    }
+    /* Edge-disconnected components can still share a vertex. */
+    if (c + 1 < parts->count) {
+        for (size_t t = 0; t < nt; ++t) {
+            const uint32_t *f = m->indices + 3 * (size_t)parts->faces[first + t];
+            for (size_t k = 0; k < 3; ++k) map[f[k]] = UINT32_MAX;
+        }
+    }
+    src.triangle_count = nt;
+    *out = src;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+/* Label parts connected through edges. A part is closed if every edge
+ * has two incident triangles. */
+static int fq_label_parts(const geomlib_trimesh *m, fq_parts *parts)
 {
     size_t T = m->triangle_count, t, i, n = 0;
     qm_corner *cs = (qm_corner *)malloc((3 * T + 1) * sizeof(qm_corner));
@@ -178,10 +195,25 @@ static int fq_label_parts(const geomlib_trimesh *m, uint32_t **label_out,
         if (j - i != 2) closed[label[cs[i].face]] = 0;
         i = j;
     }
-    free(cs); free(up);
-    *label_out = label;
-    *closed_out = closed;
-    *count_out = (uint32_t)n;
+    free(cs);
+    /* Reuse the union-find storage for the stable scatter. The start
+     * offsets become exclusive ends as we insert each component's faces. */
+    uint32_t *end = (uint32_t *)calloc(n + 1, sizeof(uint32_t));
+    uint32_t *map = (uint32_t *)malloc(m->vertex_count * sizeof(uint32_t));
+    if (!end || !map) {
+        free(end); free(map); free(label); free(up); free(closed);
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    for (t = 0; t < T; ++t) ++end[label[t] + 1];
+    for (i = 1; i < n; ++i) end[i] += end[i - 1];
+    for (t = 0; t < T; ++t) up[end[label[t]]++] = (uint32_t)t;
+    free(label);
+    memset(map, 0xff, m->vertex_count * sizeof(uint32_t));
+    parts->faces = up;
+    parts->map = map;
+    parts->end = end;
+    parts->closed = closed;
+    parts->count = (uint32_t)n;
     return GEOMLIB_MESH_SUCCESS;
 }
 
@@ -206,6 +238,144 @@ static int fq_append(geomlib_quadmesh *a, geomlib_quadmesh *b)
     return GEOMLIB_MESH_SUCCESS;
 }
 
+/* Check source samples against the same two triangles per quad as the
+ * distance benchmark. Any nearby point on a triangle proves the sample
+ * is covered. Bins only narrow the search, so a missed long face causes
+ * conservative rejection, never acceptance. */
+typedef struct {
+    const geomlib_trimesh *src;
+    const geomlib_quadmesh *out;
+    const uint8_t *sharp;
+    uint32_t *head, *next;
+    size_t mask;
+    double inv, size;
+    int failed[QM_MAX_WORKERS];
+} fq_coverage;
+
+static int fq_bin(geomlib_vec3 p, double inv, uint32_t cell[3])
+{
+    double v[3] = {p.x * inv, p.y * inv, p.z * inv};
+    for (int k = 0; k < 3; ++k) {
+        if (!(fabs(v[k]) < INT32_MAX)) return 0;
+        cell[k] = (uint32_t)(int32_t)floor(v[k]);
+    }
+    return 1;
+}
+
+static size_t fq_bin_hash(uint32_t x, uint32_t y, uint32_t z, size_t mask)
+{
+    return ((x * 73856093u) ^ (y * 19349663u) ^ (z * 83492791u)) & mask;
+}
+
+static int fq_near(geomlib_vec3 p, geomlib_vec3 q, double limit2)
+{
+    double x = (double)p.x - q.x, y = (double)p.y - q.y, z = (double)p.z - q.z;
+    return x*x + y*y + z*z <= limit2;
+}
+
+static int fq_covered(const fq_coverage *c, geomlib_vec3 p, double limit)
+{
+    const geomlib_vec3 *v = c->out->vertices;
+    uint32_t cell[3];
+    double d2 = limit * limit;
+    if (!fq_bin(p, c->inv, cell)) return 0;
+    /* Start in the sample's own bin. Most samples are within range of a
+     * vertex or a diagonal midpoint and need no triangle projection. */
+    for (int k = 0; k < 27; ++k) {
+        int b = (k + 13) % 27;
+        size_t h = fq_bin_hash(cell[0] + b % 3 - 1, cell[1] + b / 3 % 3 - 1,
+                               cell[2] + b / 9 - 1, c->mask);
+        for (uint32_t i = c->head[h]; i != UINT32_MAX; i = c->next[i]) {
+            const uint32_t *f = c->out->quads + 4 * (size_t)i;
+            geomlib_vec3 a = v[f[0]], b1 = v[f[1]], d = v[f[2]], e = v[f[3]];
+            if (fq_near(p, a, d2) || fq_near(p, b1, d2) || fq_near(p, d, d2) ||
+                fq_near(p, e, d2) || fq_near(p, geomlib_vec3_mul(geomlib_vec3_add(a, d), 0.5f), d2) ||
+                fq_near(p, cp_triangle(p, a, b1, d), d2) || fq_near(p, cp_triangle(p, a, d, e), d2))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static void fq_coverage_range(size_t begin, size_t end, unsigned id, void *user)
+{
+    fq_coverage *c = user;
+    const geomlib_vec3 *v = c->src->vertices;
+    if (c->failed[id]) return;
+    for (size_t i = begin; i < end; ++i) {
+        if (i < c->src->vertex_count) {
+            if (!fq_covered(c, v[i], 1.1 * c->size)) goto fail;
+        } else {
+            size_t t = i - c->src->vertex_count;
+            const uint32_t *f = c->src->indices + 3 * t;
+            geomlib_vec3 center = geomlib_vec3_mul(geomlib_vec3_add(v[f[0]],
+                geomlib_vec3_add(v[f[1]], v[f[2]])), 1.0f / 3);
+            if (!fq_covered(c, center, 1.1 * c->size)) goto fail;
+            if (!c->sharp[t]) continue;
+            for (int j = 0; j < 3; ++j) {
+                if (!(c->sharp[t] & (1u << j))) continue;
+                geomlib_vec3 a = v[f[j]], b = v[f[(j + 1) % 3]];
+                if (!fq_covered(c, a, c->size) || !fq_covered(c, b, c->size) ||
+                    !fq_covered(c, geomlib_vec3_mul(geomlib_vec3_add(a, b), 0.5f), c->size)) goto fail;
+            }
+        }
+    }
+    return;
+fail:
+    c->failed[id] = 1;
+}
+
+int geomlib_fq_covers_source(const geomlib_trimesh *src, const geomlib_quadmesh *out,
+                             const uint8_t *sharp, double size)
+{
+    fq_coverage c = {0};
+    size_t cap = 1;
+    int rc = GEOMLIB_MESH_ERROR_MEMORY;
+    if (out->quad_count > UINT32_MAX || out->quad_count > SIZE_MAX / (4 * sizeof(uint32_t))) return rc;
+    while (cap < 2 * out->quad_count) cap *= 2;
+    c.src = src;
+    c.out = out;
+    c.sharp = sharp;
+    c.size = size;
+    c.inv = 0.5 / size;
+    c.mask = cap - 1;
+    c.head = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    c.next = (uint32_t *)malloc(out->quad_count * sizeof(uint32_t));
+    if (!c.head || !c.next) goto done;
+    memset(c.head, 0xff, cap * sizeof(uint32_t));
+    rc = GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < out->quad_count; ++i) {
+        const uint32_t *f = out->quads + 4 * i;
+        uint32_t cell[3];
+        geomlib_vec3 mid = geomlib_vec3_mul(geomlib_vec3_add(out->vertices[f[0]], out->vertices[f[2]]), 0.5f);
+        if (!fq_bin(mid, c.inv, cell)) goto done;
+        size_t h = fq_bin_hash(cell[0], cell[1], cell[2], c.mask);
+        c.next[i] = c.head[h];
+        c.head[h] = (uint32_t)i;
+    }
+    qm_project_batch(src->vertex_count + src->triangle_count, fq_coverage_range, &c);
+    for (size_t i = 0; i < QM_MAX_WORKERS; ++i) if (c.failed[i]) goto done;
+    rc = GEOMLIB_MESH_SUCCESS;
+done:
+    free(c.head); free(c.next);
+    return rc;
+}
+
+/* A scene may mix large shells with sheets and higher genus parts.
+ * All components inherit the same requested edge length. */
+static int fq_solve_part(const geomlib_trimesh *part, int closed, int probe, float quad,
+                         const geomlib_quadremesh_params *p, geomlib_quadmesh *q)
+{
+    if (!closed) return geomlib_fq_open_part(part, quad, p, q);
+    if (probe && part->triangle_count >= 65536) {
+        geomlib_quadremesh_params local = *p;
+        local.target_edge_length = quad;
+        int rc = geomlib_fq_try_proxy(part, &local, q);
+        if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) return rc;
+    }
+    return geomlib_fq_closed_part(part, quad, p, q);
+}
+
 int geomlib_quadrangulate_field(const geomlib_trimesh *input,
                                 const geomlib_quadremesh_params *params,
                                 geomlib_quadmesh *output)
@@ -214,8 +384,7 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
     const geomlib_quadremesh_params *p = params ? params : &def;
     geomlib_trimesh work = {0}, part = {0};
     geomlib_quadmesh q = {0};
-    uint32_t *label = NULL, count = 0, c;
-    uint8_t *closed = NULL;
+    fq_parts parts = {0};
     float quad = p->target_edge_length;
     int rc;
     size_t i;
@@ -231,6 +400,20 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         if (!cap) cap = sizeof(size_t) >= 8 ? ((size_t)10 << 30) : (size_t)-1;
         if (input->triangle_count > cap / QM_BYTES_PER_TRIANGLE)
             return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    /* The reducer checks indices too, but rejected inputs also reach
+     * component extraction, where indices address the vertex remap. */
+    if (!input->vertex_count || input->vertex_count > UINT32_MAX ||
+        input->vertex_count > SIZE_MAX / sizeof(geomlib_vec3))
+        return GEOMLIB_MESH_ERROR_INVALID;
+    for (i = 0; i < 3 * input->triangle_count; ++i)
+        if (input->indices[i] >= input->vertex_count) return GEOMLIB_MESH_ERROR_INVALID;
+
+    /* A single clean shell can avoid copying, repairing and labelling
+     * the full mesh. The reducer verifies connectedness before solving. */
+    if (input->triangle_count >= 65536) {
+        rc = geomlib_fq_try_proxy(input, p, output);
+        if (rc == GEOMLIB_MESH_SUCCESS || rc == GEOMLIB_MESH_ERROR_MEMORY) return rc;
     }
     rc = geomlib_qm_copy_trimesh(input, &work);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
@@ -249,19 +432,28 @@ int geomlib_quadrangulate_field(const geomlib_trimesh *input,
         if (!(quad > 1e-12f)) quad = 1.0f;
     }
 
-    rc = fq_label_parts(&work, &label, &closed, &count);
+    rc = fq_label_parts(&work, &parts);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    for (c = 0; c < count; ++c) {
-        rc = fq_extract_part(&work, label, c, &part);
+    /* Do not solve a rejected single shell twice. Cleanup can change
+     * the topology, for instance by removing duplicated triangles. */
+    uint32_t count = parts.count;
+    int probe = count > 1 || work.triangle_count != input->triangle_count ||
+                work.vertex_count != input->vertex_count;
+    for (uint32_t c = 0; c < count; ++c) {
+        int closed = parts.closed[c];
+        rc = fq_extract_part(&work, &parts, c, &part);
+        if (c + 1 == count) {
+            geomlib_trimesh_free(&work);
+            fq_parts_free(&parts);
+        }
         if (rc == GEOMLIB_MESH_SUCCESS)
-            rc = closed[c] ? geomlib_fq_closed_part(&part, (double)quad, p, &q)
-                           : geomlib_fq_open_part(&part, (double)quad, p, &q);
+            rc = fq_solve_part(&part, closed, probe, quad, p, &q);
         geomlib_trimesh_free(&part);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = fq_append(output, &q);
         if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     }
 done:
-    free(label); free(closed);
+    fq_parts_free(&parts);
     geomlib_trimesh_free(&work);
     if (rc != GEOMLIB_MESH_SUCCESS) geomlib_quadmesh_free(output);
     return rc;

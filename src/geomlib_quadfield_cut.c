@@ -49,7 +49,7 @@ int geomlib_fq_vs_solve_direct(const geomlib_trimesh *m, const double *wi,
     }
     rc = geomlib_spmat_from_triplets(rows, cols, vals, nnz, n, n, &A);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
-    rc = geomlib_chol_factor(&A, &chol, NULL);
+    rc = geomlib_chol_factor(&A, &chol);
     geomlib_spmat_free(&A);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
     geomlib_chol_solve(&chol, b, x);

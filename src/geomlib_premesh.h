@@ -65,6 +65,19 @@ int geomlib_premesh_split(geomlib_trimesh *mesh, float max_len, size_t max_tris)
 int geomlib_premesh_contract(geomlib_trimesh *mesh, const uint32_t *label,
                              uint32_t *root);
 
+/* Optional pre-collapse limit on the mean squared difference between
+ * unit normals of adjacent faces. Measured on the original surface. */
+typedef struct geomlib_proxy_filter {
+    double limit, mean;
+} geomlib_proxy_filter;
+
+/* Coarsen an oriented closed genus-zero mesh in place. Same input rules
+ * as contract, with no isolated vertices. Reject pinches and missed targets.
+ * Optional sharp receives a three-bit mask per original triangle, one bit
+ * for each directed edge above the feature angle (one side only). */
+int geomlib_premesh_proxy(geomlib_trimesh *mesh, size_t target, float len, float feature_angle,
+                           uint8_t *sharp, geomlib_proxy_filter *filter);
+
 /* Flip interior edges while that increases the smallest angle. Edges with a
  * dihedral above feature_angle degrees are kept; <= 0 flips any edge. */
 int geomlib_premesh_flip(geomlib_trimesh *mesh, float feature_angle);

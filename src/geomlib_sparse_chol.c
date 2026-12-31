@@ -182,113 +182,6 @@ done:
     return rc;
 }
 
-
-static int _spatial_axis;
-static const double *_spatial_coords;
-static int _spatial_cmp(const void *pa, const void *pb)
-{
-    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
-    double xa = _spatial_coords[3 * a + _spatial_axis];
-    double xb = _spatial_coords[3 * b + _spatial_axis];
-    return (xa > xb) - (xa < xb);
-}
-
-static int chol_order_spatial(const geomlib_spmat *a, uint32_t *perm, size_t leaf, const double *coords)
-{
-    size_t n = a->nrows;
-    uint8_t *side = (uint8_t *)malloc(n);
-    uint8_t *is_sep = (uint8_t *)calloc(n, 1);
-    uint32_t *tmp = (uint32_t *)malloc(n * sizeof(uint32_t));
-    size_t *stack_lo = (size_t *)malloc(2 * (n + 1) * sizeof(size_t));
-    size_t *stack_hi = (size_t *)malloc(2 * (n + 1) * sizeof(size_t));
-    size_t sp = 0;
-    if (!side || !is_sep || !tmp || !stack_lo || !stack_hi) {
-        free(side); free(is_sep); free(tmp); free(stack_lo); free(stack_hi);
-        return GEOMLIB_SPARSE_ERROR_MEMORY;
-    }
-    for (size_t i = 0; i < n; ++i) perm[i] = (uint32_t)i;
-    stack_lo[0] = 0; stack_hi[0] = n; sp = 1;
-    while (sp > 0) {
-        size_t lo, hi, m;
-        --sp;
-        lo = stack_lo[sp]; hi = stack_hi[sp];
-        m = hi - lo;
-        if (m <= leaf) continue;
-        /* bounding box */
-        double mn[3] = {1e300,1e300,1e300}, mx[3] = {-1e300,-1e300,-1e300};
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            for (int d = 0; d < 3; ++d) {
-                double val = coords[3 * v + d];
-                if (val < mn[d]) mn[d] = val;
-                if (val > mx[d]) mx[d] = val;
-            }
-        }
-        int axis = 0;
-        double best = mx[0]-mn[0];
-        for (int d = 1; d < 3; ++d) {
-            double ext = mx[d]-mn[d];
-            if (ext > best) { best = ext; axis = d; }
-        }
-        /* median split */
-        _spatial_axis = axis;
-        _spatial_coords = coords;
-        qsort(perm + lo, m, sizeof(uint32_t), _spatial_cmp);
-        size_t mid = lo + m / 2;
-        double median = coords[3 * perm[mid] + axis];
-        /* mark sides */
-        for (size_t i = 0; i < n; ++i) side[i] = 0;
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            side[v] = (coords[3 * v + axis] < median) ? 0 : 1;
-        }
-        /* Simpler: separator if any neighbor in opposite side */
-        for (size_t i = lo; i < hi; ++i) is_sep[perm[i]] = 0;
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            int vside = side[v];
-            int sep = 0;
-            for (size_t k = a->rowptr[v]; k < a->rowptr[v + 1]; ++k) {
-                uint32_t w = a->colidx[k];
-                if (w >= n) continue;
-                if (side[w] != (uint8_t)vside && side[w] <= 1) {
-                    // w opposite side and part of this block? check range membership not needed
-                    sep = 1;
-                    break;
-                }
-            }
-            if (sep) is_sep[v] = 1;
-        }
-        /* compact: left, right, separator */
-        /* We'll build into tmp */
-        size_t p = lo;
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            if (is_sep[v]) continue;
-            if (side[v] == 0) tmp[p++] = v;
-        }
-        size_t left_end = p;
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            if (is_sep[v]) continue;
-            if (side[v] == 1) tmp[p++] = v;
-        }
-        size_t right_end = p;
-        for (size_t i = lo; i < hi; ++i) {
-            uint32_t v = perm[i];
-            if (is_sep[v]) tmp[p++] = v;
-        }
-        for (size_t i = lo; i < hi; ++i) perm[i] = tmp[i];
-        size_t na = left_end - lo;
-        size_t nb = right_end - left_end;
-        if (na > 0) { stack_lo[sp]=lo; stack_hi[sp]=lo+na; ++sp; }
-        if (nb > 0) { stack_lo[sp]=lo+na; stack_hi[sp]=lo+na+nb; ++sp; }
-        /* separators at end are not recursed (they act as separator) */
-    }
-    free(side); free(is_sep); free(tmp); free(stack_lo); free(stack_hi);
-    return GEOMLIB_SPARSE_SUCCESS;
-}
-
 /* Pattern of row `i` of L, in topological order, written to stack[top, n). */
 static size_t chol_row_pattern(const geomlib_spmat *a, const uint32_t *perm,
                                const uint32_t *inv, const uint32_t *parent,
@@ -400,7 +293,7 @@ static int chol_hermitian_numeric(const geomlib_spmat *a, const double *imag, ge
     return GEOMLIB_SPARSE_SUCCESS;
 }
 
-static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol *out, const double *coords)
+static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol *out)
 {
     size_t n, i, k;
     uint32_t *inv = NULL, *parent = NULL, *anc = NULL, *mark = NULL, *stack = NULL;
@@ -431,11 +324,7 @@ static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol 
         goto done;
     /* Complex entries cost two doubles. Subdivide large systems further
      * to limit fill and the number of distinct row indices. */
-    if (coords) {
-        rc = chol_order_spatial(a, f.perm, imag && n >= GEOMLIB_CHOL_LARGE_COMPLEX ? 8 : CHOL_LEAF, coords);
-    } else {
-        rc = chol_order(a, f.perm, inv, imag && n >= GEOMLIB_CHOL_LARGE_COMPLEX ? 8 : CHOL_LEAF);
-    }
+    rc = chol_order(a, f.perm, inv, imag && n >= GEOMLIB_CHOL_LARGE_COMPLEX ? 8 : CHOL_LEAF);
     if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
     rc = GEOMLIB_SPARSE_ERROR_MEMORY;
     for (i = 0; i < n; ++i) inv[f.perm[i]] = (uint32_t)i;
@@ -574,15 +463,15 @@ done:
     return rc;
 }
 
-int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out, const double *coords)
+int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out)
 {
-    return chol_factor(a, NULL, out, coords);
+    return chol_factor(a, NULL, out);
 }
 
-int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out, const double *coords)
+int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out)
 {
     if (!imag) return GEOMLIB_SPARSE_ERROR_INVALID;
-    return chol_factor(a, imag, out, coords);
+    return chol_factor(a, imag, out);
 }
 
 static void chol_solve_pairs(geomlib_chol *f, const double *b, double *x)

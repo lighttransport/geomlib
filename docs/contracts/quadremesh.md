@@ -543,6 +543,28 @@ octagon cut (χ = 1, turns = 0, 4 cones).
 `target_edge_length` (quad size, default the mean input edge), `use_miq` (which
 orientation field is tried first on closed parts). `field_p5` has no effect any more.
 
+### Automatic selection for large shells
+
+The default field path can solve on a reduced surface for each eligible
+closed component. A single clean shell can bypass full-scene labelling.
+Otherwise a stable scatter groups triangles by edge connectivity, preserving
+first occurrence order and the scene's target edge length. Open components
+and closed components with handles retain their existing solvers.
+
+Before any collapse the reducer checks connectivity and directed vertex
+links and measures the mean squared difference of adjacent unit face normals.
+This dimensionless estimate and the requested density determine whether to
+attempt reduction. The automatic path uses one eighth of the input faces.
+The original component supplies area, projection, crease samples and
+the final surface checks. A rejected candidate is discarded before the
+ordinary solver runs on that component. Allocation failures return a memory
+error. Explicit memory limits and MIQ requests bypass automatic reduction.
+
+The proxy can change the mesh hash. `FQ_PROXY=0` disables reduction and
+`FQ_PROFILE=1` reports selection and recovery. The
+[comparison harness](../../tools/quad_compare/README.md#intact-million-triangle-cpu-benchmark)
+describes the thresholds and distance samples.
+
 ### Closed parts (since 2026-12-23)
 
 Every closed part gives a closed all-quad mesh of the same genus. Files:

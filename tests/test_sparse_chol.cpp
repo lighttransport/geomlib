@@ -41,7 +41,7 @@ static double worst_residual(const geomlib_spmat &a, const geomlib_spmat *packed
                              const double *imag = nullptr)
 {
     geomlib_chol f;
-    int rc = packed ? geomlib_chol_factor_hermitian(packed, imag, &f, NULL) : geomlib_chol_factor(&a, &f, NULL);
+    int rc = packed ? geomlib_chol_factor_hermitian(packed, imag, &f) : geomlib_chol_factor(&a, &f);
     if (rc != GEOMLIB_SPARSE_SUCCESS) return 1e300;
     size_t n = a.nrows;
     std::vector<double> b(n), x(n), ax(n);
@@ -168,7 +168,7 @@ int main()
         geomlib_spmat h = real.build(n), im = imag.build(n);
         check(worst_residual(a, &h, im.values) < 1e-12, "packed rotation residual and in-place solve");
         geomlib_chol f = {};
-        check(geomlib_chol_factor_hermitian(&h, nullptr, &f, NULL) == GEOMLIB_SPARSE_ERROR_INVALID,
+        check(geomlib_chol_factor_hermitian(&h, nullptr, &f) == GEOMLIB_SPARSE_ERROR_INVALID,
               "missing imaginary array");
         geomlib_spmat_free(&h);
         geomlib_spmat_free(&im);
@@ -227,7 +227,7 @@ int main()
         geomlib_spmat a = t.build(n);
         geomlib_chol f = {};
         check(worst_residual(a) < 1e-11, "shared row indices residual");
-        int rc = geomlib_chol_factor(&a, &f, NULL);
+        int rc = geomlib_chol_factor(&a, &f);
         check(rc == GEOMLIB_SPARSE_SUCCESS, "dense factor");
         if (rc == GEOMLIB_SPARSE_SUCCESS) {
             check(f.lp[n] - f.skip[n - 1] == n, "one shared row list");
@@ -247,8 +247,8 @@ int main()
         for (size_t i = 0; i < 100; ++i) d.add(i, i, i == 57 ? -1.0 : 1.0);
         geomlib_spmat a = s.build(100), b = d.build(100);
         geomlib_chol f;
-        check(geomlib_chol_factor(&a, &f, NULL) != GEOMLIB_SPARSE_SUCCESS, "singular rejected");
-        check(geomlib_chol_factor(&b, &f, NULL) != GEOMLIB_SPARSE_SUCCESS, "indefinite rejected");
+        check(geomlib_chol_factor(&a, &f) != GEOMLIB_SPARSE_SUCCESS, "singular rejected");
+        check(geomlib_chol_factor(&b, &f) != GEOMLIB_SPARSE_SUCCESS, "indefinite rejected");
         geomlib_spmat_free(&a);
         geomlib_spmat_free(&b);
     }
