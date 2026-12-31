@@ -45,6 +45,7 @@
 #include "geomlib_quality.h"
 #include "geomlib_subdivision.h"
 #include "geomlib_atlas.h"
+#include "geomlib_bake.h"
 #include "geomlib_tetramesh.h"
 #include "geomlib_cfd.h"
 #include "geomlib_optimize.h"

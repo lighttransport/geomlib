@@ -99,6 +99,10 @@ add_executable(test_atlas_quality test_atlas_quality.cpp)
 target_link_libraries(test_atlas_quality PRIVATE geomlib)
 add_test(NAME test_atlas_quality COMMAND test_atlas_quality)
 
+add_executable(test_bake test_bake.cpp)
+target_link_libraries(test_bake PRIVATE geomlib)
+add_test(NAME test_bake COMMAND test_bake)
+
 add_executable(test_atlas test_atlas.cpp)
 target_link_libraries(test_atlas PRIVATE geomlib)
 add_test(NAME test_atlas COMMAND test_atlas)
