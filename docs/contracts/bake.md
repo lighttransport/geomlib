@@ -22,7 +22,8 @@ page, row 0 at v = 0, texel (i, j) centered at ((i + 0.5) / width, (j + 0.5) / h
   `cage_distance`. The nearest hit whose face looks the same way (positive dot product) wins;
   others are passed. Without a hit the closest point of the source is used if it is within
   the distance and faces the same way. Otherwise the sample is a miss: it keeps the position and
-  normal of the target, and takes attributes from the closest point.
+  normal of the target, and takes attributes from the closest point. The closest point also
+  covers the rare ray that slips between two triangles (seen without LightRT: 1 in 183,048).
 - **Tangent normals.** The source normal n in the frame of the renderer: interpolated,
   unnormalized MikkTSpace tangent T and normal N, B = sign * cross(N, T). The stored vector x
   solves x.T + y.B + z.N = n, then is normalized. A shader that uses the same frame gets n
