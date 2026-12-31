@@ -4,7 +4,7 @@
  * Grid-based SDF booleans. Both solids are sampled on one shared grid built
  * from the union of their bounds; min / max / max(dA,-dB) combine the signed
  * distances and the existing marching-cubes path extracts the result surface.
- * `voxel_hint` <= 0 selects max_extent / 64.
+ * `voxel_hint` <= 0 selects max_extent / 32.
  *
  * C11, no external dependencies, wasm32 safe.
  */

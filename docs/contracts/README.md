@@ -208,4 +208,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Anisotropic metric tensors](metric.md) — done (Wave 3).
 - [Streaming tangent accumulation](tangent.md) — done (Wave 4).
 - [Mikkelsen-compatible tangent spaces](mikktspace.md) — done (Wave 4).
+- [SLIM parameterization](slim.md) — done.
+- [Quality texture atlas](atlas.md) — done.
+- [Texture baking](bake.md) — done.
 - Future: anisotropic metric-tensor remeshing (restricted Voronoi diagrams).

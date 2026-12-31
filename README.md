@@ -259,6 +259,28 @@ point query instead of scanning the first 100 original vertices.
   unindexed/duplicated input and over-used edges.
 - All three vertex-cache algorithms (Forsyth, Tipsify, simple greedy) work.
 
+## Atlas and baking for generated and scanned meshes
+
+- `geomlib_atlas_params_quality()` selects few charts of limited stretch, SLIM maps
+  without folds or overlaps, and packing of the real chart shapes with padding in texels,
+  a fixed or best texel density and several pages. See `docs/contracts/atlas.md`.
+- `geomlib_bake` transfers tangent or object space normals, occlusion, positions and
+  vertex or texture data from a detailed mesh to those UVs.
+
+```c
+geomlib_trimesh_compute_normals(&low);              /* before the atlas splits seams */
+geomlib_atlas_params ap = geomlib_atlas_params_quality();
+geomlib_atlas atlas = geomlib_atlas_create(0);
+geomlib_generate_atlas(&low, &ap, &atlas);          /* low must be welded */
+
+geomlib_bake_params bp = geomlib_bake_params_default();
+geomlib_bake_result maps;
+bp.maps = GEOMLIB_BAKE_NORMAL | GEOMLIB_BAKE_AO;
+if (geomlib_bake(&low, &high, &bp, &maps) == GEOMLIB_MESH_SUCCESS)
+    geomlib_bake_free(&maps);
+geomlib_atlas_free(&atlas);
+```
+
 ## Wave 2: booleans and registration
 
 - `geomlib_mesh_boolean` performs union, intersection and difference with a

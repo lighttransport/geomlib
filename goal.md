@@ -2305,3 +2305,29 @@ LSCM charts packed with MaxRects, 1024 texels. `normals` is the default segmenta
 
 Noisy shapes fragment, collapse and overlap. Mirrored counts include whole charts that the
 harmonic fallback turned over.
+
+### Charts under a stretch limit, SLIM maps, packed shapes
+
+`geomlib_atlas_params_quality()`, 1024 texels, 4 texels of padding, stretch limit 2. No shape
+has mirrored triangles, overlapping texels or charts closer than the padding.
+
+| Shape | Charts | Seam / diagonal | stretch99 | Cover | Time |
+|---|---:|---:|---:|---:|---:|
+| bevel_box | 4 | 5.54 | 1.03 | 63.5% | 0.25 s |
+| genus2 | 5 | 7.79 | 1.32 | 38.0% | 0.69 s |
+| shell | 2 | 3.68 | 1.68 | 51.3% | 2.38 s |
+| scan_patch | 1 | 0.00 | 1.11 | 64.0% | 0.14 s |
+| blob | 2 | 2.26 | 1.50 | 54.3% | 1.35 s |
+| noisy_blob | 2 | 6.36 | 1.42 | 49.2% | 5.61 s |
+| noisy_fine | 12 | 17.27 | 1.34 | 46.0% | 64.06 s |
+
+Fewer charts, shorter seams and more cover than the baseline on every shape. The cost is time:
+5 to 30 times the default on dense meshes, mostly trial maps of large charts. Open: genus2
+gains only 0.9 points of cover, and tubes need two charts because charts have no inner seams.
+
+Negative: starting SLIM again from the Tutte map when a trial failed never saved a chart.
+
+### Baking
+
+Noisy blob, 31,030 triangles, to a quad mesh of 2,206 triangles, 512 texels: 2 charts, no
+misses. Normals differ from the source by 6.89 degrees without the map, 0.27 with it.

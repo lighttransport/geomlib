@@ -1128,6 +1128,17 @@ const boxAtlas = m.generateTextureAtlas(atlasBox);
 check(atlasBefore === 8 && boxAtlas.success && boxAtlas.chartCount === 6 &&
       atlasBox.getVertexCount() === 24 && boxAtlas.uvs.length === 48,
       'atlas of a welded box gives each chart its own vertices');
+const bakeLow = m.weldVertices(m.createSphere(1, 16, 8), 1e-5);
+const baked = m.bakeMaps(bakeLow, m.createSphere(1, 48, 24), 128, 2, 0.1);
+let bakeCovered = 0, bakeUnit = true;
+for (let i = 0; baked.success && i < baked.texels.length; i++) {
+  if (!baked.texels[i]) continue;
+  bakeCovered++;
+  const l = Math.hypot(baked.normal[3 * i], baked.normal[3 * i + 1], baked.normal[3 * i + 2]);
+  bakeUnit &&= Math.abs(l - 1) < 1e-4 && baked.normal[3 * i + 2] > 0.5;
+}
+check(baked.success && baked.misses === 0 && bakeUnit && bakeCovered > 128 * 128 * 0.4,
+      'atlas and normal map of a sphere from a finer one');
 
 if (failures) {
   console.error(`\n${failures} WebAssembly check(s) failed`);

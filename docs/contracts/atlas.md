@@ -17,18 +17,21 @@
 **Charts** (`GEOMLIB_ATLAS_SEG_MERGE`)
 
 - Face normals are averaged 8 times over neighbors that face the same way.
-- Disks grow face by face, those closest to the mean normal first, within
-  `normal_threshold`. A face joins over one edge if its third vertex is new to the chart, or
+- Disks grow face by face within `normal_threshold` of their mean normal, those closest to
+  the seed first, so that they stay round. Afterwards faces that stick out between two sides
+  of a neighbor go to that neighbor. A face joins over one edge if its third vertex is new to the chart, or
   over two edges if the third edge is. So every chart is a disk at any time, for any input.
   Charts end at boundaries, at edges of three or more faces, where the winding changes and
   between `face_labels`.
 - Charts are merged, smallest first, with the neighbor that has the largest share of their
   border and the smallest crease. Two disks may merge if they meet along a single path only,
   the mean crease along it is below `crease_angle`, and the result unfolds within
-  `distortion_threshold`. Pieces below 2% of the larger chart skip that trial until they
+  `distortion_threshold` (trials allow 90% of it, because the final map runs longer). Pieces below 2% of the larger chart skip that trial until they
   add up to 10%.
 
-**Map** (`GEOMLIB_PARAM_SLIM`). Every final chart is unfolded and checked: no fold, no
+**Map** (`GEOMLIB_PARAM_SLIM`). Every final chart is unfolded. Where single border edges cross,
+their ends move towards the middle of their neighbors, never folding a triangle: teeth on the
+two sides of a gap often touch once a chart is flat. Then the chart is checked: no fold, no
 crossing boundary, and 99% of its area stretched less than `distortion_threshold` (the
 larger of s1 and 1/s2, in the units of the surface). A chart that fails is split into two or
 more disks and tried again. Single triangles always pass, so this ends.
@@ -43,7 +46,10 @@ scale is searched to within about 1%. Charts on page p have u in [p, p + 1].
 
 - Charts have no seams inside, so a tube takes two charts.
 - Vertices that are not welded are seams.
-- Trial maps make this much slower than the other modes.
+- Trial maps make this much slower than the other modes: seconds for 30,000 triangles, about
+  a minute for a noisy mesh of 130,000. Meant for the simplified mesh, not for the scan.
+- `crease_angle` compares smoothed normals averaged along the border, so narrow bevels can
+  join two faces of a box.
 
 ## Acceptance
 

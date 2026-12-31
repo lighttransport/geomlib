@@ -1,10 +1,9 @@
 /*
  * geomlib - Boolean operations on triangle meshes
  *
- * Surface-based booleans: both closed oriented surfaces are split along their
- * intersection curves, each fragment is classified against the other solid
- * with the generalized winding number, and the selected fragments are welded
- * into a consistently oriented output mesh.
+ * Grid-based booleans: both solids are sampled as signed distances on one grid, combined,
+ * and the zero surface is extracted. Works for touching, nested and self-intersecting
+ * input, but rounds edges and drops details smaller than a voxel.
  */
 
 #ifndef GEOMLIB_BOOLEAN_H
@@ -24,13 +23,14 @@ typedef enum {
 
 /*
  * Compute the boolean operation on two closed, consistently oriented meshes.
- * `weld_eps` is the vertex-merging tolerance (0 selects 1e-5 * bbox diagonal).
+ * `voxel_hint` is the grid spacing (<= 0 selects 1/32 of the largest extent). Spacings that
+ * need more than 256 voxels along an axis are refused.
  * The output is a newly initialized mesh owned by the caller.
  */
 int geomlib_mesh_boolean(const geomlib_trimesh *a,
                          const geomlib_trimesh *b,
                          geomlib_boolean_op op,
-                         float weld_eps,
+                         float voxel_hint,
                          geomlib_trimesh *out);
 
 #ifdef __cplusplus

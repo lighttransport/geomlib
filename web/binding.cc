@@ -892,6 +892,39 @@ val generateTextureAtlas(Mesh& mesh) {
     return output;
 }
 
+// Atlas and maps for a simple mesh from a detailed one. The mesh gets the UVs.
+val bakeMaps(Mesh& target, const Mesh& source, int size, int padding, float cageDistance) {
+    val output = val::object();
+    geomlib_atlas_params params = geomlib_atlas_params_quality();
+    geomlib_atlas atlas = geomlib_atlas_create(0);
+    geomlib_bake_params bake = geomlib_bake_params_default();
+    geomlib_bake_result maps;
+
+    output.set("success", false);
+    if (size < 16 || size > 8192 || padding < 0) return output;
+    if (!target.mesh.normals) geomlib_trimesh_compute_normals(&target.mesh);
+    params.texture_size = bake.width = bake.height = (uint32_t)size;
+    params.padding_pixels = (uint32_t)padding;
+    bake.padding = (uint32_t)padding;
+    bake.cage_distance = cageDistance;
+    bake.maps = GEOMLIB_BAKE_NORMAL | GEOMLIB_BAKE_AO;
+    if (geomlib_generate_atlas(&target.mesh, &params, &atlas) == GEOMLIB_MESH_SUCCESS &&
+        geomlib_bake(&target.mesh, &source.mesh, &bake, &maps) == GEOMLIB_MESH_SUCCESS) {
+        size_t texels = (size_t)size * (size_t)size;
+        output.set("success", true);
+        output.set("chartCount", (unsigned int)atlas.chart_count);
+        output.set("coverage", atlas.coverage);
+        output.set("misses", (unsigned int)maps.misses);
+        // slice() copies out of the WebAssembly memory before it is freed.
+        output.set("normal", val(typed_memory_view(3 * texels, maps.normal)).call<val>("slice"));
+        output.set("ao", val(typed_memory_view(texels, maps.ao)).call<val>("slice"));
+        output.set("texels", val(typed_memory_view(texels, maps.coverage)).call<val>("slice"));
+        geomlib_bake_free(&maps);
+    }
+    geomlib_atlas_free(&atlas);
+    return output;
+}
+
 val generateTextureAtlasCustom(
     Mesh& mesh,
     int segmentation,
@@ -5390,6 +5423,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
 
     // Texture Atlas
     function("generateTextureAtlas", &generateTextureAtlas);
+    function("bakeMaps", &bakeMaps);
     function("generateTextureAtlasCustom", &generateTextureAtlasCustom);
 
     // CFD Utilities

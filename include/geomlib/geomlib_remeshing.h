@@ -15,8 +15,7 @@
  *
  * New code should call those two directly. The wrappers here exist only so
  * existing callers keep working; GEOMLIB_REMESH_ADAPTIVE is approximated by a
- * uniform target (the primitives have no per-region sizing), and the
- * feature_angle / project_to_surface parameters are ignored.
+ * uniform target (the primitives have no per-region sizing).
  *
  * The utility functions (target/mean edge length, statistics) are unaffected.
  *
