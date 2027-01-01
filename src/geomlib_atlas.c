@@ -1303,6 +1303,46 @@ cleanup:
 }
 
 /* Apply atlas UVs to mesh */
+static geomlib_vec2 packed_uv(const geomlib_atlas_chart *chart, size_t vertex)
+{
+    geomlib_vec2 uv = chart->uvs[vertex];
+    uv.x = (uv.x - chart->uv_min.x) * chart->atlas_scale.x + chart->atlas_offset.x;
+    uv.y = (uv.y - chart->uv_min.y) * chart->atlas_scale.y + chart->atlas_offset.y;
+    return uv;
+}
+
+/* A sliver can reverse when the page offset is added in float. Try nearby
+ * smaller scales within the packed footprint, checking every face each time. */
+static int check_packed_winding(const geomlib_trimesh *mesh, geomlib_atlas *atlas, size_t *failed)
+{
+    uint32_t *local = malloc((mesh->vertex_count + 1) * sizeof(*local));
+    if (!local) return GEOMLIB_MESH_ERROR_MEMORY;
+    *failed = atlas->chart_count;
+    for (size_t i = 0; i < atlas->chart_count; ++i) {
+        geomlib_atlas_chart *chart = &atlas->charts[i];
+        if (chart->triangle_count <= 1) continue;
+        for (size_t j = 0; j < chart->vertex_count; ++j) local[chart->vertex_map[j]] = (uint32_t)j;
+        for (int attempt = 0; ; ++attempt) {
+            size_t t;
+            for (t = 0; t < chart->triangle_count; ++t) {
+                const uint32_t *v = mesh->indices + 3 * (size_t)chart->triangles[t];
+                if (!(uv_cross(packed_uv(chart, local[v[0]]), packed_uv(chart, local[v[1]]),
+                               packed_uv(chart, local[v[2]])) > 0.0)) break;
+            }
+            if (t == chart->triangle_count) break;
+            if (attempt == 32) {
+                *failed = i;
+                free(local);
+                return GEOMLIB_MESH_SUCCESS;
+            }
+            chart->atlas_scale.x = nextafterf(chart->atlas_scale.x, 0.0f);
+            chart->atlas_scale.y = nextafterf(chart->atlas_scale.y, 0.0f);
+        }
+    }
+    free(local);
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 int geomlib_atlas_apply_to_mesh(
     geomlib_trimesh *mesh,
     geomlib_atlas *atlas
@@ -1330,13 +1370,7 @@ int geomlib_atlas_apply_to_mesh(
 
         for (size_t i = 0; i < chart->vertex_count; i++) {
             uint32_t mesh_v = chart->vertex_map[i];
-            geomlib_vec2 uv = chart->uvs[i];
-
-            /* Transform UV to atlas space */
-            uv.x = (uv.x - chart->uv_min.x) * chart->atlas_scale.x + chart->atlas_offset.x;
-            uv.y = (uv.y - chart->uv_min.y) * chart->atlas_scale.y + chart->atlas_offset.y;
-
-            mesh->texcoords[mesh_v] = uv;
+            mesh->texcoords[mesh_v] = packed_uv(chart, i);
         }
     }
 
@@ -1473,21 +1507,36 @@ int geomlib_generate_atlas(
     result = geomlib_atlas_segment_mesh(mesh, params, atlas);
     if (result != GEOMLIB_MESH_SUCCESS) return result;
 
-    /* Step 2: Parameterize each chart */
-    result = parameterize_charts(mesh, atlas, params->parameterization,
-                                 params->distortion_threshold);
-    if (result != GEOMLIB_MESH_SUCCESS) return result;
+    for (;;) {
+        /* Step 2: Parameterize each chart */
+        result = parameterize_charts(mesh, atlas, params->parameterization,
+                                     params->distortion_threshold);
+        if (result != GEOMLIB_MESH_SUCCESS) return result;
 
-    if (params->normalize_charts) {
-        result = normalize_chart_density(mesh, atlas);
+        if (params->normalize_charts) {
+            result = normalize_chart_density(mesh, atlas);
+            if (result != GEOMLIB_MESH_SUCCESS) return result;
+        }
+
+        /* Step 3: Pack charts into atlas */
+        result = params->packing == GEOMLIB_ATLAS_PACK_BITMAP
+                     ? geomlib_atlas_pack_charts_bitmap(mesh, atlas, params)
+                     : geomlib_atlas_pack_charts(atlas, params);
+        if (result != GEOMLIB_MESH_SUCCESS) return result;
+
+        if (params->parameterization != GEOMLIB_PARAM_SLIM || params->packing != GEOMLIB_ATLAS_PACK_BITMAP) break;
+        size_t failed;
+        result = check_packed_winding(mesh, atlas, &failed);
+        if (result != GEOMLIB_MESH_SUCCESS) return result;
+        if (failed == atlas->chart_count) break;
+
+        geomlib_chart_graph graph;
+        result = geomlib_chart_graph_init(&graph, mesh, NULL);
+        if (result != GEOMLIB_MESH_SUCCESS) return result;
+        result = split_chart(&graph, atlas, failed);
+        geomlib_chart_graph_free(&graph);
         if (result != GEOMLIB_MESH_SUCCESS) return result;
     }
-
-    /* Step 3: Pack charts into atlas */
-    result = params->packing == GEOMLIB_ATLAS_PACK_BITMAP
-                 ? geomlib_atlas_pack_charts_bitmap(mesh, atlas, params)
-                 : geomlib_atlas_pack_charts(atlas, params);
-    if (result != GEOMLIB_MESH_SUCCESS) return result;
 
     /* Step 4: Apply UVs to mesh */
     result = geomlib_atlas_apply_to_mesh(mesh, atlas);

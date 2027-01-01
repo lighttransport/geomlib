@@ -49,6 +49,25 @@ static int check_shape(const char *name, geomlib_trimesh &m, size_t most_charts)
 
 int main()
 {
+    /* The second face has positive area locally but rounds backwards at the page offset. */
+    {
+        geomlib_trimesh patch;
+        geomlib_trimesh_init(&patch, 4, 2);
+        for (geomlib_vec3 v : {geomlib_vec3_create(0, 0, 0), geomlib_vec3_create(1, 0, 0),
+                               geomlib_vec3_create(0.4f, 0.71f, 0), geomlib_vec3_create(0.42406f, 0.683529f, 0)})
+            geomlib_trimesh_add_vertex(&patch, v, NULL, NULL);
+        geomlib_trimesh_add_triangle(&patch, 0, 1, 2);
+        geomlib_trimesh_add_triangle(&patch, 2, 1, 3);
+        geomlib_atlas_params params = geomlib_atlas_params_quality();
+        params.optimize_rotation = false;
+        params.texture_size = 32;
+        params.texels_per_unit = 0.000034f;
+        geomlib_atlas atlas = geomlib_atlas_create(0);
+        CHECK(!geomlib_generate_atlas(&patch, &params, &atlas), "pack sliver");
+        CHECK(!asset::check_uvs(patch, atlas, 32, 4).flipped, "packed sliver keeps its winding");
+        geomlib_atlas_free(&atlas);
+        geomlib_trimesh_free(&patch);
+    }
     geomlib_trimesh m;
     const struct { const char *name; std::function<bool()> build; size_t charts; } shapes[] = {
         {"bevel box", [&] { return asset::bevel_box(&m); }, 6},

@@ -2554,3 +2554,10 @@ crossing parts merged with their edges intact.
   one-pass filter took 8.8 s. Wall times for remeshing / atlas in pass order were 42.9 / 156,
   38.4 / 397, 40.5 / 297 and 20.9 / 145 s under varying concurrent load. These runs compare
   geometry only and do not establish a speedup.
+
+### Packed UV winding
+
+A sliver in a 347-face chart reversed at the page offset. Check the actual float transform,
+try up to 32 smaller representable scales, then split and repack if necessary. On the one-pass
+139,662-face reconstruction the chart count stays 1,590 and flips fall from one to zero with
+zero overlaps. The small fixed-density regression fails before the fix and passes afterwards.
