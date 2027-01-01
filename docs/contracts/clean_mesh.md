@@ -19,7 +19,8 @@
 ## Limits
 
 An open scan is closed: its rim is filled if it has at most `max_hole_edges` edges, else it is
-wrapped to a shell. Use surface repair without hole filling to keep it open.
+wrapped to a shell. On a real, rough scan that shell had hundreds of small tunnels. For open
+scans set `allow_volume` to false and `max_hole_edges` to 0, or use surface repair directly.
 
 ## Acceptance
 

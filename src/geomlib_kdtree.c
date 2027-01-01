@@ -19,6 +19,7 @@ typedef struct {
     int axis;
     int left, right;   /* child node indices, -1 for none */
     geomlib_vec3 split;
+    geomlib_vec3 lo, hi;   /* tight box of the points of the subtree */
 } kd_node;
 
 struct geomlib_kdtree {
@@ -67,7 +68,7 @@ static int build_node(geomlib_kdtree *t, uint32_t *items, uint32_t *scratch, siz
     int id;
     size_t mid;
     if (!n) return -1;
-    if (t->node_count >= t->count*2+1) return -1;
+    if (t->node_count >= t->count) return -1;
     id = (int)t->node_count++;
     {
         geomlib_vec3 lo = t->points[items[0]];
@@ -88,6 +89,8 @@ static int build_node(geomlib_kdtree *t, uint32_t *items, uint32_t *scratch, siz
             sort_items(items, scratch, n, axis, t->points);
             mid = n/2;
             t->nodes[id].axis = axis;
+            t->nodes[id].lo = lo;
+            t->nodes[id].hi = hi;
             t->nodes[id].index = items[mid];
             t->nodes[id].split = t->points[items[mid]];
         }
@@ -107,7 +110,7 @@ geomlib_kdtree *geomlib_kdtree_build(const geomlib_vec3 *points, size_t count)
     if (!t) return NULL;
     t->points = points;
     t->count = count;
-    t->nodes = (kd_node *)calloc(count*2+1, sizeof(kd_node));
+    t->nodes = (kd_node *)calloc(count, sizeof(kd_node));
     items = (uint32_t *)malloc(count*sizeof(uint32_t));
     scratch = (uint32_t *)malloc(count*sizeof(uint32_t));
     if (!t->nodes || !items || !scratch) {
@@ -132,6 +135,16 @@ static float sqdist(geomlib_vec3 a, geomlib_vec3 b)
 {
     geomlib_vec3 d = geomlib_vec3_sub(a,b);
     return geomlib_vec3_dot(d,d);
+}
+
+/* Squared distance to the box of a subtree, with a little slack for rounding, so that ties are
+ * never lost. A box holds more than a plane does: far from all points it is what prunes. */
+static float box_sqdist(const kd_node *n, geomlib_vec3 q)
+{
+    float x = fmaxf(fmaxf(n->lo.x - q.x, q.x - n->hi.x), 0.0f);
+    float y = fmaxf(fmaxf(n->lo.y - q.y, q.y - n->hi.y), 0.0f);
+    float z = fmaxf(fmaxf(n->lo.z - q.z, q.z - n->hi.z), 0.0f);
+    return (x*x + y*y + z*z) * (1.0f - 1e-5f);
 }
 
 static void knn_walk(const geomlib_kdtree *t, int id, geomlib_vec3 q,
@@ -160,7 +173,8 @@ static void knn_walk(const geomlib_kdtree *t, int id, geomlib_vec3 q,
     far = plane <= 0 ? n->right : n->left;
     knn_walk(t, near, q, k, found, idx, dst);
     worst = *found < k ? INFINITY : dst[k-1];
-    if (plane*plane <= worst) knn_walk(t, far, q, k, found, idx, dst);
+    if (far >= 0 && plane*plane <= worst && box_sqdist(&t->nodes[far], q) <= worst)
+        knn_walk(t, far, q, k, found, idx, dst);
 }
 
 size_t geomlib_kdtree_knn(const geomlib_kdtree *t, geomlib_vec3 q,

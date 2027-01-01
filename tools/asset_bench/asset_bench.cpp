@@ -208,7 +208,8 @@ static int run_scan(size_t points, uint32_t grid, int depth)
 }
 
 /* A file from scripts/convert_asset.py with points or splats -> a mesh with colors */
-static int run_points(const std::string &path, int depth, float trim, float length, const std::string &to)
+static int run_points(const std::string &path, int depth, float trim, float length, const std::vector<float> &box,
+                      const std::string &to)
 {
     converted c;
     if (!read_converted(path.c_str(), &c) || c.faces) { std::printf("cannot read points or splats\n"); return 1; }
@@ -221,6 +222,11 @@ static int run_points(const std::string &path, int depth, float trim, float leng
     p.poisson.depth = depth;
     p.poisson.trim = trim;
     p.clean.target_length = length;
+    if (box.size() == 6) {
+        p.crop = true;
+        p.region.min = geomlib_vec3_create(box[0], box[1], box[2]);
+        p.region.max = geomlib_vec3_create(box[3], box[4], box[5]);
+    }
     auto start = std::chrono::steady_clock::now();
     if (c.splats.count()) {
         rc = geomlib_mesh_from_splats(c.splats.position.data(), c.splats.scale.data(), c.splats.rotation.data(),
@@ -272,6 +278,7 @@ int main(int argc, char **argv)
     int depth = 8;
     float trim = 0, length = 0;
     std::string from, to;
+    std::vector<float> box;
     int cells = 40;
     uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
@@ -284,6 +291,8 @@ int main(int argc, char **argv)
         else if (a == "--scan") scans = true;
         else if (a == "--from" && i + 1 < argc) from = argv[++i];     /* points or splats */
         else if (a == "--to" && i + 1 < argc) to = argv[++i];
+        else if (a == "--box" && i + 6 < argc)                        /* min x y z max x y z */
+            for (int k = 0; k < 6; ++k) box.push_back((float)std::atof(argv[++i]));
         else if (a == "--trim" && i + 1 < argc) trim = (float)std::atof(argv[++i]);
         else if (a == "--length" && i + 1 < argc) length = (float)std::atof(argv[++i]);
         else if (a == "--depth" && i + 1 < argc) depth = std::atoi(argv[++i]);
@@ -291,7 +300,7 @@ int main(int argc, char **argv)
         else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
-    if (!from.empty()) return run_points(from, depth, trim, length, to);
+    if (!from.empty()) return run_points(from, depth, trim, length, box, to);
     if (repair) return run_repair(cells, grid);
     if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {

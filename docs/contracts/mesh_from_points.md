@@ -6,6 +6,8 @@
 
 `geomlib_mesh_from_points` runs, each with its own parameters:
 
+0. With `crop`, only points and centers of splats inside `region` count. An empty region is an
+   error.
 1. `geomlib_prepare_points` ([point preparation](point_prepare.md)); given normals count as
    that contract says.
 2. With `adapt_to_noise`, cells of at least 3 times the noise found, and a screening of at most
@@ -27,7 +29,9 @@ C11, wasm32 safe.
 
 ## Limits
 
-Those of the steps. Values are per vertex: detail finer than the mesh needs a bake from a dense
+Those of the steps. A capture holds a whole scene: use `crop` for an object in it, or the grid
+is spent on the background. Noisy splats give hundreds of small tunnels on fine grids; a `depth`
+of 6 or so avoids them but loses fine detail. Values are per vertex: detail finer than the mesh needs a bake from a dense
 mesh with `geomlib_bake`.
 
 ## Acceptance

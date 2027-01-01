@@ -2443,4 +2443,26 @@ Euler characteristic. Mean distance from the true shape with 64 cells, in shape 
 `geomlib_mesh_from_points` and `geomlib_mesh_from_splats`, 20,000 points or 15,000 splats, then
 quads, atlas and a 256 texel color bake, on all five shapes: clean meshes with the right topology,
 no UV overlaps, at most 0.007 % bake misses, baked colors within 0.0032 of the true ones on
-average (allowed: 0.03). No real scans or captures have been tried: none were at hand.
+average (allowed: 0.03).
+
+### Real data
+
+Public files, not kept in the repository: the ten raw range scans of the Stanford bunny joined by
+their alignment, and from a public MIT-licensed set a splat capture, a colored cloud of a room,
+and two photogrammetry meshes.
+
+| Input | Result |
+|---|---|
+| bunny, 362,272 raw points | one closed part, 317,496 faces, 8 s; vertices of the reference mesh lie 0.03 mm away (median), 0.21 mm at 99 % |
+| the same to low poly | 24,318 faces, 9 charts, no overlaps, no bake misses |
+| splats of a shoe in a room, 105,144 | whole scene: a blob; cropped to the shoe, depth 8: detailed, but Euler -860; depth 6: Euler 4 in 4 parts, coarse |
+| room, 1,561,688 points, trimmed | open sheets in 33 s; over 110 s before the fix below |
+| open photogrammetry sheet in 158 patches | surface repair: one part, one rim; through the grid: a shell with hundreds of tunnels |
+| scanned object with 351 crossings | clean through the grid, Euler -134 |
+
+- **Fixed**: nearest-neighbor searches far from all points pruned by single planes and visited
+  much of the tree: 1,288 us each for the vertices of the room, now 14 us with tight boxes per
+  node. Same results to the bit, no more memory than before.
+- **Added**: `crop` and `region`, as captures hold whole scenes.
+- **Open**: small tunnels from noisy splats and from wrapping rough open sheets keep meshes from
+  becoming low poly. Removing tunnels below a given size would fix both.

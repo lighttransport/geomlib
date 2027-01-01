@@ -154,6 +154,43 @@ static bool start_call(uint32_t channels, const float *values, geomlib_trimesh *
            (!out_values || (values && channels && channels <= MOST_CHANNELS));
 }
 
+static bool in_region(const geomlib_aabb *r, geomlib_vec3 p)
+{
+    return p.x >= r->min.x && p.y >= r->min.y && p.z >= r->min.z &&
+           p.x <= r->max.x && p.y <= r->max.y && p.z <= r->max.z;
+}
+
+/* A copy of the points in the region, and where they came from */
+static int crop_cloud(const geomlib_pointcloud *cloud, const geomlib_aabb *region, geomlib_pointcloud *out,
+                      uint32_t **source)
+{
+    size_t n = cloud->point_count, w = 0;
+    memset(out, 0, sizeof(*out));
+    if (n > UINT32_MAX) return GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < n; ++i) w += in_region(region, cloud->points[i]);
+    if (!w) return GEOMLIB_MESH_ERROR_INVALID;
+    out->points = (geomlib_vec3 *)malloc(w * sizeof(geomlib_vec3));
+    if (cloud->normals) out->normals = (geomlib_vec3 *)malloc(w * sizeof(geomlib_vec3));
+    if (cloud->confidences) out->confidences = (float *)malloc(w * sizeof(float));
+    *source = (uint32_t *)malloc(w * sizeof(uint32_t));
+    if (!out->points || (cloud->normals && !out->normals) || (cloud->confidences && !out->confidences) || !*source) {
+        geomlib_pointcloud_free(out);
+        free(*source);
+        *source = NULL;
+        return GEOMLIB_MESH_ERROR_MEMORY;
+    }
+    out->point_count = out->point_capacity = w;
+    w = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!in_region(region, cloud->points[i])) continue;
+        out->points[w] = cloud->points[i];
+        if (cloud->normals) out->normals[w] = cloud->normals[i];
+        if (cloud->confidences) out->confidences[w] = cloud->confidences[i];
+        (*source)[w++] = (uint32_t)i;
+    }
+    return GEOMLIB_MESH_SUCCESS;
+}
+
 int geomlib_mesh_from_points(const geomlib_pointcloud *cloud, const float *values, uint32_t channels,
                              const geomlib_from_points_params *params, geomlib_trimesh *out, float **out_values,
                              geomlib_from_points_stats *stats)
@@ -164,6 +201,16 @@ int geomlib_mesh_from_points(const geomlib_pointcloud *cloud, const float *value
     memset(stats, 0, sizeof(*stats));
     if (!start_call(channels, values, out, out_values, &p) || !cloud || !cloud->points || !cloud->point_count)
         return GEOMLIB_MESH_ERROR_INVALID;
+    if (p.crop) {
+        geomlib_pointcloud part;
+        uint32_t *source = NULL;
+        int rc = crop_cloud(cloud, &p.region, &part, &source);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+        rc = from_points(&part, values, channels, source, false, p, out, out_values, stats);
+        free(source);
+        geomlib_pointcloud_free(&part);
+        return rc;
+    }
     return from_points(cloud, values, channels, NULL, false, p, out, out_values, stats);
 }
 
@@ -181,7 +228,36 @@ int geomlib_mesh_from_splats(const float *positions, const float *scales, const 
     memset(stats, 0, sizeof(*stats));
     if (!start_call(channels, values, out, out_values, &p)) return GEOMLIB_MESH_ERROR_INVALID;
     p.splats.num_threads = p.num_threads;
-    rc = geomlib_splats_to_points(positions, scales, rotations, opacities, count, &p.splats, &cloud, &source);
+    if (p.crop) {
+        /* Before anything is judged by comparison with the rest of the scene */
+        float *part;
+        uint32_t *row;
+        size_t w = 0;
+        if (!positions || !scales || !rotations || !opacities || !count || count > UINT32_MAX)
+            return GEOMLIB_MESH_ERROR_INVALID;
+        for (size_t i = 0; i < count; ++i)
+            w += in_region(&p.region, geomlib_vec3_create(positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]));
+        if (!w) return GEOMLIB_MESH_ERROR_INVALID;
+        part = (float *)malloc(w * 11 * sizeof(float));
+        row = (uint32_t *)malloc(w * sizeof(uint32_t));
+        if (!part || !row) { free(part); free(row); return GEOMLIB_MESH_ERROR_MEMORY; }
+        for (size_t i = 0, o = 0; i < count; ++i) {
+            const float *q = &positions[3 * i];
+            if (!in_region(&p.region, geomlib_vec3_create(q[0], q[1], q[2]))) continue;
+            memcpy(&part[3 * o], q, 3 * sizeof(float));
+            memcpy(&part[3 * w + 3 * o], &scales[3 * i], 3 * sizeof(float));
+            memcpy(&part[6 * w + 4 * o], &rotations[4 * i], 4 * sizeof(float));
+            part[10 * w + o] = opacities[i];
+            row[o++] = (uint32_t)i;
+        }
+        rc = geomlib_splats_to_points(part, part + 3 * w, part + 6 * w, part + 10 * w, w, &p.splats, &cloud, &source);
+        if (rc == GEOMLIB_MESH_SUCCESS)
+            for (size_t i = 0; i < cloud.point_count; ++i) source[i] = row[source[i]];
+        free(part);
+        free(row);
+    } else {
+        rc = geomlib_splats_to_points(positions, scales, rotations, opacities, count, &p.splats, &cloud, &source);
+    }
     if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     /* A splat knows its normal, but not which side is out. */
     if (p.prepare.normals == GEOMLIB_POINT_NORMALS_AUTO) p.prepare.normals = GEOMLIB_POINT_NORMALS_ORIENT;

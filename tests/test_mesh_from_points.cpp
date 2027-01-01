@@ -188,6 +188,37 @@ static int test_limits()
     geomlib_trimesh_free(&a); geomlib_trimesh_free(&b);
 
     CHECK(geomlib_mesh_from_points(&in, NULL, 3, &p, &a, &ca, NULL) == GEOMLIB_MESH_ERROR_INVALID && !ca, "no values");
+
+    /* One ball of two, by a region: only its points count, and values keep their rows */
+    {
+        const scan::shape pair = scan::shapes()[4];
+        scan::cloud two = scan::capture(pair, "even", 12000);
+        scan::splats flakes = scan::capture_splats(pair, 8000);
+        std::vector<float> given = flat(two.colors);
+        geomlib_from_points_params q = geomlib_from_points_params_default();
+        geomlib_from_points_stats st;
+        geomlib_pointcloud cloud;
+        two.pointcloud(&cloud, true);
+        q.num_threads = 4;
+        q.crop = true;
+        q.region.min = broken::v3(0, -10, -10);
+        q.region.max = broken::v3(10, 10, 10);
+        for (int splats = 0; splats < 2; ++splats) {
+            int rc = splats ? geomlib_mesh_from_splats(flakes.position.data(), flakes.scale.data(),
+                                                       flakes.rotation.data(), flakes.opacity.data(), flakes.count(),
+                                                       flakes.color.data(), 3, &q, &a, &ca, &st)
+                            : geomlib_mesh_from_points(&cloud, given.data(), 3, &q, &a, &ca, &st);
+            CHECK(rc == 0, "cropped");
+            broken::report r = broken::check(a);
+            CHECK(r.clean() && r.parts == 1 && r.chi == 2, "one of two parts");
+            CHECK(color_error(a.vertices, ca, a.vertex_count) < 0.03, "colors of the right points");
+            free(ca);
+            geomlib_trimesh_free(&a);
+        }
+        q.region.min.x = 9;
+        CHECK(geomlib_mesh_from_points(&cloud, NULL, 0, &q, &a, NULL, NULL) == GEOMLIB_MESH_ERROR_INVALID, "empty region");
+        geomlib_pointcloud_free(&cloud);
+    }
     CHECK(geomlib_mesh_from_points(NULL, NULL, 0, &p, &a, NULL, NULL) == GEOMLIB_MESH_ERROR_INVALID, "no cloud");
     CHECK(geomlib_mesh_from_points(&in, NULL, 0, &p, NULL, NULL, NULL) == GEOMLIB_MESH_ERROR_INVALID, "no output");
     CHECK(geomlib_mesh_from_splats(NULL, NULL, NULL, NULL, 5, NULL, 0, &p, &a, NULL, NULL) != 0, "no splats");

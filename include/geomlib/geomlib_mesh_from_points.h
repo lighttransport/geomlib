@@ -25,6 +25,9 @@ int geomlib_transfer_point_attributes(const geomlib_vec3 *points, const geomlib_
                                       unsigned num_threads, float *out);
 
 typedef struct geomlib_from_points_params {
+    bool crop;                         /* use only points and centers of splats in `region`, for
+                                        * an object in a captured scene (default false) */
+    geomlib_aabb region;
     geomlib_splat_params splats;       /* for geomlib_mesh_from_splats only */
     geomlib_prepare_params prepare;
     geomlib_screened_poisson_params poisson;

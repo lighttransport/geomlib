@@ -75,6 +75,19 @@ int main(void)
         for (int j = 0; j < 5; ++j) wrong += dist[j] != std::sqrt(exact[j]);
     }
     check(wrong == 0, "large tree finds the nearest distances");
+    /* Far outside, where all points are about as far away */
+    for (int i = 0; i < 100; ++i) {
+        q = geomlib_vec3_create(500.0f - 10.0f * (float)i, 700.0f, (float)(i % 7) * 90.0f);
+        std::vector<float> exact;
+        for (auto &p : pts) {
+            geomlib_vec3 d = geomlib_vec3_sub(q, p);
+            exact.push_back(geomlib_vec3_dot(d, d));
+        }
+        std::partial_sort(exact.begin(), exact.begin() + 5, exact.end());
+        wrong += geomlib_kdtree_knn(tree, q, 5, idx, dist) != 5;
+        for (int j = 0; j < 5; ++j) wrong += dist[j] != std::sqrt(exact[j]);
+    }
+    check(wrong == 0, "far queries find the nearest distances");
     geomlib_kdtree_free(tree);
 
     if (failures != 0) {
