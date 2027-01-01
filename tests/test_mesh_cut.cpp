@@ -179,6 +179,7 @@ static int test_random()
                 if (std::fabs(w - in) > 1e-2) { std::printf("trial %d op %d: a point with winding %g\n", trial, op, w); return 1; }
             }
             crossing += st.crossing_pairs != 0;
+            if (trial == 999) CHECK(crossing <= 140, "bounded crossings in first 3000 rounded cuts");
             broken::report r = broken::check(out, false);
             crowded += r.crowded != 0;
             geomlib_trimesh_free(&out);

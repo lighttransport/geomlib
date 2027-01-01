@@ -26,7 +26,11 @@
    ray.
 5. A cell stays if only one of its sides is inside. Inside is a winding number above 0.
 6. Input vertices keep their coordinates, crossing points are rounded to float. Points that
-   become equal are joined.
+   become equal are joined. If faces cross after rounding, retry generated points at
+   quarter, half and whole grid steps. Accept only a crossing-free, closed result with
+   the same part count, no increase in crowded edges or pinched vertices, positive volume
+   and a relative volume change at most 1e-7. Otherwise retain the first rounding and
+   report its crossing count.
 
 Input must be closed: along every edge, after cutting, each mesh has as many faces one way as
 the other. Otherwise GEOMLIB_MESH_ERROR_INVALID, with `open_edges` counted. Faces may cross,

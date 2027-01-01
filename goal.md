@@ -2577,3 +2577,11 @@ lace separation. The old four-pass result lost a part. The p99 distance to the o
 0.108% of the diagonal, so one pass still suits closer fits. Three discarded trials modulating
 the step by normal coherence raised chart counts to 2,161, 1,754 and 2,019 respectively.
 The patch, island and open scan tests pass.
+
+### Rounded cut outputs
+
+On 20,000 pairs (60,000 operations), generated points retried at quarter, half and whole
+grid steps reduced outputs with crossings from 3,375 to 2,582 (5.63% to 4.30%). The worst
+normalized volume discrepancy stayed 1.9e-8. All closure and winding probes passed. Allowing
+a relative volume change of 1e-6 instead of 1e-7 reduced the count to 2,463 but increased
+the worst discrepancy to 2.1e-8. All six cut and cleanup checks pass.

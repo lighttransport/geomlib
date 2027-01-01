@@ -7,6 +7,7 @@
 #include "geomlib/geomlib_mesh_cut.h"
 #include "geomlib/geomlib_predicates.h"
 #include "geomlib/geomlib_topology.h"
+#include "geomlib/geomlib_surface_repair.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -1351,10 +1352,15 @@ static int cmp_tri(const void *pa, const void *pb)
     return a->way - b->way;
 }
 
+static float cut_coordinate(double origin, double step, double value, int subdivisions)
+{
+    return (float)(origin + step * (subdivisions ? round(value * subdivisions) / subdivisions : value));
+}
+
 /* Triangles of the result, with points rounded. Those that collapse go, and so do pairs that
  * lie back to back. */
 static int write_out(const scene *s, const kept_cell *keep, size_t kept, const geomlib_vec3 *position,
-                     const double center[3], double step, geomlib_trimesh *out)
+                     const double center[3], double step, int subdivisions, geomlib_trimesh *out)
 {
     size_t points = s->vertices + s->extra_count, n = 0, used = 0, tris = 0;
     uint32_t *number = (uint32_t *)malloc((points + 1) * sizeof(uint32_t));
@@ -1372,7 +1378,7 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
     for (size_t i = 0; i < points; ++i) {
         if (number[i] == NONE) continue;
         if (i < s->vertices) { v[n].x[0] = position[i].x; v[n].x[1] = position[i].y; v[n].x[2] = position[i].z; }
-        else for (int k = 0; k < 3; ++k) v[n].x[k] = (float)(center[k] + step * s->extra[i - s->vertices].at[k]);
+        else for (int k = 0; k < 3; ++k) v[n].x[k] = cut_coordinate(center[k], step, s->extra[i - s->vertices].at[k], subdivisions);
         for (int k = 0; k < 3; ++k) v[n].x[k] += 0.0f;
         v[n++].v = (uint32_t)i;
     }
@@ -1417,9 +1423,9 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
         if (number[i] == NONE) continue;
         number[i] = (uint32_t)used;
         if (i < s->vertices) out->vertices[used++] = position[i];
-        else out->vertices[used++] = geomlib_vec3_create((float)(center[0] + step * s->extra[i - s->vertices].at[0]),
-                                                         (float)(center[1] + step * s->extra[i - s->vertices].at[1]),
-                                                         (float)(center[2] + step * s->extra[i - s->vertices].at[2]));
+        else out->vertices[used++] = geomlib_vec3_create(cut_coordinate(center[0], step, s->extra[i - s->vertices].at[0], subdivisions),
+                                                         cut_coordinate(center[1], step, s->extra[i - s->vertices].at[1], subdivisions),
+                                                         cut_coordinate(center[2], step, s->extra[i - s->vertices].at[2], subdivisions));
     }
     for (size_t i = 0; i < tris; ++i) for (int k = 0; k < 3; ++k) out->indices[3 * i + k] = number[t[i].v[k]];
     out->vertex_count = used;
@@ -1530,11 +1536,28 @@ static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib
     keep = (kept_cell *)malloc((s.cell_count + 1) * sizeof(*keep));
     if (!keep) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     rc = sort_out(&s, op, keep, &kept, &stats->open_edges);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, out);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, 0, out);
     if (rc == GEOMLIB_MESH_SUCCESS && out->triangle_count) {
         geomlib_self_intersection x = geomlib_detect_self_intersections(out);
         stats->crossing_pairs = x.pair_count;
         geomlib_self_intersection_free(&x);
+        /* Retry generated points on successively coarser fractions of the
+         * input grid. Only replace a crossing result with a clear one. */
+        for (int divisions = 4; stats->crossing_pairs && s.extra_count && divisions; divisions /= 2) {
+            geomlib_trimesh trial;
+            geomlib_surface_report before, after;
+            if (write_out(&s, keep, kept, position, center, stats->step, divisions, &trial)) break;
+            if (geomlib_report_surface(&trial, true, &after) == GEOMLIB_MESH_SUCCESS &&
+                !after.crossing_pairs && !after.open_edges && !after.turned_edges &&
+                geomlib_report_surface(out, false, &before) == GEOMLIB_MESH_SUCCESS &&
+                after.parts == before.parts && after.crowded_edges <= before.crowded_edges &&
+                after.pinched_vertices <= before.pinched_vertices && after.volume > 0.0 &&
+                fabs(after.volume - before.volume) <= 1e-7 * before.volume) {
+                geomlib_trimesh_free(out);
+                *out = trial;
+                stats->crossing_pairs = 0;
+            } else geomlib_trimesh_free(&trial);
+        }
     }
 done:
     free(g); free(name); free(position); free(keep); free(s.vertex); free(s.extra); free(s.bucket); free(s.chain);
