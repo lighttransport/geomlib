@@ -2617,3 +2617,10 @@ Always applying the 30-degree filter raised the real capture from 477 to 647 tun
 All 450 synthetic captures now have at least 98% outward normals. The real one-pass
 reconstruction returns to 477 tunnels before cleanup, 139,662 faces after remeshing,
 1,590 charts, zero flips and overlaps, and 0.0052% bake misses.
+
+### Residual intersections
+
+On the same 60,000 operations, bounded edge collapse lowered flagged outputs from 2,582 to
+1,428 (2.38%). The worst volume discrepancy stayed 1.9e-8. Closure and winding checks passed.
+The checked APIs reject residual crossings and keep the count. The detector now has an
+explicit error path for failed searches. Eight focused topology, repair and cut tests pass.

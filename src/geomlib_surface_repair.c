@@ -132,7 +132,9 @@ int geomlib_report_surface(const geomlib_trimesh *m, bool crossing, geomlib_surf
     }
     free(s); free(up); free(first); free(fan);
     if (crossing) {
-        geomlib_self_intersection x = geomlib_detect_self_intersections(m);
+        geomlib_self_intersection x;
+        int rc = geomlib_detect_self_intersections_checked(m, &x);
+        if (rc != GEOMLIB_MESH_SUCCESS) return rc;
         r->crossing_pairs = x.pair_count;
         geomlib_self_intersection_free(&x);
     }

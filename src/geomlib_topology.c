@@ -860,29 +860,38 @@ static bool collect_intersections(const geomlib_bvh *bvh, uint32_t node_index,
     return true;
 }
 
-geomlib_self_intersection geomlib_detect_self_intersections(const geomlib_trimesh *mesh) {
-    geomlib_self_intersection result = {0};
-    if (!mesh || !mesh->triangle_count || mesh->triangle_count > UINT32_MAX / 3 ||
-        !mesh->vertices || !mesh->indices) return result;
+int geomlib_detect_self_intersections_checked(const geomlib_trimesh *mesh,
+                                               geomlib_self_intersection *out) {
+    if (!out) return GEOMLIB_MESH_ERROR_INVALID;
+    *out = (geomlib_self_intersection){0};
+    if (!mesh || mesh->triangle_count > UINT32_MAX / 3) return GEOMLIB_MESH_ERROR_INVALID;
+    if (!mesh->triangle_count) return GEOMLIB_MESH_SUCCESS;
+    if (!mesh->vertices || !mesh->indices) return GEOMLIB_MESH_ERROR_INVALID;
     for (size_t i = 0; i < mesh->triangle_count * 3; i++) {
-        if (mesh->indices[i] >= mesh->vertex_count) return result;
+        if (mesh->indices[i] >= mesh->vertex_count) return GEOMLIB_MESH_ERROR_INVALID;
     }
     geomlib_bvh bvh;
-    if (geomlib_bvh_build(&bvh, mesh, GEOMLIB_BVH_QUALITY_MEDIUM) != GEOMLIB_MESH_SUCCESS)
-        return result;
-
+    int rc = geomlib_bvh_build(&bvh, mesh, GEOMLIB_BVH_QUALITY_MEDIUM);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
     size_t capacity = 0;
     for (uint32_t i = 0; i < mesh->triangle_count; i++) {
         geomlib_vec3 triangle[3];
         geomlib_trimesh_get_triangle_vertices(mesh, i, &triangle[0], &triangle[1], &triangle[2]);
-        if (!collect_intersections(&bvh, 0, i, triangle, triangle_bounds(triangle), &result, &capacity)) {
-            geomlib_self_intersection_free(&result);
-            result = (geomlib_self_intersection){0};
+        if (!collect_intersections(&bvh, 0, i, triangle, triangle_bounds(triangle), out, &capacity)) {
+            geomlib_self_intersection_free(out);
+            *out = (geomlib_self_intersection){0};
+            rc = GEOMLIB_MESH_ERROR_MEMORY;
             break;
         }
     }
-    result.has_intersections = result.pair_count != 0;
+    out->has_intersections = out->pair_count != 0;
     geomlib_bvh_free(&bvh);
+    return rc;
+}
+
+geomlib_self_intersection geomlib_detect_self_intersections(const geomlib_trimesh *mesh) {
+    geomlib_self_intersection result;
+    geomlib_detect_self_intersections_checked(mesh, &result);
     return result;
 }
 

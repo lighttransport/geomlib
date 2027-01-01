@@ -179,7 +179,20 @@ static int test_random()
                 if (std::fabs(w - in) > 1e-2) { std::printf("trial %d op %d: a point with winding %g\n", trial, op, w); return 1; }
             }
             crossing += st.crossing_pairs != 0;
-            if (trial == 999) CHECK(crossing <= 140, "bounded crossings in first 3000 rounded cuts");
+            if (trial == 999) CHECK(crossing <= 100, "bounded crossings in first 3000 rounded cuts");
+            if (trial < 100 && (trial == 0 || st.crossing_pairs)) {
+                geomlib_cut_stats checked;
+                geomlib_trimesh result;
+                int status = geomlib_mesh_cut_checked(&a, &b, (geomlib_boolean_op)op, &result, &checked);
+                CHECK(checked.crossing_pairs == st.crossing_pairs, "checked diagnostics");
+                if (st.crossing_pairs) {
+                    CHECK(status == GEOMLIB_MESH_ERROR_DEGENERATE && !result.vertices && !result.indices &&
+                          !result.triangle_count && !result.vertex_count, "reject residual crossing");
+                } else {
+                    CHECK(!status && result.triangle_count == out.triangle_count, "accept clear result");
+                }
+                geomlib_trimesh_free(&result);
+            }
             broken::report r = broken::check(out, false);
             crowded += r.crowded != 0;
             geomlib_trimesh_free(&out);
@@ -246,6 +259,8 @@ static int test_merge()
     CHECK(geomlib_resolve_crossings(&m, &out, &st) == 0, "resolve");
     broken::report r = broken::check(out);
     CHECK(closed(out) && r.clean() && r.parts == 1 && std::fabs(volume(out) - 1.875) < 1e-9, "one solid of both boxes");
+    geomlib_trimesh_free(&out);
+    CHECK(!geomlib_resolve_crossings_checked(&m, &out, NULL) && closed(out), "checked union without stats");
     geomlib_trimesh_free(&out);
     /* In the one-call function, for the broken shapes that cross */
     for (const broken::shape &shape : broken::all()) {

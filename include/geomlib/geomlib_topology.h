@@ -192,6 +192,10 @@ geomlib_self_intersection geomlib_detect_self_intersections(
     const geomlib_trimesh *mesh
 );
 
+/* Same search with an explicit status. On error the result is empty. */
+int geomlib_detect_self_intersections_checked(const geomlib_trimesh *mesh,
+                                               geomlib_self_intersection *out);
+
 /* Free self-intersection result */
 void geomlib_self_intersection_free(geomlib_self_intersection *result);
 

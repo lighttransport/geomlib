@@ -31,6 +31,12 @@ int geomlib_mesh_cut(const geomlib_trimesh *a, const geomlib_trimesh *b, geomlib
 /* Union of everything in one closed mesh: parts that cross merge, and what is inside goes. */
 int geomlib_resolve_crossings(const geomlib_trimesh *mesh, geomlib_trimesh *out, geomlib_cut_stats *stats);
 
+/* Reject residual crossings with GEOMLIB_MESH_ERROR_DEGENERATE, empty output
+ * and the detected pair count in stats. Empty Boolean results are valid. */
+int geomlib_mesh_cut_checked(const geomlib_trimesh *a, const geomlib_trimesh *b, geomlib_boolean_op op,
+                             geomlib_trimesh *out, geomlib_cut_stats *stats);
+int geomlib_resolve_crossings_checked(const geomlib_trimesh *mesh, geomlib_trimesh *out, geomlib_cut_stats *stats);
+
 #ifdef __cplusplus
 }
 #endif

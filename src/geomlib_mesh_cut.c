@@ -1357,10 +1357,19 @@ static float cut_coordinate(double origin, double step, double value, int subdiv
     return (float)(origin + step * (subdivisions ? round(value * subdivisions) / subdivisions : value));
 }
 
+static double grid_distance_squared(const scene *s, uint32_t a, uint32_t b)
+{
+    double x[3], y[3], dist = 0.0;
+    approximate(s, a, x);
+    approximate(s, b, y);
+    for (int j = 0; j < 3; ++j) dist += (x[j] - y[j]) * (x[j] - y[j]);
+    return dist;
+}
+
 /* Triangles of the result, with points rounded. Those that collapse go, and so do pairs that
  * lie back to back. */
 static int write_out(const scene *s, const kept_cell *keep, size_t kept, const geomlib_vec3 *position,
-                     const double center[3], double step, int subdivisions, geomlib_trimesh *out)
+                     const double center[3], double step, int subdivisions, double collapse, geomlib_trimesh *out)
 {
     size_t points = s->vertices + s->extra_count, n = 0, used = 0, tris = 0;
     uint32_t *number = (uint32_t *)malloc((points + 1) * sizeof(uint32_t));
@@ -1386,6 +1395,30 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
     for (size_t i = 0; i < n; ++i) {
         bool same = i && v[i].x[0] == v[i - 1].x[0] && v[i].x[1] == v[i - 1].x[1] && v[i].x[2] == v[i - 1].x[2];
         number[v[i].v] = same ? number[v[i - 1].v] : v[i].v;
+    }
+    /* A sub-grid edge can leave the two incident slivers crossing a third
+     * face. Join only edge endpoints, never two original input vertices. */
+    if (collapse > 0.0) {
+        for (size_t i = 0; i < kept; ++i) {
+            const cell *c = &s->cells[keep[i].cell];
+            for (uint32_t q = c->first; q < c->first + c->count; ++q) {
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t a = find_root(number, s->tris[q][k]);
+                    uint32_t b = find_root(number, s->tris[q][(k + 1) % 3]);
+                    if (a == b || (a < s->vertices && b < s->vertices)) continue;
+                    if (grid_distance_squared(s, a, b) <= collapse * collapse) unite(number, a, b);
+                }
+            }
+        }
+        /* Reject chains of short edges whose endpoints are far apart. */
+        for (size_t i = 0; i < points; ++i) {
+            if (number[i] == NONE) continue;
+            number[i] = find_root(number, (uint32_t)i);
+            if (number[i] != i && grid_distance_squared(s, (uint32_t)i, number[i]) > collapse * collapse) {
+                rc = GEOMLIB_MESH_ERROR_DEGENERATE;
+                goto done;
+            }
+        }
     }
     t = (out_tri *)malloc((tris + 1) * sizeof(*t));
     if (!t) goto done;
@@ -1536,17 +1569,29 @@ static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib
     keep = (kept_cell *)malloc((s.cell_count + 1) * sizeof(*keep));
     if (!keep) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     rc = sort_out(&s, op, keep, &kept, &stats->open_edges);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, 0, out);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, 0, 0, out);
     if (rc == GEOMLIB_MESH_SUCCESS && out->triangle_count) {
-        geomlib_self_intersection x = geomlib_detect_self_intersections(out);
+        geomlib_self_intersection x;
+        rc = geomlib_detect_self_intersections_checked(out, &x);
+        if (rc != GEOMLIB_MESH_SUCCESS) {
+            geomlib_trimesh_free(out);
+            memset(out, 0, sizeof(*out));
+            goto done;
+        }
         stats->crossing_pairs = x.pair_count;
         geomlib_self_intersection_free(&x);
-        /* Retry generated points on successively coarser fractions of the
-         * input grid. Only replace a crossing result with a clear one. */
-        for (int divisions = 4; stats->crossing_pairs && s.extra_count && divisions; divisions /= 2) {
+        /* Try finer to coarser lattice rounding, then short-edge collapse
+         * on the original arrangement. Keep the first crossing-free trial. */
+        static const struct { int divisions; double collapse; } retries[] = {
+            {4, 0}, {2, 0}, {1, 0}, {0, 1}, {0, 4}, {0, 16}
+        };
+        for (size_t i = 0; stats->crossing_pairs && s.extra_count && i < sizeof(retries) / sizeof(retries[0]); ++i) {
             geomlib_trimesh trial;
             geomlib_surface_report before, after;
-            if (write_out(&s, keep, kept, position, center, stats->step, divisions, &trial)) break;
+            int status = write_out(&s, keep, kept, position, center, stats->step,
+                                   retries[i].divisions, retries[i].collapse, &trial);
+            if (status == GEOMLIB_MESH_ERROR_DEGENERATE) continue;
+            if (status != GEOMLIB_MESH_SUCCESS) break;
             if (geomlib_report_surface(&trial, true, &after) == GEOMLIB_MESH_SUCCESS &&
                 !after.crossing_pairs && !after.open_edges && !after.turned_edges &&
                 geomlib_report_surface(out, false, &before) == GEOMLIB_MESH_SUCCESS &&
@@ -1578,4 +1623,30 @@ int geomlib_resolve_crossings(const geomlib_trimesh *mesh, geomlib_trimesh *out,
 {
     const geomlib_trimesh *list[2] = {mesh, NULL};
     return cut(list, 1, GEOMLIB_BOOLEAN_UNION, out, stats);
+}
+
+static int require_clear(int rc, geomlib_trimesh *out, const geomlib_cut_stats *stats)
+{
+    if (rc != GEOMLIB_MESH_SUCCESS || !stats->crossing_pairs) return rc;
+    geomlib_trimesh_free(out);
+    memset(out, 0, sizeof(*out));
+    return GEOMLIB_MESH_ERROR_DEGENERATE;
+}
+
+int geomlib_mesh_cut_checked(const geomlib_trimesh *a, const geomlib_trimesh *b, geomlib_boolean_op op,
+                             geomlib_trimesh *out, geomlib_cut_stats *stats)
+{
+    geomlib_cut_stats local;
+    if (!stats) stats = &local;
+    if (out) memset(out, 0, sizeof(*out));
+    int rc = geomlib_mesh_cut(a, b, op, out, stats);
+    return require_clear(rc, out, stats);
+}
+
+int geomlib_resolve_crossings_checked(const geomlib_trimesh *mesh, geomlib_trimesh *out, geomlib_cut_stats *stats)
+{
+    geomlib_cut_stats local;
+    if (!stats) stats = &local;
+    int rc = geomlib_resolve_crossings(mesh, out, stats);
+    return require_clear(rc, out, stats);
 }
