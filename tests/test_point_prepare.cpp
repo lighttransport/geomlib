@@ -72,6 +72,22 @@ int main()
                     CHECK(right >= 0.98, "outward for every seed");
                     geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
                 }
+        for (int count : {3000, 8000}) {
+            for (uint32_t seed : {3u, 4u}) {
+                const auto &pocket = shapes.back();
+                auto g = scan::capture_splats(pocket, count, seed);
+                geomlib_prepare_params q = p;
+                q.normals = GEOMLIB_POINT_NORMALS_ORIENT;
+                geomlib_splat_params sp = geomlib_splat_params_default();
+                sp.num_threads = 4;
+                CHECK(!geomlib_splats_to_points(g.position.data(), g.scale.data(), g.rotation.data(),
+                                               g.opacity.data(), g.count(), &sp, &in, NULL), "pocket splats");
+                CHECK(!geomlib_prepare_points(&in, &q, &out, NULL, &st), "prepare pocket");
+                CHECK(outward(out, pocket) >= 0.98, "splat axes stay on their side of a pocket rim");
+                geomlib_pointcloud_free(&in);
+                geomlib_pointcloud_free(&out);
+            }
+        }
         /* Hills and pits have no outside, but one side. */
         geomlib_pointcloud_init(&in, 5000);
         for (int i = 0; i < 5000; ++i) {

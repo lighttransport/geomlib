@@ -2585,3 +2585,11 @@ grid steps reduced outputs with crossings from 3,375 to 2,582 (5.63% to 4.30%). 
 normalized volume discrepancy stayed 1.9e-8. All closure and winding probes passed. Allowing
 a relative volume change of 1e-6 instead of 1e-7 reduced the count to 2,463 but increased
 the worst discrepancy to 2.1e-8. All six cut and cleanup checks pass.
+
+### Sharp pocket normals
+
+Limit the eight-neighbor average to unsigned axes within 30 degrees of the central splat.
+All 90 splat clouds (six shapes, three densities, five seeds) exceed 98% outward normals,
+including all 15 pocket captures, worst 98.94% versus 76.33%. Four failing cases are now
+pinned. A 60 degree cutoff still missed one pocket, as did continuous squared-dot weighting.
+Point preparation and end-to-end splat tests pass.

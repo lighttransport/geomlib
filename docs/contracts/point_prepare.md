@@ -47,8 +47,8 @@
 2. Every splat gets points in proportion to the area of the disk of its two longer axes times
    its opacity, at least 1 and at most 64, `density` for the median one, spread evenly over
    the ellipse of one standard deviation.
-3. The normal is the shortest axis, averaged over the 8 nearest centers without regard to
-   sign. The confidence is the opacity times one minus the ratio of the shortest to the second
+3. The normal is the shortest axis, averaged with those of the 8 nearest centers within
+   30 degrees of that axis up to sign. The confidence is the opacity times one minus the ratio of the shortest to the second
    axis, at least 0.05.
 4. `source`, if asked for, tells the splat of each point.
 
@@ -58,7 +58,7 @@ threads. C11, wasm32 safe.
 ## Limits
 
 Signs can be wrong between sheets that are closer together than the points on them, and in
-sharp pockets seen by few splats (4 of 15 samples with 7 to 24 % of the points wrong). An open
+sharp pockets seen by few splats. An open
 scan has no outside: its signs agree, but may all be turned; give normals or turn them. A dense group of outliers larger than `min_group` stays. The sign step runs on one thread.
 
 ## Acceptance

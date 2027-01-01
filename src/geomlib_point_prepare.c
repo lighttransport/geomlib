@@ -766,6 +766,9 @@ static void smooth_range(size_t begin, size_t end, unsigned worker, void *user)
                                                 j->splats[i].flat * geomlib_vec3_dot(n, j->splats[i].normal));
             for (size_t m = 0; m < j->k; ++m) {
                 const splat *o = &j->splats[j->index[i * j->k + m]];
+                /* The signs are unknown. Keep axes within 30 degrees of the
+                 * original one so the iteration cannot drift across a rim. */
+                if (fabsf(geomlib_vec3_dot(o->normal, j->splats[i].normal)) < 0.8660254f) continue;
                 sum = geomlib_vec3_add(sum, geomlib_vec3_mul(o->normal, o->flat * geomlib_vec3_dot(n, o->normal)));
             }
             sum = unit_or_zero(sum);
