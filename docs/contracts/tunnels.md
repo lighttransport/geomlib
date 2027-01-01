@@ -29,9 +29,11 @@
    cleanup or point and splat reconstruction. It defaults to false.
    For explicit protection, supply a borrowed array of finite, ordered mesh-space
    boxes in `protected_regions` with `protected_region_count`. The tunnel pass
-   skips a cut if the bounds of the loop and all incident triangles touch a box.
-   This conservative test can also spare nearby loops. Enclose the whole handle
-   to cover alternate cuts. Other cleanup and remeshing stages can still change it.
+   skips a cut if any incident triangle of the loop overlaps a box. The moved
+   rim vertices and cap vertices stay within the one-ring, so they are covered.
+   Enclose the whole handle to cover alternate cuts. A box that overlaps only an
+   empty corner of the loop's bounding box does not protect it. Other cleanup
+   and remeshing stages can still change it.
 4. Both sides of a cut are capped with the triangulation of least bending, and their rims move
    apart by 0.2 of the way to their neighbors. If a cap crosses a face, 0.5 and 0.05 are tried;
    then the place is avoided and counted in `blocked`.
@@ -49,10 +51,11 @@ vertices stay.
 
 ## Acceptance
 
-`tests/test_tunnels.cpp`: a ball with 50 small rings on it, half with thin tubes and half with
-narrow holes, returns to genus 0; a torus keeps its hole until loops around its tube are
-allowed; vertices elsewhere stay to the bit; no crossings; rims stay; same result for one and
-four threads; bad input is refused.
+ `tests/test_tunnels.cpp`: a ball with 50 small rings on it, half with thin tubes and half with
+ narrow holes, returns to genus 0; a torus keeps its hole until loops around its tube are
+ allowed; vertices elsewhere stay to the bit; no crossings; rims stay; same result for one and
+ four threads; bad input is refused; protection boxes cover adjacent handles, irregular slots
+ and later remeshing, and empty bounding-box corners do not protect.
 
 ## Lean target
 

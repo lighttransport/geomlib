@@ -2663,6 +2663,18 @@ plus the ASan mesh_cut groups passed, and no gate was relaxed.
   trials but changed geometry enough to fail the winding probe (trial 12,890/0), and
   limiting collapse to 1e-6 of the diagonal cleared only 2 cases.
 
+### Selective tunnel protection, exact box overlap
+
+Protection previously tested the bounding box of the loop and its incident faces, so a
+box in an empty corner of that box spared the cut. It now tests the incident triangles
+with `geomlib_triangle_aabb_overlap` after the same bounding-box reject. A tilted torus
+with a box in an empty AABB corner is cut; a box around one of two adjacent handles
+leaves the other removable; a flattened irregular slot is protected by its box even with
+`preserve_regular` on, and cut without the box; a protected handle survives
+`geomlib_make_clean_mesh` remeshing with chi 0 while the unprotected one is cut before
+remeshing. Non-finite boxes are refused. The tunnel tests passed on strict C11, the
+no-backend build and ASan/UBSan; the cleanup tests passed on strict and no-backend.
+
 ### Selective tunnel protection
 
 With two identical handles and regular-loop protection off, a box around the

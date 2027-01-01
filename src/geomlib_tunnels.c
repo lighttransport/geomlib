@@ -12,6 +12,7 @@
 #include "geomlib/geomlib_tunnels.h"
 #include "geomlib/geomlib_parallel.h"
 #include "geomlib/geomlib_topology.h"
+#include "geomlib/geomlib_tri_aabb.h"
 #include "geomlib_loop_fill.h"
 
 #include <math.h>
@@ -744,7 +745,7 @@ static bool regular_loop(const topology *t, const uint32_t *loop, size_t n, floa
     return 6.283185307179586 * geomlib_vec3_length(area) >= 0.85 * length * length;
 }
 
-/* The two caps and moved rim vertices stay within the one-ring's box. */
+/* The loop, its moved rims and both caps stay within the one-ring. */
 static bool protected_loop(const topology *t, const uint32_t *loop, size_t n, const geomlib_tunnel_params *p)
 {
     if (!p->protected_region_count) return false;
@@ -757,8 +758,19 @@ static bool protected_loop(const topology *t, const uint32_t *loop, size_t n, co
                 bounds = geomlib_aabb_expand(bounds, t->at[t->v[3 * face + k]]);
         }
     }
-    for (size_t i = 0; i < p->protected_region_count; ++i)
-        if (geomlib_aabb_intersects(bounds, p->protected_regions[i])) return true;
+    for (size_t b = 0; b < p->protected_region_count; ++b) {
+        geomlib_aabb box = p->protected_regions[b];
+        if (!geomlib_aabb_intersects(bounds, box)) continue;
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t v = loop[i];
+            for (uint32_t j = t->start[v]; j < t->start[v + 1]; ++j) {
+                uint32_t face = t->around[j] / 3;
+                geomlib_vec3 a = t->at[t->v[3 * face]], c = t->at[t->v[3 * face + 1]],
+                             d = t->at[t->v[3 * face + 2]];
+                if (geomlib_triangle_aabb_overlap(a, c, d, box.min, box.max)) return true;
+            }
+        }
+    }
     return false;
 }
 

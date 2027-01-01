@@ -119,6 +119,87 @@ int main()
         CHECK(!std::memcmp(pair.p.data(), two.vertices, one.vertex_count * sizeof(geomlib_vec3)),
               "protected vertices stay put");
         geomlib_trimesh_free(&two);
+
+        broken::soup close;
+        close.add(one, 1, broken::v3(-0.9f, 0, 0));
+        close.add(one, 1, broken::v3(0.9f, 0, 0));
+        CHECK(close.mesh(&two), "adjacent handles");
+        geomlib_aabb left_box = {broken::v3(-2, -1, -1), broken::v3(0, 1, 1)};
+        selective.protected_regions = &left_box;
+        CHECK(!geomlib_remove_tunnels(&two, &selective, &st) && st.before == 2 && st.removed == 1,
+              "box around one adjacent handle leaves the other removable");
+        geomlib_trimesh_free(&two);
+
+        geomlib_aabb bad = {broken::v3(NAN, 0, 0), broken::v3(1, 1, 1)};
+        selective.protected_regions = &bad;
+        geomlib_trimesh bad_mesh = copy(one);
+        CHECK(geomlib_remove_tunnels(&bad_mesh, &selective, &st) == GEOMLIB_MESH_ERROR_INVALID,
+              "non-finite box is refused");
+        geomlib_trimesh_free(&bad_mesh);
+    }
+    {
+        /* A box in an empty corner of the loop's bounding box does not protect it. */
+        geomlib_trimesh tilted = copy(one);
+        float c = std::cos(0.7853981634f), s = std::sin(0.7853981634f);
+        for (size_t i = 0; i < tilted.vertex_count; ++i) {
+            geomlib_vec3 &v = tilted.vertices[i];
+            float x = v.x, z = v.z;
+            v.x = c * x + s * z;
+            v.z = -s * x + c * z;
+        }
+        geomlib_aabb bounds = geomlib_aabb_empty();
+        for (size_t i = 0; i < tilted.vertex_count; ++i) bounds = geomlib_aabb_expand(bounds, tilted.vertices[i]);
+        geomlib_aabb corner = {broken::v3(bounds.max.x - 0.08f, bounds.max.y - 0.08f, bounds.max.z - 0.08f),
+                               broken::v3(bounds.max.x - 0.01f, bounds.max.y - 0.01f, bounds.max.z - 0.01f)};
+        geomlib_tunnel_params selective = p;
+        selective.protected_regions = &corner;
+        selective.protected_region_count = 1;
+        CHECK(!geomlib_remove_tunnels(&tilted, &selective, &st) && st.before == 1 && st.removed == 1,
+              "empty corner of the loop bounds does not protect");
+        geomlib_trimesh_free(&tilted);
+
+        /* A flattened slot is not regular, but a box around it still protects it. */
+        geomlib_trimesh slot = copy(one);
+        for (size_t i = 0; i < slot.vertex_count; ++i) {
+            slot.vertices[i].x *= 1.5f;
+            slot.vertices[i].z *= 0.25f;
+        }
+        geomlib_tunnel_params guarded = p;
+        geomlib_aabb slot_box = {broken::v3(-1.2f, -0.5f, -0.2f), broken::v3(1.2f, 0.5f, 0.2f)};
+        guarded.preserve_regular = true;
+        guarded.protected_regions = &slot_box;
+        guarded.protected_region_count = 1;
+        CHECK(!geomlib_remove_tunnels(&slot, &guarded, &st) && st.before == 1 && st.removed == 0,
+              "box protects an irregular slot");
+        guarded.protected_region_count = 0;
+        CHECK(!geomlib_remove_tunnels(&slot, &guarded, &st) && st.removed == 1,
+              "the irregular slot is cut without the box");
+        geomlib_trimesh_free(&slot);
+    }
+    {
+        /* Remeshing after tunnel removal keeps the protected handle. */
+        geomlib_clean_params cp = geomlib_clean_params_default();
+        geomlib_clean_stats cs;
+        geomlib_aabb box = {broken::v3(-1.1f, -1.1f, -1.1f), broken::v3(1.1f, 1.1f, 1.1f)};
+        cp.max_tunnel = 2.0f;
+        cp.target_length = 0.25f;
+        cp.max_error = 0.02f;
+        cp.protected_tunnel_regions = &box;
+        cp.protected_tunnel_region_count = 1;
+        geomlib_trimesh kept = copy(one);
+        CHECK(geomlib_make_clean_mesh(&kept, &cp, &cs) == 0 && cs.tunnels.removed == 0 && cs.remeshed,
+              "protected handle survives remeshing");
+        r = broken::check(kept);
+        CHECK(r.clean() && r.chi == 0 && r.parts == 1, "protected handle topology stays");
+        geomlib_trimesh_free(&kept);
+
+        cp.protected_tunnel_region_count = 0;
+        geomlib_trimesh gone = copy(one);
+        CHECK(geomlib_make_clean_mesh(&gone, &cp, &cs) == 0 && cs.tunnels.removed == 1 && cs.remeshed,
+              "unprotected handle is cut before remeshing");
+        r = broken::check(gone);
+        CHECK(r.clean() && r.chi == 2 && r.parts == 1, "unprotected handle is gone");
+        geomlib_trimesh_free(&gone);
     }
     CHECK(geomlib_remove_tunnels(&m, &p, &st) == 0 && st.removed == 1, "the tube is cut");
     r = broken::check(m);
