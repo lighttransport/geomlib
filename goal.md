@@ -2663,6 +2663,19 @@ plus the ASan mesh_cut groups passed, and no gate was relaxed.
   trials but changed geometry enough to fail the winding probe (trial 12,890/0), and
   limiting collapse to 1e-6 of the diagonal cleared only 2 cases.
 
+### Multi-view scanner origins
+
+`geomlib_prepare_params` now has `point_viewpoints`, one finite scanner origin per
+input point, borrowed for the call. The group sign vote uses each point's own origin;
+a uniform array matches `viewpoint` bitwise. On coarse multiscale clouds each coarse
+point uses the origin of its nearest fine point. Supplying both `viewpoint` and
+`point_viewpoints`, or a non-finite origin, is refused. AUTO still keeps supplied
+normals. Tests cover rotated disconnected open patches facing opposite scanners and
+noisy disconnected patches on the coarse path; the full `test_point_prepare` suite
+passed on strict C11, the no-backend build and ASan/UBSan; `test_mesh_from_points`
+and `test_screened_poisson` passed on strict. The default positive-dominant-axis
+convention and the single viewpoint path are unchanged.
+
 ### Selective tunnel protection, exact box overlap
 
 Protection previously tested the bounding box of the loop and its incident faces, so a

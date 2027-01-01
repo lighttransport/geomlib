@@ -38,9 +38,11 @@ C11, wasm32 safe.
 
 ## Limits
 
-Strongly aligned open sheets default to the positive dominant axis. To face
-a scanner instead, set `prepare.viewpoint` to its position or use
-`asset_bench --from input.txt --viewpoint X Y Z`. The `--preserve-regular` flag sets
+ Strongly aligned open sheets default to the positive dominant axis. To face
+ a scanner instead, set `prepare.viewpoint` to its position or use
+ `asset_bench --from input.txt --viewpoint X Y Z`. For multi-view scans, set
+ `prepare.point_viewpoints` to one finite scanner position per input point. The
+ `--preserve-regular` flag sets
 `clean.preserve_regular_tunnels` to protect circular loops during tunnel removal.
 Repeat `--protect-tunnel minX minY minZ maxX maxY maxZ` to exclude specific
 regions from tunnel cuts. The C API takes these mesh-space boxes in

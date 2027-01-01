@@ -111,11 +111,103 @@ int main()
         sensor.z = std::numeric_limits<float>::infinity();
         CHECK(geomlib_prepare_points(&in, &oriented, &other, NULL, &st) == GEOMLIB_MESH_ERROR_INVALID,
               "nonfinite scanner position");
+
+        /* Per-point scanner origins: one for the whole cloud matches a single viewpoint. */
+        sensor.z = 5.0f;
+        std::vector<geomlib_vec3> origins(in.point_count, sensor);
+        geomlib_prepare_params per = p;
+        per.point_viewpoints = origins.data();
+        geomlib_pointcloud single;
+        CHECK(!geomlib_prepare_points(&in, &oriented, &single, NULL, &st), "single viewpoint");
+        CHECK(!geomlib_prepare_points(&in, &per, &other, NULL, &st), "per-point viewpoint");
+        CHECK(other.point_count == single.point_count &&
+              !std::memcmp(other.normals, single.normals, other.point_count * sizeof(geomlib_vec3)),
+              "uniform per-point origins match a single viewpoint");
+        geomlib_pointcloud_free(&single);
+        geomlib_pointcloud_free(&other);
+        oriented.point_viewpoints = origins.data();
+        CHECK(geomlib_prepare_points(&in, &oriented, &other, NULL, &st) == GEOMLIB_MESH_ERROR_INVALID,
+              "single and per-point viewpoints together are refused");
+        oriented.point_viewpoints = NULL;
+        origins[0].z = std::numeric_limits<float>::infinity();
+        CHECK(geomlib_prepare_points(&in, &per, &other, NULL, &st) == GEOMLIB_MESH_ERROR_INVALID,
+              "nonfinite per-point viewpoint");
         geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
+    }
+    /* Rotated, disconnected open patches face their own scanner positions. */
+    {
+        geomlib_pointcloud patches;
+        geomlib_pointcloud_init(&patches, 10000);
+        std::vector<geomlib_vec3> origins;
+        std::vector<uint8_t> which;
+        const float angle = 2.0f, c = std::cos(angle), s = std::sin(angle);
+        for (int patch = 0; patch < 2; ++patch) {
+            float side = patch ? -1.0f : 1.0f;
+            for (int i = 0; i < 5000; ++i) {
+                float x = 2 * std::fmod(0.7548777f * i, 1.0f) - 1;
+                float local_y = 2 * std::fmod(0.5698403f * i, 1.0f) - 1;
+                float y = local_y + 4.0f * patch;
+                float z = 0.15f * std::sin(6 * x) * std::sin(6 * local_y);
+                geomlib_pointcloud_add_point(&patches, broken::v3(x, c * y - s * z, s * y + c * z), NULL, 1.0f);
+                float oy = c * y - s * side * 5.0f, oz = s * y + c * side * 5.0f;
+                origins.push_back(broken::v3(0, oy, oz));
+                which.push_back((uint8_t)patch);
+            }
+        }
+        geomlib_prepare_params q = p;
+        q.point_viewpoints = origins.data();
+        geomlib_pointcloud ready;
+        std::vector<uint32_t> kept(patches.point_count);
+        CHECK(!geomlib_prepare_points(&patches, &q, &ready, kept.data(), &st), "per-point rotated patches");
+        geomlib_vec3 want[2] = {broken::v3(0, -s, c), broken::v3(0, s, -c)};
+        size_t seen[2] = {0, 0};
+        for (size_t i = 0; i < ready.point_count; ++i) {
+            int patch = which[kept[i]];
+            seen[patch]++;
+            CHECK(geomlib_vec3_dot(ready.normals[i], want[patch]) > 0.5f, "each patch faces its scanner");
+        }
+        CHECK(seen[0] > 0 && seen[1] > 0, "both patches stay");
+        geomlib_pointcloud_free(&ready);
+        geomlib_pointcloud_free(&patches);
+    }
+    /* Noisy disconnected patches take their signs at the coarse level. */
+    {
+        geomlib_pointcloud patches;
+        geomlib_pointcloud_init(&patches, 10000);
+        std::vector<geomlib_vec3> origins;
+        std::vector<uint8_t> which;
+        scan::source rnd(7);
+        for (int patch = 0; patch < 2; ++patch) {
+            float side = patch ? -1.0f : 1.0f;
+            for (int i = 0; i < 5000; ++i) {
+                float x = 2 * std::fmod(0.7548777f * i, 1.0f) - 1;
+                float y = 2 * std::fmod(0.5698403f * i, 1.0f) - 1 + 4.0f * patch;
+                float z = 0.15f * std::sin(6 * x) * std::sin(6 * y) + 0.04f * rnd.normal();
+                geomlib_pointcloud_add_point(&patches, broken::v3(x, y, z), NULL, 1.0f);
+                origins.push_back(broken::v3(0, y, side * 5.0f));
+                which.push_back((uint8_t)patch);
+            }
+        }
+        geomlib_prepare_params q = p;
+        q.point_viewpoints = origins.data();
+        geomlib_pointcloud ready;
+        std::vector<uint32_t> kept(patches.point_count);
+        CHECK(!geomlib_prepare_points(&patches, &q, &ready, kept.data(), &st), "noisy multi-view patches");
+        size_t seen[2] = {0, 0};
+        for (size_t i = 0; i < ready.point_count; ++i) {
+            int patch = which[kept[i]];
+            seen[patch]++;
+            float side = patch ? -1.0f : 1.0f;
+            CHECK(ready.normals[i].z * side > 0.2f, "noisy patch faces its scanner");
+        }
+        CHECK(seen[0] > 0 && seen[1] > 0, "both noisy patches stay");
+        geomlib_pointcloud_free(&ready);
+        geomlib_pointcloud_free(&patches);
     }
     /* A vertical sheet with signed normals. AUTO preserves the supplied side. */
     for (int order : {-1, 1}) {
         geomlib_pointcloud_init(&in, 400);
+        std::vector<geomlib_vec3> pull(400, broken::v3(10, 0, 0));
         geomlib_vec3 left = {-1, 0, 0};
         for (int i = 0; i < 400; ++i) {
             int k = order > 0 ? i : 399 - i;
@@ -124,6 +216,7 @@ int main()
         for (auto mode : {GEOMLIB_POINT_NORMALS_AUTO, GEOMLIB_POINT_NORMALS_ORIENT, GEOMLIB_POINT_NORMALS_ESTIMATE}) {
             geomlib_prepare_params q = p;
             q.normals = mode;
+            if (mode == GEOMLIB_POINT_NORMALS_AUTO) q.point_viewpoints = pull.data();
             CHECK(!geomlib_prepare_points(&in, &q, &out, NULL, &st) && out.point_count, "vertical sheet");
             for (size_t i = 0; i < out.point_count; ++i)
                 CHECK(out.normals[i].x * (mode == GEOMLIB_POINT_NORMALS_AUTO ? -1 : 1) > 0.99f, "sheet side");

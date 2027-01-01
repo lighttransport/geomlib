@@ -342,7 +342,7 @@ static link heap_pop(heap *h)
  * open scans with hills and pits they do not. */
 static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t count, size_t k, size_t links,
                     const uint32_t *index, const float *spacing, unsigned threads,
-                    const geomlib_vec3 *viewpoint)
+                    const geomlib_vec3 *viewpoint, const geomlib_vec3 *origins)
 {
     uint32_t *up = (uint32_t *)malloc(count * sizeof(uint32_t));
     uint32_t *start = (uint32_t *)calloc(count + 1, sizeof(uint32_t));
@@ -425,11 +425,12 @@ static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t co
         if (after < before)
             for (size_t m = 0; m < j.count; ++m) normals[own[m]] = other[own[m]];
         double vote = 0.0;
-        if (viewpoint) {
+        if (viewpoint || origins) {
             /* Decide one sign for the whole patch, including grazing edges. */
             for (size_t m = 0; m < j.count; ++m) {
                 uint32_t i = own[m];
-                geomlib_vec3 direction = unit_or_zero(geomlib_vec3_sub(*viewpoint, points[i]));
+                geomlib_vec3 origin = origins ? origins[i] : *viewpoint;
+                geomlib_vec3 direction = unit_or_zero(geomlib_vec3_sub(origin, points[i]));
                 vote += geomlib_vec3_dot(normals[i], direction);
             }
         } else {
@@ -464,7 +465,7 @@ done:
 
 static int spread_signs(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t count, size_t k,
                         const uint32_t *index, const float *spacing, unsigned threads,
-                        const geomlib_vec3 *viewpoint)
+                        const geomlib_vec3 *viewpoint, const geomlib_vec3 *origins)
 {
     geomlib_normal_orient_params o = geomlib_normal_orient_params_default();
     o.use_emst = false;
@@ -472,7 +473,7 @@ static int spread_signs(const geomlib_vec3 *points, geomlib_vec3 *normals, size_
     if (o.k > k) o.k = (uint32_t)k;
     if (geomlib_normal_orient(points, normals, count, &o, NULL) != GEOMLIB_NORMAL_ORIENT_SUCCESS)
         return GEOMLIB_MESH_ERROR_MEMORY;
-    return face_out(points, normals, count, k, o.k, index, spacing, threads, viewpoint);
+    return face_out(points, normals, count, k, o.k, index, spacing, threads, viewpoint, origins);
 }
 
 /* ------------------------------------------------------------ estimates */
@@ -532,13 +533,13 @@ static void hand_range(size_t begin, size_t end, unsigned worker, void *user)
  * same is asked of a cloud averaged over cells of about four points. */
 static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, const uint32_t *index,
                             const float *spacing, unsigned threads, geomlib_vec3 *normals, float *noise,
-                            const geomlib_vec3 *viewpoint)
+                            const geomlib_vec3 *viewpoint, const geomlib_vec3 *origins)
 {
     float *scatter = (float *)malloc(count * sizeof(float)), *off = (float *)malloc(count * sizeof(float));
     geomlib_pointcloud view, coarse;
     uint32_t *next_index = NULL;
     float *next_spacing = NULL, middle;
-    geomlib_vec3 *next_normals = NULL;
+    geomlib_vec3 *next_normals = NULL, *next_origins = NULL;
     size_t n;
     bool flat;
     float own_noise;
@@ -556,7 +557,7 @@ static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, 
     own_noise = off[count / 2];
     if ((flat && count < MANY) || count < 64 * k) {
         *noise = own_noise;
-        rc = spread_signs(points, normals, count, k, index, spacing, threads, viewpoint);
+        rc = spread_signs(points, normals, count, k, index, spacing, threads, viewpoint, origins);
         goto done;
     }
     memcpy(scatter, spacing, count * sizeof(float));
@@ -576,9 +577,24 @@ static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, 
     next_spacing = (float *)malloc(n * sizeof(float));
     next_normals = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
     if (!next_index || !next_spacing || !next_normals) goto done;
+    if (origins) {
+        geomlib_kdtree *tree;
+        next_origins = (geomlib_vec3 *)malloc(n * sizeof(geomlib_vec3));
+        if (!next_origins) goto done;
+        tree = geomlib_kdtree_build(points, count);
+        if (!tree) goto done;
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t found = 0;
+            float distance = 0.0f;
+            if (geomlib_kdtree_knn(tree, coarse.points[i], 1, &found, &distance) != 1) found = 0;
+            next_origins[i] = origins[found];
+        }
+        geomlib_kdtree_free(tree);
+    }
     rc = find_near(coarse.points, n, k, threads, next_index, next_spacing);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = estimate_normals(coarse.points, n, k, next_index, next_spacing, threads, next_normals, noise, viewpoint);
+    rc = estimate_normals(coarse.points, n, k, next_index, next_spacing, threads, next_normals, noise, viewpoint,
+                          next_origins);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {
         hand_job j = {points, coarse.points, next_normals, geomlib_kdtree_build(coarse.points, n), normals, flat};
@@ -588,7 +604,7 @@ static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, 
     }
     if (flat) *noise = own_noise;
 done:
-    free(scatter); free(off); free(next_index); free(next_spacing); free(next_normals);
+    free(scatter); free(off); free(next_index); free(next_spacing); free(next_normals); free(next_origins);
     geomlib_pointcloud_free(&coarse);
     return rc;
 }
@@ -670,7 +686,7 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
 {
     geomlib_prepare_params p = params ? *params : geomlib_prepare_params_default();
     geomlib_prepare_stats local;
-    geomlib_vec3 *points = NULL, *normals = NULL;
+    geomlib_vec3 *points = NULL, *normals = NULL, *origins = NULL;
     uint32_t *map = NULL, *index = NULL;
     float *spacing = NULL;
     uint8_t *drop = NULL;
@@ -684,9 +700,12 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     memset(out, 0, sizeof(*out));
     if (!cloud || !cloud->points || cloud->point_count < 4 || cloud->point_count > MAX_POINTS ||
         p.neighbors < 4 || p.neighbors > MAX_NEIGHBORS || !(p.outlier >= 0.0f) || !(p.min_group >= 0.0f) ||
-        (p.viewpoint && !finite3(*p.viewpoint)) || p.min_group > 1.0f ||
-        (p.normals == GEOMLIB_POINT_NORMALS_ORIENT && !cloud->normals))
+        (p.viewpoint && !finite3(*p.viewpoint)) || (p.viewpoint && p.point_viewpoints) ||
+        p.min_group > 1.0f || (p.normals == GEOMLIB_POINT_NORMALS_ORIENT && !cloud->normals))
         return GEOMLIB_MESH_ERROR_INVALID;
+    if (p.point_viewpoints)
+        for (size_t i = 0; i < cloud->point_count; ++i)
+            if (!finite3(p.point_viewpoints[i])) return GEOMLIB_MESH_ERROR_INVALID;
     estimate = p.normals == GEOMLIB_POINT_NORMALS_ESTIMATE || !cloud->normals;
     count = cloud->point_count;
     k = (size_t)p.neighbors;
@@ -710,9 +729,15 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     rc = filter_points(points, map, &count, k, p.outlier, p.min_group, p.num_threads, index, spacing, drop,
                        &stats->outliers, &stats->small_groups);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    if (p.point_viewpoints) {
+        origins = (geomlib_vec3 *)malloc(count * sizeof(*origins));
+        if (!origins) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+        for (size_t i = 0; i < count; ++i) origins[i] = p.point_viewpoints[map[i]];
+    }
 
     if (estimate) {
-        rc = estimate_normals(points, count, k, index, spacing, p.num_threads, normals, &stats->noise, p.viewpoint);
+        rc = estimate_normals(points, count, k, index, spacing, p.num_threads, normals, &stats->noise, p.viewpoint,
+                              origins);
     } else {
         for (size_t i = 0; i < count; ++i) normals[i] = unit_or_zero(cloud->normals[map[i]]);
         {
@@ -724,7 +749,7 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
             free(j.off);
         }
         if (p.normals == GEOMLIB_POINT_NORMALS_ORIENT)
-            rc = spread_signs(points, normals, count, k, index, spacing, p.num_threads, p.viewpoint);
+            rc = spread_signs(points, normals, count, k, index, spacing, p.num_threads, p.viewpoint, origins);
     }
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {
@@ -754,7 +779,7 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     qsort(spacing, count, sizeof(float), cmp_float);
     stats->spacing = spacing[count / 2];
 done:
-    free(points); free(normals); free(map); free(index); free(spacing); free(drop);
+    free(points); free(normals); free(origins); free(map); free(index); free(spacing); free(drop);
     return rc;
 }
 

@@ -31,6 +31,9 @@ typedef struct geomlib_prepare_params {
     const geomlib_vec3 *viewpoint; /* optional scanner position for estimated or reoriented
                                     * normals, borrowed during the call. With NULL (default),
                                     * aligned sheets face the positive dominant axis. */
+    const geomlib_vec3 *point_viewpoints; /* optional per-point scanner positions, same count
+                                           * as the cloud, borrowed during the call. Takes the
+                                           * place of viewpoint for multi-view scans. */
 } geomlib_prepare_params;
 
 typedef struct geomlib_prepare_stats {

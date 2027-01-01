@@ -37,8 +37,12 @@
    For single-view scans, `viewpoint` can point to a finite scanner position in the
    coordinates of the cloud. After estimation or reorientation, each linked group turns
    together if its normals have negative mean dot product with the unit directions to
-   the scanner. Ties retain the existing side. On multiscale clouds the vote takes place
-   at the level that supplies the signs. AUTO keeps supplied normals as given.
+   the scanner. Ties retain the existing side. For multi-view scans, `point_viewpoints`
+   can point to one finite scanner position per point of the cloud; each point votes
+   toward its own origin. Uniform per-point origins give the same result as `viewpoint`.
+   Supplying both is an error. On multiscale clouds the vote takes place at the level
+   that supplies the signs, with a coarse point using the origin of its nearest fine
+   point. AUTO keeps supplied normals as given.
    Without a viewpoint, a linked group whose mean normal weighted by squared
    spacing has length above 0.75 faces the positive direction of its dominant
    axis. Exact ties favor Z, then Y, then X. Less aligned groups keep the
@@ -69,16 +73,17 @@ threads. C11, wasm32 safe.
 ## Limits
 
 Signs can be wrong between sheets that are closer together than the points on them, and in
-sharp pockets seen by few splats. The axis convention for open sheets depends
-on the coordinate frame. Only an external cue such as a viewpoint or signed
-normals can distinguish intended front from back. A dense group of outliers
-larger than `min_group` stays. The sign step runs on one thread.
+ sharp pockets seen by few splats. The axis convention for open sheets depends
+ on the coordinate frame. Only an external cue such as a viewpoint, per-point
+ scanner origins or signed normals can distinguish intended front from back. A
+ dense group of outliers larger than `min_group` stays. The sign step runs on
+ one thread.
 
 ## Acceptance
 
-`tests/test_point_prepare.cpp`: outliers go and at most 1 % of the good points with them; at
-least 99 % of normals point outward on closed shapes in every capture; floaters among splats
-go; signs right for five samples of every shape and a pocket; hills and pits get one side; same result for one and four threads; bad input is refused.
+ `tests/test_point_prepare.cpp`: outliers go and at most 1 % of the good points with them; at
+ least 99 % of normals point outward on closed shapes in every capture; floaters among splats
+ go; signs right for five samples of every shape and a pocket; hills and pits get one side; same result for one and four threads; bad input is refused; per-point origins match a single viewpoint, orient rotated disconnected patches and noisy coarse-level patches, and refuse mixed or non-finite scanner inputs.
 
 ## Lean target
 
