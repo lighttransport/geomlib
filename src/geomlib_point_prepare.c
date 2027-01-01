@@ -424,20 +424,36 @@ static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t co
             }
         if (after < before)
             for (size_t m = 0; m < j.count; ++m) normals[own[m]] = other[own[m]];
+        double vote = 0.0;
         if (viewpoint) {
             /* Decide one sign for the whole patch, including grazing edges. */
-            double vote = 0.0;
             for (size_t m = 0; m < j.count; ++m) {
                 uint32_t i = own[m];
                 geomlib_vec3 direction = unit_or_zero(geomlib_vec3_sub(*viewpoint, points[i]));
                 vote += geomlib_vec3_dot(normals[i], direction);
             }
-            if (vote < 0.0)
-                for (size_t m = 0; m < j.count; ++m) {
-                    uint32_t i = own[m];
-                    normals[i] = geomlib_vec3_mul(normals[i], -1.0f);
-                }
+        } else {
+            /* A closed surface has zero vector area. For a strongly aligned
+             * sheet use the positive dominant axis, with Z then Y winning ties. */
+            double x = 0.0, y = 0.0, z = 0.0, area = 0.0;
+            for (size_t m = 0; m < j.count; ++m) {
+                uint32_t i = own[m];
+                double w = (double)spacing[i] * spacing[i];
+                x += w * normals[i].x;
+                y += w * normals[i].y;
+                z += w * normals[i].z;
+                area += w;
+            }
+            if (x * x + y * y + z * z > 0.75 * 0.75 * area * area) {
+                vote = fabs(y) > fabs(z) ? y : z;
+                if (fabs(x) > fabs(vote)) vote = x;
+            }
         }
+        if (vote < 0.0)
+            for (size_t m = 0; m < j.count; ++m) {
+                uint32_t i = own[m];
+                normals[i] = geomlib_vec3_mul(normals[i], -1.0f);
+            }
     }
     rc = GEOMLIB_MESH_SUCCESS;
 done:

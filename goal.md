@@ -2633,3 +2633,14 @@ The tunnel, cleanup and open reconstruction checks passed. Two repeated
 `--protect-tunnel` boxes also passed both scanner-side CLI checks on 5,000
 terrain samples. Bounds include every face incident to the cut, so nearby
 cuts may also be skipped. Protection applies only during tunnel removal.
+
+### Default side for open sheets
+
+After sign propagation, groups with area-weighted mean normal length above
+0.75 use the positive dominant axis when the scanner position is absent.
+The 5,000-point terrain faces up and has projected signed area +4.699 after
+reconstruction. The vertical sheet faces +X in both input orders while AUTO
+retains supplied -X normals. This convention depends on the coordinate frame.
+All 450 synthetic captures retained at least 98% outward normals. All four
+builds were warning-free. The 32-part quad sweep matched byte for byte and
+none of the 408 seeds gained a flag.

@@ -39,6 +39,10 @@
    together if its normals have negative mean dot product with the unit directions to
    the scanner. Ties retain the existing side. On multiscale clouds the vote takes place
    at the level that supplies the signs. AUTO keeps supplied normals as given.
+   Without a viewpoint, a linked group whose mean normal weighted by squared
+   spacing has length above 0.75 faces the positive direction of its dominant
+   axis. Exact ties favor Z, then Y, then X. Less aligned groups keep the
+   winding decision.
    `disagreement` is the share of neighbor pairs on the same side of a surface, that is with
    normals within 60 degrees up to sign, whose signs differ.
 5. Confidences are kept, or 1.
@@ -65,8 +69,9 @@ threads. C11, wasm32 safe.
 ## Limits
 
 Signs can be wrong between sheets that are closer together than the points on them, and in
-sharp pockets seen by few splats. An open
-scan can face either way without a viewpoint or signed normals. A dense group of outliers
+sharp pockets seen by few splats. The axis convention for open sheets depends
+on the coordinate frame. Only an external cue such as a viewpoint or signed
+normals can distinguish intended front from back. A dense group of outliers
 larger than `min_group` stays. The sign step runs on one thread.
 
 ## Acceptance

@@ -97,7 +97,7 @@ int main()
         CHECK(geomlib_prepare_points(&in, &p, &out, NULL, &st) == 0, "prepare terrain");
         size_t up = 0;
         for (size_t i = 0; i < out.point_count; ++i) up += out.normals[i].z > 0;
-        CHECK(up == 0 || up == out.point_count, "terrain has one side");
+        CHECK(up && up == out.point_count, "terrain faces up by default");
         geomlib_prepare_params oriented = p;
         geomlib_vec3 sensor = {0, 0, 0};
         oriented.viewpoint = &sensor;
@@ -112,6 +112,24 @@ int main()
         CHECK(geomlib_prepare_points(&in, &oriented, &other, NULL, &st) == GEOMLIB_MESH_ERROR_INVALID,
               "nonfinite scanner position");
         geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
+    }
+    /* A vertical sheet with signed normals. AUTO preserves the supplied side. */
+    for (int order : {-1, 1}) {
+        geomlib_pointcloud_init(&in, 400);
+        geomlib_vec3 left = {-1, 0, 0};
+        for (int i = 0; i < 400; ++i) {
+            int k = order > 0 ? i : 399 - i;
+            geomlib_pointcloud_add_point(&in, broken::v3(2, k / 20, k % 20), &left, 1.0f);
+        }
+        for (auto mode : {GEOMLIB_POINT_NORMALS_AUTO, GEOMLIB_POINT_NORMALS_ORIENT, GEOMLIB_POINT_NORMALS_ESTIMATE}) {
+            geomlib_prepare_params q = p;
+            q.normals = mode;
+            CHECK(!geomlib_prepare_points(&in, &q, &out, NULL, &st) && out.point_count, "vertical sheet");
+            for (size_t i = 0; i < out.point_count; ++i)
+                CHECK(out.normals[i].x * (mode == GEOMLIB_POINT_NORMALS_AUTO ? -1 : 1) > 0.99f, "sheet side");
+            geomlib_pointcloud_free(&out);
+        }
+        geomlib_pointcloud_free(&in);
     }
 
     /* So dense that the noise is larger than the spacing */

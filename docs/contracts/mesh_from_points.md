@@ -38,7 +38,8 @@ C11, wasm32 safe.
 
 ## Limits
 
-For a single open scan set `prepare.viewpoint` to the scanner position or use
+Strongly aligned open sheets default to the positive dominant axis. To face
+a scanner instead, set `prepare.viewpoint` to its position or use
 `asset_bench --from input.txt --viewpoint X Y Z`. The `--preserve-regular` flag sets
 `clean.preserve_regular_tunnels` to protect circular loops during tunnel removal.
 Repeat `--protect-tunnel minX minY minZ maxX maxY maxZ` to exclude specific

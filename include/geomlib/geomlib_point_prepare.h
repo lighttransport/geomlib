@@ -29,7 +29,8 @@ typedef struct geomlib_prepare_params {
                               * (default 0.01, 0 = keep all) */
     unsigned num_threads;    /* 0 = all */
     const geomlib_vec3 *viewpoint; /* optional scanner position for estimated or reoriented
-                                    * normals, borrowed during the call (default NULL) */
+                                    * normals, borrowed during the call. With NULL (default),
+                                    * aligned sheets face the positive dominant axis. */
 } geomlib_prepare_params;
 
 typedef struct geomlib_prepare_stats {
