@@ -17,7 +17,8 @@
 5. `smoothing_iterations` passes of edge-neighbor averaging (default 0, negative values
    are invalid). Each pass uses the previous positions and moves halfway toward the mean
    in the tangent plane and a quarter of the way along the normal. Boundary and nonmanifold
-   vertices stay fixed. Total displacement from the post-tunnel surface is limited to half
+   vertices stay fixed. Components with fewer than 64 vertices get at most one pass to
+   limit shrinkage of small details. Total displacement from the post-tunnel surface is limited to half
    a Poisson cell. Moves that collapse or reverse a face are rejected. At the end, vertices
    of intersecting faces revert to their initial positions. If eight checks fail to clear
    the intersections, the whole smoothing step is discarded.

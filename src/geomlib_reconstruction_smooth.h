@@ -89,6 +89,21 @@ static int smooth_reconstruction(geomlib_trimesh *mesh, float cell, int passes)
         if (!reconstruction_fan(indices, next, first[i])) first[i] = SIZE_MAX;
 
     for (int pass = 0; pass < passes; ++pass) {
+        /* Repeated averaging can shrink a small disconnected detail below
+         * the subsequent cleanup threshold. Limit these islands to one pass. */
+        if (pass == 1) {
+            geomlib_component_info parts = geomlib_find_connected_components(mesh);
+            if (!parts.vertex_labels || !parts.component_vertex_counts) {
+                geomlib_component_info_free(&parts);
+                goto done;
+            }
+            for (size_t i = 0; i < n; ++i) {
+                uint32_t part = parts.vertex_labels[i];
+                if (part < parts.component_count && parts.component_vertex_counts[part] < 64)
+                    first[i] = SIZE_MAX;
+            }
+            geomlib_component_info_free(&parts);
+        }
         for (size_t i = 0; i < n; ++i) {
             proposal[i] = v[i];
             if (first[i] == SIZE_MAX) continue;

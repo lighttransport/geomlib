@@ -2568,3 +2568,12 @@ SLIM changes only the matrix values. Reuse the factor storage and ordering and r
 elimination tree from the first subdiagonal entries. The 139,662-face atlas took 88.5 s
 versus 112.7 s in the comparison run (118.2 s earlier), with bit-identical final UVs.
 Wall times vary with load. Sparse Cholesky, SLIM and atlas quality tests pass.
+
+### Smoothing small parts
+
+At four passes, limiting components below 64 vertices to one pass preserves all three
+remeshed parts and Euler -26 with 129,610 faces, 1,364 charts, no flips or overlaps, and visible
+lace separation. The old four-pass result lost a part. The p99 distance to the original remains
+0.108% of the diagonal, so one pass still suits closer fits. Three discarded trials modulating
+the step by normal coherence raised chart counts to 2,161, 1,754 and 2,019 respectively.
+The patch, island and open scan tests pass.

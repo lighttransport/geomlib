@@ -156,6 +156,19 @@ static int test_smoothing()
         CHECK(geomlib_vec3_dot(reconstruction_area(before.data(), f),
                                reconstruction_area(vertices.data(), f)) > 0, "face orientation");
     }
+    // Extra passes must not keep shrinking a small detached part.
+    geomlib_vec3 island[] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    uint32_t triangles[] = {0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3};
+    geomlib_vec3 once[4];
+    std::memcpy(once, island, sizeof(island));
+    mesh.indices = triangles;
+    mesh.vertex_count = mesh.triangle_count = 4;
+    mesh.vertices = once;
+    CHECK(!smooth_reconstruction(&mesh, 2, 1), "one pass on island");
+    mesh.vertices = island;
+    CHECK(!smooth_reconstruction(&mesh, 2, 4) && !std::memcmp(once, island, sizeof(island)),
+          "tiny island gets one pass");
+
     // Two disjoint fans meet at the same vertex.
     vertices = {broken::v3(0, 0, 0), broken::v3(1, 0, 1), broken::v3(0, 1, 1), broken::v3(-1, -1, 1),
                 broken::v3(1, 0, -2), broken::v3(-1, -1, -2), broken::v3(0, 1, -2)};
