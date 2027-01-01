@@ -30,6 +30,8 @@ typedef struct {
  * Returns GEOMLIB_SPARSE_ERROR_INVALID when a pivot is not safely positive.
  * `out` is only valid, and only needs freeing, on success. */
 int geomlib_chol_factor(const geomlib_spmat *a, geomlib_chol *out);
+/* Same real CSR pattern as the original factor. On failure free the factor. */
+int geomlib_chol_refactor(const geomlib_spmat *a, geomlib_chol *f);
 /* Both triangles share a CSR pattern for real and imaginary parts. */
 int geomlib_chol_factor_hermitian(const geomlib_spmat *a, const double *imag, geomlib_chol *out);
 /* Consume the matrix and its separately allocated imaginary values, even

@@ -291,6 +291,12 @@ int main()
             for (size_t i = 0; i < n; ++i)
                 ok = ok && std::fabs(d[i] - 2.0 / (n + 1)) < 1e-12;
             check(ok, "shared row indices inverse diagonal");
+            for (size_t i = 0; i < a.nnz; ++i) a.values[i] *= 2;
+            ok = geomlib_chol_refactor(&a, &f) == GEOMLIB_SPARSE_SUCCESS &&
+                 geomlib_chol_inverse_diagonal(&f, d) == GEOMLIB_SPARSE_SUCCESS;
+            for (size_t i = 0; i < n; ++i)
+                ok = ok && std::fabs(d[i] - 1.0 / (n + 1)) < 1e-12;
+            check(ok, "refactor with new values and shared row indices");
             geomlib_chol_free(&f);
         }
         geomlib_spmat_free(&a);

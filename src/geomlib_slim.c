@@ -402,6 +402,7 @@ int geomlib_parameterize_slim(const geomlib_trimesh *mesh, const geomlib_slim_pa
 {
     geomlib_slim_params p = params ? *params : geomlib_slim_params_default();
     slim s;
+    geomlib_chol factor = {0};
     uint32_t *loop = NULL;
     size_t boundary = 0;
     double now;
@@ -457,12 +458,11 @@ int geomlib_parameterize_slim(const geomlib_trimesh *mesh, const geomlib_slim_pa
     rc = build_pattern(&s);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     while (iteration < p.max_iterations) {
-        geomlib_chol f;
         double h, lower = INFINITY;
         assemble(&s);
-        if (geomlib_chol_factor(&s.a, &f) != GEOMLIB_SPARSE_SUCCESS) break;
-        geomlib_chol_solve(&f, s.rhs, s.step);
-        geomlib_chol_free(&f);
+        int status = iteration ? geomlib_chol_refactor(&s.a, &factor) : geomlib_chol_factor(&s.a, &factor);
+        if (status != GEOMLIB_SPARSE_SUCCESS) break;
+        geomlib_chol_solve(&factor, s.rhs, s.step);
         h = fmin(1.0, 0.8 * largest_step(&s));
         for (int k = 0; k < 40 && h > 0.0; ++k, h *= 0.5) {
             for (size_t i = 0; i < 2 * s.nv; ++i) s.trial[i] = s.uv[i] + h * s.step[i];
@@ -507,6 +507,7 @@ int geomlib_parameterize_slim(const geomlib_trimesh *mesh, const geomlib_slim_pa
 
 done:
     free(loop);
+    geomlib_chol_free(&factor);
     free(s.rest); free(s.uv); free(s.trial); free(s.step); free(s.rhs);
     free(s.slot); free(s.diagonal);
     geomlib_spmat_free(&s.a);

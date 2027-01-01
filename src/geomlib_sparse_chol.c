@@ -461,13 +461,120 @@ static int chol_hermitian_numeric(const geomlib_spmat *a, const double *imag, ge
     return rc;
 }
 
+static int chol_real_numeric(const geomlib_spmat *a, geomlib_chol f, const uint32_t *inv,
+                             const uint32_t *parent, const uint32_t *anc, uint32_t *mark,
+                             uint32_t *stack, size_t *fill, double eps)
+{
+    size_t n = f.n, i, k;
+    double *x;
+    /* Row i of L solves L(0:i,0:i) l = A(0:i,i). */
+    x = f.work;
+    for (i = 0; i < n; ++i) {
+        size_t top = chol_row_pattern(a, f.perm, inv, parent, mark, stack, i);
+        uint32_t old = f.perm[i];
+        double d = 0.0;
+        for (k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
+            uint32_t j = inv[a->colidx[k]];
+            if (j < i) x[j] = a->values[k];
+            else if (j == i) d = a->values[k];
+        }
+        for (; top < n; ++top) {
+            uint32_t j = stack[top];
+            size_t p, end = fill[j];
+            /* Solve four consecutive columns of one supernode in order.
+             * Their filled tails coincide, so each destination needs just
+             * one gather and scatter. Preserve subtraction order. */
+            if (anc[j] - j >= 4 && n - top >= 4 && stack[top + 1] == j + 1 &&
+                stack[top + 2] == j + 2 && stack[top + 3] == j + 3) {
+                double coeff[4];
+                const double *col[4];
+                size_t len = end - f.lp[j], dense = anc[j] - j;
+                const uint32_t *rows = f.li + (f.lp[j] - f.skip[j]);
+                if (dense > len) dense = len;
+                for (size_t r = 0; r < 4; ++r) {
+                    size_t b = f.lp[j + r];
+                    double v = x[j + r] / f.lx[b];
+                    x[j + r] = 0.0;
+                    for (p = r + 1; p < 4; ++p) x[j + p] -= f.lx[b + p - r] * v;
+                    d -= v * v;
+                    coeff[r] = v;
+                    col[r] = f.lx + (b - r);
+                    f.lx[fill[j + r]++] = v;
+                }
+                for (p = 4; p < dense; ++p) {
+                    double v = x[j + p];
+                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
+                    x[j + p] = v;
+                }
+                for (; p < len; ++p) {
+                    double v = x[rows[p]];
+                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
+                    x[rows[p]] = v;
+                }
+                f.li[end - f.skip[j]] = (uint32_t)i;
+                top += 3;
+                continue;
+            }
+            double lij = x[j] / f.lx[f.lp[j]];
+            x[j] = 0.0;
+            size_t first = f.lp[j] + 1, dense = anc[j] - j - 1;
+            if (dense > end - first) dense = end - first;
+            for (p = 0; p < dense; ++p) x[j + 1 + p] -= f.lx[first + p] * lij;
+            for (p = first + dense; p < end; ++p) x[f.li[p - f.skip[j]]] -= f.lx[p] * lij;
+            d -= lij * lij;
+            f.li[end - f.skip[j]] = (uint32_t)i;
+            f.lx[end] = lij;
+            fill[j] = end + 1;
+        }
+        if (!(d > eps) || !isfinite(d)) {
+            return GEOMLIB_SPARSE_ERROR_INVALID;
+        }
+        f.li[fill[i] - f.skip[i]] = (uint32_t)i;
+        f.lx[fill[i]++] = sqrt(d);
+    }
+    return GEOMLIB_SPARSE_SUCCESS;
+}
+
+/* Only values change between SLIM iterations. Recover the elimination tree
+ * from L: the first entry below each diagonal gives its parent. */
+int geomlib_chol_refactor(const geomlib_spmat *a, geomlib_chol *f)
+{
+    size_t n = f->n;
+    if (!n || f->paired || a->nrows != n || a->ncols != n) return GEOMLIB_SPARSE_ERROR_INVALID;
+    if (n > SIZE_MAX / (5 * sizeof(uint32_t))) return GEOMLIB_SPARSE_ERROR_MEMORY;
+    uint32_t *inv = malloc(5 * n * sizeof(uint32_t));
+    size_t *fill = malloc(n * sizeof(size_t));
+    if (!inv || !fill) {
+        free(inv);
+        free(fill);
+        return GEOMLIB_SPARSE_ERROR_MEMORY;
+    }
+    uint32_t *parent = inv + n, *anc = parent + n, *mark = anc + n, *stack = mark + n;
+    double maxd = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        inv[f->perm[i]] = (uint32_t)i;
+        fill[i] = f->lp[i];
+        parent[i] = f->lp[i + 1] > fill[i] + 1 ? f->li[fill[i] + 1 - f->skip[i]] : CHOL_NONE;
+        mark[i] = CHOL_NONE;
+        for (size_t k = a->rowptr[i]; k < a->rowptr[i + 1]; ++k)
+            if (a->colidx[k] == i && a->values[k] > maxd) maxd = a->values[k];
+    }
+    anc[n - 1] = (uint32_t)n;
+    for (size_t i = n - 1; i > 0; --i)
+        anc[i - 1] = f->skip[i] == f->skip[i - 1] ? (uint32_t)i : anc[i];
+    memset(f->work, 0, n * sizeof(double));
+    int rc = chol_real_numeric(a, *f, inv, parent, anc, mark, stack, fill, 1e-14 * maxd);
+    free(inv);
+    free(fill);
+    return rc;
+}
+
 static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol *out, const chol_owned *owned)
 {
     size_t n, i, k, lower = 0;
     uint32_t *inv = NULL, *parent = NULL, *anc = NULL, *mark = NULL, *stack = NULL;
     size_t *fill = NULL;
     double maxd = 0.0, eps;
-    double *x;
     geomlib_chol f;
     int rc = GEOMLIB_SPARSE_ERROR_MEMORY;
 
@@ -573,72 +680,8 @@ static int chol_factor(const geomlib_spmat *a, const double *imag, geomlib_chol 
         if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
         goto success;
     }
-    /* Row i of L solves L(0:i,0:i) l = A(0:i,i). */
-    x = f.work;
-    for (i = 0; i < n; ++i) {
-        size_t top = chol_row_pattern(a, f.perm, inv, parent, mark, stack, i);
-        uint32_t old = f.perm[i];
-        double d = 0.0;
-        for (k = a->rowptr[old]; k < a->rowptr[old + 1]; ++k) {
-            uint32_t j = inv[a->colidx[k]];
-            if (j < i) x[j] = a->values[k];
-            else if (j == i) d = a->values[k];
-        }
-        for (; top < n; ++top) {
-            uint32_t j = stack[top];
-            size_t p, end = fill[j];
-            /* Solve four consecutive columns of one supernode in order.
-             * Their filled tails coincide, so each destination needs just
-             * one gather and scatter. Preserve subtraction order. */
-            if (anc[j] - j >= 4 && n - top >= 4 && stack[top + 1] == j + 1 &&
-                stack[top + 2] == j + 2 && stack[top + 3] == j + 3) {
-                double coeff[4];
-                const double *col[4];
-                size_t len = end - f.lp[j], dense = anc[j] - j;
-                const uint32_t *rows = f.li + (f.lp[j] - f.skip[j]);
-                if (dense > len) dense = len;
-                for (size_t r = 0; r < 4; ++r) {
-                    size_t b = f.lp[j + r];
-                    double v = x[j + r] / f.lx[b];
-                    x[j + r] = 0.0;
-                    for (p = r + 1; p < 4; ++p) x[j + p] -= f.lx[b + p - r] * v;
-                    d -= v * v;
-                    coeff[r] = v;
-                    col[r] = f.lx + (b - r);
-                    f.lx[fill[j + r]++] = v;
-                }
-                for (p = 4; p < dense; ++p) {
-                    double v = x[j + p];
-                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
-                    x[j + p] = v;
-                }
-                for (; p < len; ++p) {
-                    double v = x[rows[p]];
-                    for (size_t r = 0; r < 4; ++r) v -= col[r][p] * coeff[r];
-                    x[rows[p]] = v;
-                }
-                f.li[end - f.skip[j]] = (uint32_t)i;
-                top += 3;
-                continue;
-            }
-            double lij = x[j] / f.lx[f.lp[j]];
-            x[j] = 0.0;
-            size_t first = f.lp[j] + 1, dense = anc[j] - j - 1;
-            if (dense > end - first) dense = end - first;
-            for (p = 0; p < dense; ++p) x[j + 1 + p] -= f.lx[first + p] * lij;
-            for (p = first + dense; p < end; ++p) x[f.li[p - f.skip[j]]] -= f.lx[p] * lij;
-            d -= lij * lij;
-            f.li[end - f.skip[j]] = (uint32_t)i;
-            f.lx[end] = lij;
-            fill[j] = end + 1;
-        }
-        if (!(d > eps) || !isfinite(d)) {
-            rc = GEOMLIB_SPARSE_ERROR_INVALID;
-            goto done;
-        }
-        f.li[fill[i] - f.skip[i]] = (uint32_t)i;
-        f.lx[fill[i]++] = sqrt(d);
-    }
+    rc = chol_real_numeric(a, f, inv, parent, anc, mark, stack, fill, eps);
+    if (rc != GEOMLIB_SPARSE_SUCCESS) goto done;
 success:
     *out = f;
     memset(&f, 0, sizeof(f));

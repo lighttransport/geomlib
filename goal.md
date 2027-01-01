@@ -2561,3 +2561,10 @@ A sliver in a 347-face chart reversed at the page offset. Check the actual float
 try up to 32 smaller representable scales, then split and repack if necessary. On the one-pass
 139,662-face reconstruction the chart count stays 1,590 and flips fall from one to zero with
 zero overlaps. The small fixed-density regression fails before the fix and passes afterwards.
+
+### Atlas solve time
+
+SLIM changes only the matrix values. Reuse the factor storage and ordering and recover the
+elimination tree from the first subdiagonal entries. The 139,662-face atlas took 88.5 s
+versus 112.7 s in the comparison run (118.2 s earlier), with bit-identical final UVs.
+Wall times vary with load. Sparse Cholesky, SLIM and atlas quality tests pass.
