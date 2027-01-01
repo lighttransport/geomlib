@@ -1,0 +1,49 @@
+# Contract: exact cutting
+
+**Status:** implemented.
+
+## Sources (papers only)
+
+- Zhou, Grinspun, Zorin, Jacobson, "Mesh Arrangements for Solid Geometry", SIGGRAPH 2016.
+- Cherchi, Livesu, Scateni, Attene, "Fast and Robust Mesh Arrangements using Floating-point
+  Arithmetic", SIGGRAPH Asia 2020 (crossing points kept as planes and edges).
+
+## Specification
+
+`geomlib_mesh_cut` makes the union, intersection or difference of two solids, and
+`geomlib_resolve_crossings` the union of all parts of one mesh, with edges kept.
+
+1. Vertices are rounded to a grid of a power of two, with at most 2^24 steps over the larger
+   extent of both meshes. Coordinates that fit the grid, as of most modeled parts, are exact.
+2. Crossing points are fractions of integers. Coordinates of points of three planes need up to
+   175 bits, their common denominator 150, and the largest determinant 503: all integers have
+   512 bits. Floating point decides first where its error bound allows.
+3. Every face is triangulated with all crossing lines and points as constraints. Its regions
+   between lines are the cells. Cells of coplanar faces that coincide have the same outline and
+   become one.
+4. Around every edge the cells are sorted by exact angles, which links the spaces between them.
+   Winding numbers follow from space to space; parts that share no edge get theirs from an exact
+   ray.
+5. A cell stays if only one of its sides is inside. Inside is a winding number above 0.
+6. Input vertices keep their coordinates, crossing points are rounded to float. Points that
+   become equal are joined.
+
+Input must be closed: along every edge, after cutting, each mesh has as many faces one way as
+the other. Otherwise GEOMLIB_MESH_ERROR_INVALID, with `open_edges` counted. Faces may cross,
+touch, coincide, and be degenerate. The result is closed and oriented; where solids touch along an
+edge, it has four faces there. C11, wasm32 safe, one thread.
+
+## Limits
+
+Rounding at the end can make thin faces cross again or fold: `crossing_pairs` counts them. Faces that only
+touch are divided at the contact. Flat areas are not joined again after cutting.
+
+## Acceptance
+
+`tests/test_mesh_cut.cpp`: crossing boxes have the exact volume for each operation; 1,000 random
+pairs, among them touching, coplanar and coinciding faces, give closed, oriented results whose
+volumes add up; open input is refused; crossing parts of one mesh merge.
+
+## Lean target
+
+Not yet formalized.

@@ -7,10 +7,13 @@
 `geomlib_make_clean_mesh(mesh, params, stats)` runs, in place:
 
 1. [surface_repair.md](surface_repair.md), which leaves good faces alone.
-2. [volume_repair.md](volume_repair.md), only if the mesh still has open, crowded, turned or
+2. With `allow_cut`, and if the mesh is closed and only crosses itself,
+   [exact cutting](mesh_cut.md), which keeps edges and all other faces. Faces that cross after
+   rounding are smoothed over. Dropped unless the result is clean.
+3. [volume_repair.md](volume_repair.md), only if the mesh still has open, crowded, turned or
    pinched parts, crossing faces, or no positive volume, and `allow_volume` is set. All faces
    are new then.
-3. With a `target_length`, [anisotropic.md](anisotropic.md) in its isotropic mode, with
+4. With a `target_length`, [anisotropic.md](anisotropic.md) in its isotropic mode, with
    `max_error` and edges of no less than a tenth of the target. Where faces
    cross afterwards, as in the tight folds of noisy surfaces, the vertices around are smoothed,
    over up to three more rings if that is not enough; there `max_error` does not hold. A result

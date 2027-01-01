@@ -131,6 +131,27 @@ int geomlib_make_clean_mesh(geomlib_trimesh *mesh, const geomlib_clean_params *p
     rc = geomlib_repair_surface(&work, &p.surface, &stats->surface);
     if (rc == GEOMLIB_MESH_ERROR_MEMORY || (rc != GEOMLIB_MESH_SUCCESS && !p.allow_volume)) goto fail;
     if ((rc = geomlib_report_surface(&work, true, &stats->after)) != GEOMLIB_MESH_SUCCESS) goto fail;
+    if (p.allow_cut && stats->after.crossing_pairs && !stats->after.open_edges && !stats->after.crowded_edges &&
+        !stats->after.turned_edges && !stats->after.pinched_vertices) {
+        geomlib_surface_report report;
+        size_t smoothed;
+        rc = geomlib_resolve_crossings(&work, &next, &stats->cut);
+        if (rc == GEOMLIB_MESH_ERROR_MEMORY) goto fail;
+        if (rc == GEOMLIB_MESH_SUCCESS) {
+            /* Rounding can make thin faces along the cut cross. */
+            if (stats->cut.crossing_pairs) rc = untangle(&next, &smoothed);
+            if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_report_surface(&next, true, &report);
+            if (rc != GEOMLIB_MESH_SUCCESS) { geomlib_trimesh_free(&next); goto fail; }
+            if (geomlib_surface_is_clean(&report)) {
+                geomlib_trimesh_free(&work);
+                work = next;
+                stats->after = report;
+                stats->used_cut = true;
+            } else {
+                geomlib_trimesh_free(&next);
+            }
+        }
+    }
     if (p.allow_volume && !geomlib_surface_is_clean(&stats->after)) {
         rc = geomlib_repair_volume(&work, &p.volume, &next, &stats->volume);
         if (rc != GEOMLIB_MESH_SUCCESS) goto fail;

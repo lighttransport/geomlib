@@ -9,6 +9,7 @@
 #ifndef GEOMLIB_CLEAN_MESH_H
 #define GEOMLIB_CLEAN_MESH_H
 
+#include "geomlib_mesh_cut.h"
 #include "geomlib_surface_repair.h"
 #include "geomlib_tunnels.h"
 #include "geomlib_volume_repair.h"
@@ -21,6 +22,8 @@ typedef struct geomlib_clean_params {
     geomlib_surface_repair_params surface;
     geomlib_volume_repair_params volume;
     bool allow_volume;       /* rebuild through a grid where needed (default true) */
+    bool allow_cut;          /* merge closed parts that cross by exact cutting, which keeps
+                              * edges, before trying the grid (default false) */
     bool keep_open;          /* for open scans: fill no holes and do not use the grid
                               * (default false) */
     float max_tunnel;        /* remove tunnels and handles with loops up to this long, see
@@ -35,6 +38,8 @@ typedef struct geomlib_clean_stats {
     geomlib_surface_repair_stats surface;
     geomlib_volume_repair_stats volume;
     geomlib_tunnel_stats tunnels;
+    geomlib_cut_stats cut;
+    bool used_cut;
     bool used_volume;
     size_t untangled;        /* crossing pairs after remeshing that smoothing went over */
     bool remeshed;           /* false also when remeshing would have broken the mesh */

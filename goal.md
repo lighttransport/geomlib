@@ -2515,3 +2515,18 @@ crossing parts merged with their edges intact.
 - Price: mean distance to the surface is 15, 20 and 46% above `geomlib_decimate_qem` at 50, 25
   and 10% of the blob, as vertices stay where they are.
 - The beveled box, 44 faces, keeps them all: every vertex is a corner.
+
+### Exact cutting
+
+- `geomlib_mesh_cut` and `geomlib_resolve_crossings`: crossing points as fractions of 512-bit
+  integers, so nothing is decided by rounding. Boxes in ten positions (crossing, flush, touching,
+  equal, nested) have the exact volume for all three operations.
+- 20,000 random pairs, three in four on a coarse grid so that faces touch and coincide: all
+  60,000 results closed, volumes add up to 2e-8, and 30 points each are on the right side by an
+  independent solid angle sum. The test runs the first 1,000 (`GEOMLIB_CUT_TRIALS` for more).
+- Two blobs of 118,400 faces: 1.4 to 1.6 s on one thread (target 10 s), 4,940 faces cut, no crossings.
+- Negative: rounding to float makes faces cross again in 5.6% of the random results, where solids
+  nearly touch. They are counted, and smoothed over in `geomlib_make_clean_mesh`.
+- `allow_cut` there is off by default, unlike planned: an existing test wants crossing shapes to
+  go through the grid. With it, the three shapes that needed the grid come out clean without it,
+  the boxes with 124 faces.

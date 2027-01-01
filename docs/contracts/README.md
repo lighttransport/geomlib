@@ -215,6 +215,7 @@ from the Lean formalization (`formal/`) rather than transcribed.
 - [Volume repair](volume_repair.md) — done.
 - [Clean mesh](clean_mesh.md) — done.
 - [Tunnels](tunnels.md) — done.
+- [Exact cutting](mesh_cut.md) — done.
 - [Simplification of textured meshes](decimate_textured.md) — done.
 - [Point preparation](point_prepare.md) — done.
 - [Screened Poisson](screened_poisson.md) — done.

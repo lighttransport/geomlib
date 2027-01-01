@@ -952,6 +952,19 @@ val decimateTextured(Mesh& mesh, unsigned int faces, unsigned int textureSize, f
     return output;
 }
 
+// Exact boolean of two closed meshes: op 0 union, 1 intersection, 2 a minus b. null if open.
+Mesh* cutMeshes(const Mesh& a, const Mesh& b, int op) {
+    Mesh* out = new Mesh();
+    geomlib_trimesh result;
+    if (geomlib_mesh_cut(&a.mesh, &b.mesh, (geomlib_boolean_op)op, &result, nullptr) != GEOMLIB_MESH_SUCCESS) {
+        delete out;
+        return nullptr;
+    }
+    geomlib_trimesh_free(&out->mesh);
+    out->mesh = result;
+    return out;
+}
+
 // Repair a broken mesh in place; targetLength 0 keeps the faces as they are.
 val makeCleanMesh(Mesh& mesh, int cells, float targetLength, float maxError) {
     val output = val::object();
@@ -5538,6 +5551,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("bakeMaps", &bakeMaps);
     function("makeCleanMesh", &makeCleanMesh);
     function("removeTunnels", &removeTunnels);
+    function("cutMeshes", &cutMeshes, allow_raw_pointers());
     function("decimateTextured", &decimateTextured);
     function("meshFromPoints", &meshFromPoints);
     function("meshFromSplats", &meshFromSplats);

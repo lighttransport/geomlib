@@ -1191,8 +1191,11 @@ check(cleaned.success && cleaned.clean && cleaned.usedVolume && cleaned.crossing
     const uv = p.map((_, i) => i).filter(i => i % 3 < 2).map(i => p[i]);   // a flat view: wrong but there
     const textured = m.createMeshFromArrays(p, [], uv, f), lod = m.decimateTextured(textured, 300, 1024, 0);
     check(lod.success && lod.triangles < 576, 'a textured mesh is simplified');
-    const kept = m.removeTunnels(torus, 1), cut = m.removeTunnels(torus, 2.5);
-    check(kept.success && kept.before === 1 && kept.removed === 0 && cut.removed === 1, 'a torus loses its hole');
+    const kept = m.removeTunnels(torus, 1), opened = m.removeTunnels(torus, 2.5);
+    const tetra = s => m.createMeshFromArrays([0, 0, 0, s, 0, 0, 0, s, 0, 0, 0, s], [], [], [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]);
+    const cut = [0, 1, 2].map(op => m.cutMeshes(tetra(1), tetra(0.5), op));
+    check(cut.every(x => x) && cut[1].getTriangleCount() === 4, 'exact booleans');
+    check(kept.success && kept.before === 1 && kept.removed === 0 && opened.removed === 1, 'a torus loses its hole');
   }
   check(!m.meshFromPoints([0, 0], [], [], 6, 0, 0).success, 'bad points are refused');
 }

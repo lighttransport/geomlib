@@ -48,6 +48,7 @@
 #include "geomlib_bake.h"
 #include "geomlib_surface_repair.h"
 #include "geomlib_tunnels.h"
+#include "geomlib_mesh_cut.h"
 #include "geomlib_decimate_textured.h"
 #include "geomlib_volume_repair.h"
 #include "geomlib_clean_mesh.h"
