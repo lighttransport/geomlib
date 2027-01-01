@@ -2564,10 +2564,33 @@ zero overlaps. The small fixed-density regression fails before the fix and passe
 
 ### Atlas solve time
 
-SLIM changes only the matrix values. Reuse the factor storage and ordering and recover the
-elimination tree from the first subdiagonal entries. The 139,662-face atlas took 88.5 s
-versus 112.7 s in the comparison run (118.2 s earlier), with bit-identical final UVs.
-Wall times vary with load. Sparse Cholesky, SLIM and atlas quality tests pass.
+ SLIM changes only the matrix values. Reuse the factor storage and ordering and recover the
+ elimination tree from the first subdiagonal entries. The 139,662-face atlas took 88.5 s
+ versus 112.7 s in the comparison run (118.2 s earlier), with bit-identical final UVs.
+ Wall times vary with load. Sparse Cholesky, SLIM and atlas quality tests pass.
+
+### Atlas cost profile on a comparable simplified mesh
+
+The real capture scratch folder was gone, so `asset_bench --shape noisy_fine --mode
+quality` (133,182 faces, comparable to the 139,662-face simplified mesh) was profiled
+instead. Five runs (some with timing prints) took 61.6 to 62.3 s. Output stayed at 12
+charts, seam 17.27, stretch99 1.34, cover 46.0%, zero flips, zero overlapping texels
+and zero padding violations.
+
+- Stage split (61.78 s total): segment 52.26 s (84.5%), parameterize 7.99 s (12.9%),
+  normalize 0.005 s, bitmap pack 1.50 s (2.4%), winding/apply/stats 0.02 s.
+- MERGE segmentation: growth 0.037 s, trim 0.006 s, merge loop 52.77 s over 2 rounds
+  (92 parts, 88 joins). Only 11 trial maps ran: 3 passed and 8 failed, costing 52.75 s.
+- Flatten calls: trial maps took 57.60 s SLIM + 8.42 s LSCM; final charts took 16.48 s
+  SLIM + 2.64 s LSCM summed over four workers (7.8 s wall).
+- SLIM internals over 53 calls and 292 iterations: Cholesky 46.30 s (15.32 s in 53
+  initial factorizations, 31.35 s in 239 refactors), pattern build 6.25 s, solve 2.98 s,
+  assemble 2.89 s; boundary, rest shapes and line search under 0.8 s.
+- Rejected faster trial variants: 6 SLIM trial iterations took 32.87 s and 9 took
+  42.03 s, but both produced 47 charts, seam 25.83 and cover 45.2% (still zero flips
+  and overlaps). Raising the 9-iteration trial margin from 0.9 to 0.95 did not change
+  the 47-chart result. The 12-iteration trials are needed for the merged charts to pass
+  the boundary check. `test_atlas_quality`, `test_atlas` and `test_slim` pass.
 
 ### Smoothing small parts
 
