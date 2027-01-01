@@ -2645,6 +2645,24 @@ cases cleared and pinned are trials 1430/1, 2594/2, 3545/2, and 9814/0. All four
 configuration builds were warning-free, the strict mesh_cut, clean_mesh and local groups
 plus the ASan mesh_cut groups passed, and no gate was relaxed.
 
+### Residual intersections, wider repair
+
+- On the same 60,000 operations, allowing diagonal flips between nearly coplanar faces
+  (normals within 1e-12) and searching generated-point nudges by magnitude up to eight
+  ULPs reduced flagged outputs from 1,401 to 1,260 (2.10%), total crossing pairs in the
+  first 2,000 trials from 1,648 to 1,321, and flagged cases there from 136 to 127. The
+  worst normalized volume error stayed 1.9e-8, 927 outputs touch along edges, and closure,
+  winding and volume additivity checks passed.
+- Remaining crossings often involve faces whose vertices are all input vertices (132 of
+  1,321 pairs in the first 2,000 trials), which the repair cannot move because input
+  vertices keep their coordinates. Flipping or nudging cannot remove those residuals.
+  Trial 81/0 and 529/1 cleared and are pinned in `test_local`.
+- The 20,000-trial random run took 86.7 s versus 47.1 s before the wider search; the
+  default 1,000-trial run and the other cut groups passed. A local edge-collapse pass was
+  rejected: collapsing longer edges cleared 24 of 136 flagged cases in the first 2,000
+  trials but changed geometry enough to fail the winding probe (trial 12,890/0), and
+  limiting collapse to 1e-6 of the diagonal cleared only 2 cases.
+
 ### Selective tunnel protection
 
 With two identical handles and regular-loop protection off, a box around the

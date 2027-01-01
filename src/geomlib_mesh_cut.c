@@ -1610,7 +1610,16 @@ static void repair_rounded_crossings(geomlib_trimesh *mesh, const uint32_t *tri_
             uint32_t f = faces[fi];
             for (int i = 0; i < 3; ++i) {
                 uint32_t g = adj.neighbors[3 * f + (size_t)i];
-                if (g == UINT32_MAX || g == f || tri_cell[f] != tri_cell[g]) continue;
+                if (g == UINT32_MAX || g == f) continue;
+                if (tri_cell[f] != tri_cell[g]) {
+                    double nf[3], ng[3];
+                    face_normal_double(mesh, f, nf);
+                    face_normal_double(mesh, g, ng);
+                    double lf = nf[0] * nf[0] + nf[1] * nf[1] + nf[2] * nf[2];
+                    double lg = ng[0] * ng[0] + ng[1] * ng[1] + ng[2] * ng[2];
+                    double dot = nf[0] * ng[0] + nf[1] * ng[1] + nf[2] * ng[2];
+                    if (!(lf > 0.0 && lg > 0.0) || dot <= sqrt(lf * lg) * (1.0 - 1e-12)) continue;
+                }
                 uint32_t p = mesh->indices[3 * f + (size_t)i];
                 uint32_t q = mesh->indices[3 * f + (size_t)((i + 1) % 3)];
                 repair_edge e;
@@ -1707,11 +1716,11 @@ static void repair_rounded_crossings(geomlib_trimesh *mesh, const uint32_t *tri_
         nverts = unique;
 
         bool improved = false, failed = false;
-        for (size_t vi = 0; vi < nverts && budget > 0 && !improved && !failed; ++vi) {
-            uint32_t v = verts[vi];
-            for (int axis = 0; axis < 3 && !improved && !failed && budget > 0; ++axis) {
-                float orig = vertex_coord(mesh, v, axis);
-                for (int mag = 1; mag <= 2 && !improved && !failed && budget > 0; ++mag) {
+        for (int mag = 1; mag <= 8 && !improved && !failed && budget > 0; ++mag) {
+            for (size_t vi = 0; vi < nverts && !improved && !failed && budget > 0; ++vi) {
+                uint32_t v = verts[vi];
+                for (int axis = 0; axis < 3 && !improved && !failed && budget > 0; ++axis) {
+                    float orig = vertex_coord(mesh, v, axis);
                     for (int dir = 0; dir < 2 && !improved && !failed && budget > 0; ++dir) {
                         float cand = orig;
                         float target = dir == 0 ? INFINITY : -INFINITY;

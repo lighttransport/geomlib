@@ -34,9 +34,10 @@
    vertices, positive volume and a relative volume change at most 1e-7. Keep the valid
    trial with the fewest crossing pairs. If crossings remain, retry with local moves that
    must lower the crossing count and pass the same checks: flip an internal diagonal
-   between two faces of one arrangement cell, then nudge generated crossing points by one
-   or two float ULPs. Otherwise retain the best rounded result and report its crossing
-   count.
+   between two faces of one arrangement cell, or between two faces whose normals agree
+   to within 1e-12, then nudge generated crossing points by up to eight float ULPs,
+   trying smaller offsets first. Otherwise retain the best rounded result and report
+   its crossing count.
 
 `geomlib_mesh_cut_checked` and `geomlib_resolve_crossings_checked` use the same trials.
 They return `GEOMLIB_MESH_ERROR_DEGENERATE` with an empty output and the residual count
@@ -56,11 +57,11 @@ edges and input vertices are never moved; residual crossings remain reported.
 
 ## Acceptance
 
-`tests/test_mesh_cut.cpp`: crossing boxes have the exact volume for each operation; 1,000 random
-pairs, among them touching, coplanar and coinciding faces, give closed, oriented results whose
-volumes add up; open input is refused; crossing parts of one mesh merge; pinned baseline-flagged
-cases (random trials 1430/1, 2594/2, 3545/2, 9814/0) are now crossing-free and pass the checked
-API.
+ `tests/test_mesh_cut.cpp`: crossing boxes have the exact volume for each operation; 1,000 random
+ pairs, among them touching, coplanar and coinciding faces, give closed, oriented results whose
+ volumes add up; open input is refused; crossing parts of one mesh merge; pinned baseline-flagged
+ cases (random trials 81/0, 529/1, 1430/1, 2594/2, 3545/2, 9814/0) are now
+ crossing-free and pass the checked API.
 
 ## Lean target
 

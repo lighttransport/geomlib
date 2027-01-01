@@ -220,7 +220,7 @@ static int test_random()
 static int test_local()
 {
     struct local_case { int trial, op; };
-    const local_case cases[] = {{1430, 1}, {2594, 2}, {3545, 2}, {9814, 0}};
+    const local_case cases[] = {{81, 0}, {529, 1}, {1430, 1}, {2594, 2}, {3545, 2}, {9814, 0}};
     for (const local_case &c : cases) {
         geomlib_trimesh a, b, pinned = {};
         make_pair(c.trial, a, b);
