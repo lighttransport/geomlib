@@ -2600,3 +2600,11 @@ An opt-in circularity test protects the torus with a round cross section at a le
 of 2.0 and cuts its flattened counterpart at the same limit. Size-only mode still removes
 all 50 test rings. This is a geometric heuristic, so round defects may also survive and
 narrow designed slots may still close. Tunnel and cleanup checks pass.
+
+### Open scan orientation
+
+For single-view scans without signed normals, pass the scanner position to choose one sign
+per linked patch. The 5,000-point terrain test faces either scanner throughout. Running
+asset_bench with trim 1.6 and target length 0.1 gives a disk with 136 boundary edges on both
+sides, projected signed area -4.699 from below and +4.699 from above. Invalid viewpoints
+are refused. A scan without a viewpoint or supplied signs remains ambiguous.

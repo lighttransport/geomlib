@@ -34,6 +34,11 @@
    bounded. A point whose part in that sum has the same sign for over 80 % of the places by
    weight is sure of its side. Signs spread once more from the sure points, best fitting
    neighbors first, and that result stays if neighbors then fit better.
+   For single-view scans, `viewpoint` can point to a finite scanner position in the
+   coordinates of the cloud. After estimation or reorientation, each linked group turns
+   together if its normals have negative mean dot product with the unit directions to
+   the scanner. Ties retain the existing side. On multiscale clouds the vote takes place
+   at the level that supplies the signs. AUTO keeps supplied normals as given.
    `disagreement` is the share of neighbor pairs on the same side of a surface, that is with
    normals within 60 degrees up to sign, whose signs differ.
 5. Confidences are kept, or 1.
@@ -59,7 +64,8 @@ threads. C11, wasm32 safe.
 
 Signs can be wrong between sheets that are closer together than the points on them, and in
 sharp pockets seen by few splats. An open
-scan has no outside: its signs agree, but may all be turned; give normals or turn them. A dense group of outliers larger than `min_group` stays. The sign step runs on one thread.
+scan can face either way without a viewpoint or signed normals. A dense group of outliers
+larger than `min_group` stays. The sign step runs on one thread.
 
 ## Acceptance
 

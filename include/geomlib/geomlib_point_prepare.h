@@ -28,6 +28,8 @@ typedef struct geomlib_prepare_params {
     float min_group;         /* drop groups with a smaller share of the points
                               * (default 0.01, 0 = keep all) */
     unsigned num_threads;    /* 0 = all */
+    const geomlib_vec3 *viewpoint; /* optional scanner position for estimated or reoriented
+                                    * normals, borrowed during the call (default NULL) */
 } geomlib_prepare_params;
 
 typedef struct geomlib_prepare_stats {

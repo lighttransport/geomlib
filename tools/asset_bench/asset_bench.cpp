@@ -208,8 +208,9 @@ static int run_scan(size_t points, uint32_t grid, int depth)
 }
 
 /* A file from scripts/convert_asset.py with points or splats -> a mesh with colors */
-static int run_points(const std::string &path, int depth, float trim, float length, float tunnel, int smooth, const std::vector<float> &box,
-                      const std::string &to)
+static int run_points(const std::string &path, int depth, float trim, float length, float tunnel, int smooth,
+                      bool preserve_regular, const geomlib_vec3 *viewpoint,
+                      const std::vector<float> &box, const std::string &to)
 {
     converted c;
     if (!read_converted(path.c_str(), &c) || c.faces) { std::printf("cannot read points or splats\n"); return 1; }
@@ -223,6 +224,8 @@ static int run_points(const std::string &path, int depth, float trim, float leng
     p.poisson.trim = trim;
     p.clean.target_length = length;
     p.smoothing_iterations = smooth;
+    p.clean.preserve_regular_tunnels = preserve_regular;
+    p.prepare.viewpoint = viewpoint;
     if (tunnel >= 0) p.max_tunnel = tunnel;
     if (box.size() == 6) {
         p.crop = true;
@@ -280,6 +283,8 @@ int main(int argc, char **argv)
     size_t points = 20000;
     int depth = 8;
     int smooth = 0;
+    bool preserve_regular = false, have_viewpoint = false;
+    geomlib_vec3 viewpoint = {};
     float trim = 0, length = 0, tunnel = -1;
     std::string from, to;
     std::vector<float> box;
@@ -297,6 +302,13 @@ int main(int argc, char **argv)
         else if (a == "--to" && i + 1 < argc) to = argv[++i];
         else if (a == "--box" && i + 6 < argc)                        /* min x y z max x y z */
             for (int k = 0; k < 6; ++k) box.push_back((float)std::atof(argv[++i]));
+        else if (a == "--preserve-regular") preserve_regular = true;
+        else if (a == "--viewpoint" && i + 3 < argc) {
+            viewpoint.x = (float)std::atof(argv[++i]);
+            viewpoint.y = (float)std::atof(argv[++i]);
+            viewpoint.z = (float)std::atof(argv[++i]);
+            have_viewpoint = true;
+        }
         else if (a == "--smooth" && i + 1 < argc) smooth = std::atoi(argv[++i]);
         else if (a == "--tunnel" && i + 1 < argc) tunnel = (float)std::atof(argv[++i]);   /* in cells */
         else if (a == "--trim" && i + 1 < argc) trim = (float)std::atof(argv[++i]);
@@ -306,7 +318,9 @@ int main(int argc, char **argv)
         else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
-    if (!from.empty()) return run_points(from, depth, trim, length, tunnel, smooth, box, to);
+    if (!from.empty())
+        return run_points(from, depth, trim, length, tunnel, smooth, preserve_regular,
+                          have_viewpoint ? &viewpoint : NULL, box, to);
     if (repair) return run_repair(cells, grid);
     if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {

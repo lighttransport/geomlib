@@ -98,6 +98,19 @@ int main()
         size_t up = 0;
         for (size_t i = 0; i < out.point_count; ++i) up += out.normals[i].z > 0;
         CHECK(up == 0 || up == out.point_count, "terrain has one side");
+        geomlib_prepare_params oriented = p;
+        geomlib_vec3 sensor = {0, 0, 0};
+        oriented.viewpoint = &sensor;
+        for (int side : {-1, 1}) {
+            sensor.z = 5.0f * side;
+            CHECK(!geomlib_prepare_points(&in, &oriented, &other, NULL, &st), "scanner position");
+            for (size_t i = 0; i < other.point_count; ++i)
+                CHECK(other.normals[i].z * side > 0, "whole terrain faces scanner");
+            geomlib_pointcloud_free(&other);
+        }
+        sensor.z = std::numeric_limits<float>::infinity();
+        CHECK(geomlib_prepare_points(&in, &oriented, &other, NULL, &st) == GEOMLIB_MESH_ERROR_INVALID,
+              "nonfinite scanner position");
         geomlib_pointcloud_free(&in); geomlib_pointcloud_free(&out);
     }
 

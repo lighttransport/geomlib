@@ -38,6 +38,10 @@ C11, wasm32 safe.
 
 ## Limits
 
+For a single open scan set `prepare.viewpoint` to the scanner position or use
+`asset_bench --from input.txt --viewpoint X Y Z`. The `--preserve-regular` flag sets
+`clean.preserve_regular_tunnels` to protect circular loops during tunnel removal.
+
 Use `asset_bench --from input.txt --smooth 1` to try one pass. Smoothing can soften
 narrow features. The displacement limit applies before cleanup. The remesher measures
 its error relative to the smoothed surface.

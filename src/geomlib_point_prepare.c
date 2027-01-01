@@ -341,7 +341,8 @@ static link heap_pop(heap *h)
  * have nearly all of the group on one side, and keep that if neighbors then fit better. On
  * open scans with hills and pits they do not. */
 static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t count, size_t k, size_t links,
-                    const uint32_t *index, const float *spacing, unsigned threads)
+                    const uint32_t *index, const float *spacing, unsigned threads,
+                    const geomlib_vec3 *viewpoint)
 {
     uint32_t *up = (uint32_t *)malloc(count * sizeof(uint32_t));
     uint32_t *start = (uint32_t *)calloc(count + 1, sizeof(uint32_t));
@@ -423,6 +424,20 @@ static int face_out(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t co
             }
         if (after < before)
             for (size_t m = 0; m < j.count; ++m) normals[own[m]] = other[own[m]];
+        if (viewpoint) {
+            /* Decide one sign for the whole patch, including grazing edges. */
+            double vote = 0.0;
+            for (size_t m = 0; m < j.count; ++m) {
+                uint32_t i = own[m];
+                geomlib_vec3 direction = unit_or_zero(geomlib_vec3_sub(*viewpoint, points[i]));
+                vote += geomlib_vec3_dot(normals[i], direction);
+            }
+            if (vote < 0.0)
+                for (size_t m = 0; m < j.count; ++m) {
+                    uint32_t i = own[m];
+                    normals[i] = geomlib_vec3_mul(normals[i], -1.0f);
+                }
+        }
     }
     rc = GEOMLIB_MESH_SUCCESS;
 done:
@@ -432,7 +447,8 @@ done:
 }
 
 static int spread_signs(const geomlib_vec3 *points, geomlib_vec3 *normals, size_t count, size_t k,
-                        const uint32_t *index, const float *spacing, unsigned threads)
+                        const uint32_t *index, const float *spacing, unsigned threads,
+                        const geomlib_vec3 *viewpoint)
 {
     geomlib_normal_orient_params o = geomlib_normal_orient_params_default();
     o.use_emst = false;
@@ -440,7 +456,7 @@ static int spread_signs(const geomlib_vec3 *points, geomlib_vec3 *normals, size_
     if (o.k > k) o.k = (uint32_t)k;
     if (geomlib_normal_orient(points, normals, count, &o, NULL) != GEOMLIB_NORMAL_ORIENT_SUCCESS)
         return GEOMLIB_MESH_ERROR_MEMORY;
-    return face_out(points, normals, count, k, o.k, index, spacing, threads);
+    return face_out(points, normals, count, k, o.k, index, spacing, threads, viewpoint);
 }
 
 /* ------------------------------------------------------------ estimates */
@@ -499,7 +515,8 @@ static void hand_range(size_t begin, size_t end, unsigned worker, void *user)
 /* Normals from neighborhoods wide enough to look flat through the noise: while they do not, the
  * same is asked of a cloud averaged over cells of about four points. */
 static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, const uint32_t *index,
-                            const float *spacing, unsigned threads, geomlib_vec3 *normals, float *noise)
+                            const float *spacing, unsigned threads, geomlib_vec3 *normals, float *noise,
+                            const geomlib_vec3 *viewpoint)
 {
     float *scatter = (float *)malloc(count * sizeof(float)), *off = (float *)malloc(count * sizeof(float));
     geomlib_pointcloud view, coarse;
@@ -523,7 +540,7 @@ static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, 
     own_noise = off[count / 2];
     if ((flat && count < MANY) || count < 64 * k) {
         *noise = own_noise;
-        rc = spread_signs(points, normals, count, k, index, spacing, threads);
+        rc = spread_signs(points, normals, count, k, index, spacing, threads, viewpoint);
         goto done;
     }
     memcpy(scatter, spacing, count * sizeof(float));
@@ -545,7 +562,7 @@ static int estimate_normals(const geomlib_vec3 *points, size_t count, size_t k, 
     if (!next_index || !next_spacing || !next_normals) goto done;
     rc = find_near(coarse.points, n, k, threads, next_index, next_spacing);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
-    rc = estimate_normals(coarse.points, n, k, next_index, next_spacing, threads, next_normals, noise);
+    rc = estimate_normals(coarse.points, n, k, next_index, next_spacing, threads, next_normals, noise, viewpoint);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {
         hand_job j = {points, coarse.points, next_normals, geomlib_kdtree_build(coarse.points, n), normals, flat};
@@ -651,7 +668,8 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     memset(out, 0, sizeof(*out));
     if (!cloud || !cloud->points || cloud->point_count < 4 || cloud->point_count > MAX_POINTS ||
         p.neighbors < 4 || p.neighbors > MAX_NEIGHBORS || !(p.outlier >= 0.0f) || !(p.min_group >= 0.0f) ||
-        p.min_group > 1.0f || (p.normals == GEOMLIB_POINT_NORMALS_ORIENT && !cloud->normals))
+        (p.viewpoint && !finite3(*p.viewpoint)) || p.min_group > 1.0f ||
+        (p.normals == GEOMLIB_POINT_NORMALS_ORIENT && !cloud->normals))
         return GEOMLIB_MESH_ERROR_INVALID;
     estimate = p.normals == GEOMLIB_POINT_NORMALS_ESTIMATE || !cloud->normals;
     count = cloud->point_count;
@@ -678,7 +696,7 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
 
     if (estimate) {
-        rc = estimate_normals(points, count, k, index, spacing, p.num_threads, normals, &stats->noise);
+        rc = estimate_normals(points, count, k, index, spacing, p.num_threads, normals, &stats->noise, p.viewpoint);
     } else {
         for (size_t i = 0; i < count; ++i) normals[i] = unit_or_zero(cloud->normals[map[i]]);
         {
@@ -690,7 +708,7 @@ int geomlib_prepare_points(const geomlib_pointcloud *cloud, const geomlib_prepar
             free(j.off);
         }
         if (p.normals == GEOMLIB_POINT_NORMALS_ORIENT)
-            rc = spread_signs(points, normals, count, k, index, spacing, p.num_threads);
+            rc = spread_signs(points, normals, count, k, index, spacing, p.num_threads, p.viewpoint);
     }
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
     {
