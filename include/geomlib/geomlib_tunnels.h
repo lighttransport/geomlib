@@ -19,6 +19,8 @@ typedef struct geomlib_tunnel_params {
     float max_length;        /* cut along loops of edges up to this long. Needed. */
     unsigned num_threads;    /* 0 = all */
     bool preserve_regular;   /* keep well-sampled circular loops (default false) */
+    const geomlib_aabb *protected_regions; /* borrowed boxes in mesh coordinates */
+    size_t protected_region_count;         /* 0 = no protected regions */
 } geomlib_tunnel_params;
 
 typedef struct geomlib_tunnel_stats {

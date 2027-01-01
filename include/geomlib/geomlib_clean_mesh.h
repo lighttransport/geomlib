@@ -32,6 +32,8 @@ typedef struct geomlib_clean_params {
     float max_error;         /* shorter edges where the surface bends, to stay this close
                               * (default 0 = even length) */
     bool preserve_regular_tunnels; /* also used before cleanup for points and splats (default false) */
+    const geomlib_aabb *protected_tunnel_regions; /* borrowed, only for tunnel cutting */
+    size_t protected_tunnel_region_count;
 } geomlib_clean_params;
 
 typedef struct geomlib_clean_stats {

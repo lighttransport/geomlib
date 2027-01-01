@@ -8,6 +8,8 @@
 #include "scan_fixtures.h"
 
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 
@@ -210,6 +212,7 @@ static int run_scan(size_t points, uint32_t grid, int depth)
 /* A file from scripts/convert_asset.py with points or splats -> a mesh with colors */
 static int run_points(const std::string &path, int depth, float trim, float length, float tunnel, int smooth,
                       bool preserve_regular, const geomlib_vec3 *viewpoint,
+                      const std::vector<geomlib_aabb> &protected_regions,
                       const std::vector<float> &box, const std::string &to)
 {
     converted c;
@@ -225,6 +228,8 @@ static int run_points(const std::string &path, int depth, float trim, float leng
     p.clean.target_length = length;
     p.smoothing_iterations = smooth;
     p.clean.preserve_regular_tunnels = preserve_regular;
+    p.clean.protected_tunnel_regions = protected_regions.data();
+    p.clean.protected_tunnel_region_count = protected_regions.size();
     p.prepare.viewpoint = viewpoint;
     if (tunnel >= 0) p.max_tunnel = tunnel;
     if (box.size() == 6) {
@@ -288,6 +293,7 @@ int main(int argc, char **argv)
     float trim = 0, length = 0, tunnel = -1;
     std::string from, to;
     std::vector<float> box;
+    std::vector<geomlib_aabb> protected_regions;
     int cells = 40;
     uint32_t grid = 128;
     for (int i = 1; i < argc; ++i) {
@@ -302,6 +308,17 @@ int main(int argc, char **argv)
         else if (a == "--to" && i + 1 < argc) to = argv[++i];
         else if (a == "--box" && i + 6 < argc)                        /* min x y z max x y z */
             for (int k = 0; k < 6; ++k) box.push_back((float)std::atof(argv[++i]));
+        else if (a == "--protect-tunnel") {
+            if (argc - i <= 6) return 1;
+            float bounds[6];
+            for (float &value : bounds) {
+                char *end = NULL;
+                value = std::strtof(argv[++i], &end);
+                if (end == argv[i] || *end || !std::isfinite(value)) return 1;
+            }
+            for (int k = 0; k < 3; ++k) if (bounds[k] > bounds[k + 3]) return 1;
+            protected_regions.push_back({{bounds[0], bounds[1], bounds[2]}, {bounds[3], bounds[4], bounds[5]}});
+        }
         else if (a == "--preserve-regular") preserve_regular = true;
         else if (a == "--viewpoint" && i + 3 < argc) {
             viewpoint.x = (float)std::atof(argv[++i]);
@@ -320,7 +337,7 @@ int main(int argc, char **argv)
     }
     if (!from.empty())
         return run_points(from, depth, trim, length, tunnel, smooth, preserve_regular,
-                          have_viewpoint ? &viewpoint : NULL, box, to);
+                          have_viewpoint ? &viewpoint : NULL, protected_regions, box, to);
     if (repair) return run_repair(cells, grid);
     if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {

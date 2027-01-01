@@ -50,7 +50,7 @@ int main()
 {
     geomlib_trimesh m, one;
     geomlib_tunnel_stats st;
-    geomlib_tunnel_params p = {0.35f, 4, false};
+    geomlib_tunnel_params p = {0.35f, 4, false, NULL, 0};
     std::vector<geomlib_vec3> at = spots(50);
 
     /* Rings that stand on a ball: thin tubes, and wide ones with a narrow hole */
@@ -103,6 +103,23 @@ int main()
           "flattened tube still cut at the same length limit");
     geomlib_trimesh_free(&narrow);
     p.preserve_regular = false;
+    {
+        broken::soup pair;
+        pair.add(one, 1, broken::v3(-2, 0, 0));
+        pair.add(one, 1, broken::v3(2, 0, 0));
+        geomlib_trimesh two;
+        CHECK(pair.mesh(&two), "pair of handles");
+        geomlib_tunnel_params selective = p;
+        selective.protected_region_count = 1;
+        CHECK(geomlib_remove_tunnels(&two, &selective, &st) == GEOMLIB_MESH_ERROR_INVALID, "missing boxes");
+        geomlib_aabb box = {broken::v3(-3, -1, -1), broken::v3(-1, 1, 1)};
+        selective.protected_regions = &box;
+        CHECK(!geomlib_remove_tunnels(&two, &selective, &st) && st.before == 2 && st.removed == 1,
+              "protect only one of two identical handles");
+        CHECK(!std::memcmp(pair.p.data(), two.vertices, one.vertex_count * sizeof(geomlib_vec3)),
+              "protected vertices stay put");
+        geomlib_trimesh_free(&two);
+    }
     CHECK(geomlib_remove_tunnels(&m, &p, &st) == 0 && st.removed == 1, "the tube is cut");
     r = broken::check(m);
     CHECK(r.clean() && r.parts == 1 && r.chi == 2, "a bent sausage");

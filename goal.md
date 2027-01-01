@@ -2624,3 +2624,12 @@ On the same 60,000 operations, bounded edge collapse lowered flagged outputs fro
 1,428 (2.38%). The worst volume discrepancy stayed 1.9e-8. Closure and winding checks passed.
 The checked APIs reject residual crossings and keep the count. The detector now has an
 explicit error path for failed searches. Eight focused topology, repair and cut tests pass.
+
+### Selective tunnel protection
+
+With two identical handles and regular-loop protection off, a box around the
+left one kept its vertices bitwise unchanged and the right one was removed.
+The tunnel, cleanup and open reconstruction checks passed. Two repeated
+`--protect-tunnel` boxes also passed both scanner-side CLI checks on 5,000
+terrain samples. Bounds include every face incident to the cut, so nearby
+cuts may also be skipped. Protection applies only during tunnel removal.

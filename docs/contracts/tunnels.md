@@ -27,6 +27,11 @@
    (4π times vector area magnitude divided by squared length) is at least 0.85.
    Set `preserve_regular_tunnels` on the cleanup parameters to use this rule in mesh
    cleanup or point and splat reconstruction. It defaults to false.
+   For explicit protection, supply a borrowed array of finite, ordered mesh-space
+   boxes in `protected_regions` with `protected_region_count`. The tunnel pass
+   skips a cut if the bounds of the loop and all incident triangles touch a box.
+   This conservative test can also spare nearby loops. Enclose the whole handle
+   to cover alternate cuts. Other cleanup and remeshing stages can still change it.
 4. Both sides of a cut are capped with the triangulation of least bending, and their rims move
    apart by 0.2 of the way to their neighbors. If a cap crosses a face, 0.5 and 0.05 are tried;
    then the place is avoided and counted in `blocked`.

@@ -744,6 +744,24 @@ static bool regular_loop(const topology *t, const uint32_t *loop, size_t n, floa
     return 6.283185307179586 * geomlib_vec3_length(area) >= 0.85 * length * length;
 }
 
+/* The two caps and moved rim vertices stay within the one-ring's box. */
+static bool protected_loop(const topology *t, const uint32_t *loop, size_t n, const geomlib_tunnel_params *p)
+{
+    if (!p->protected_region_count) return false;
+    geomlib_aabb bounds = geomlib_aabb_empty();
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t v = loop[i];
+        for (uint32_t j = t->start[v]; j < t->start[v + 1]; ++j) {
+            uint32_t face = t->around[j] / 3;
+            for (uint32_t k = 0; k < 3; ++k)
+                bounds = geomlib_aabb_expand(bounds, t->at[t->v[3 * face + k]]);
+        }
+    }
+    for (size_t i = 0; i < p->protected_region_count; ++i)
+        if (geomlib_aabb_intersects(bounds, p->protected_regions[i])) return true;
+    return false;
+}
+
 static int run_round(state *st, const geomlib_tunnel_params *p, unsigned threads, geomlib_tunnel_stats *stats,
                      bool *more)
 {
@@ -811,7 +829,8 @@ static int run_round(state *st, const geomlib_tunnel_params *p, unsigned threads
                 for (uint32_t f = t.around[c] / 3, q = 0; q < 3; ++q) taken[t.v[3 * f + q]] = 1;
         /* Reserve the shortest representative in the basis and its one-ring
          * even when protected, so a detour cannot cut the same handle. */
-        if (p->preserve_regular && regular_loop(&t, loop, n, length)) continue;
+        if (protected_loop(&t, loop, n, p) ||
+            (p->preserve_regular && regular_loop(&t, loop, n, length))) continue;
         cuts[chosen].first = (uint32_t)loop_vertices;
         cuts[chosen].count = (uint32_t)n;
         longest[chosen++] = length;
@@ -914,6 +933,14 @@ int geomlib_remove_tunnels(geomlib_trimesh *mesh, const geomlib_tunnel_params *p
     if (!mesh || !mesh->vertices || !mesh->indices || !params || !(params->max_length > 0.0f) ||
         !isfinite(params->max_length) || mesh->triangle_count > UINT32_MAX / 6)
         return GEOMLIB_MESH_ERROR_INVALID;
+    if (params->protected_region_count && !params->protected_regions) return GEOMLIB_MESH_ERROR_INVALID;
+    for (size_t i = 0; i < params->protected_region_count; ++i) {
+        geomlib_aabb b = params->protected_regions[i];
+        if (!isfinite(b.min.x) || !isfinite(b.min.y) || !isfinite(b.min.z) ||
+            !isfinite(b.max.x) || !isfinite(b.max.y) || !isfinite(b.max.z) ||
+            b.min.x > b.max.x || b.min.y > b.max.y || b.min.z > b.max.z)
+            return GEOMLIB_MESH_ERROR_INVALID;
+    }
     threads = geomlib_parallel_hardware_threads();
     if (params->num_threads && params->num_threads < threads) threads = params->num_threads;
     rc = copy_mesh(mesh, &st.mesh);

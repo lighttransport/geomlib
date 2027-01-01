@@ -41,6 +41,9 @@ C11, wasm32 safe.
 For a single open scan set `prepare.viewpoint` to the scanner position or use
 `asset_bench --from input.txt --viewpoint X Y Z`. The `--preserve-regular` flag sets
 `clean.preserve_regular_tunnels` to protect circular loops during tunnel removal.
+Repeat `--protect-tunnel minX minY minZ maxX maxY maxZ` to exclude specific
+regions from tunnel cuts. The C API takes these mesh-space boxes in
+`clean.protected_tunnel_regions` with `clean.protected_tunnel_region_count`.
 
 Use `asset_bench --from input.txt --smooth 1` to try one pass. Smoothing can soften
 narrow features. The displacement limit applies before cleanup. The remesher measures
