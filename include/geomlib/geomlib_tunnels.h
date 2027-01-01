@@ -9,6 +9,7 @@
 #define GEOMLIB_TUNNELS_H
 
 #include "geomlib_mesh.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +18,7 @@ extern "C" {
 typedef struct geomlib_tunnel_params {
     float max_length;        /* cut along loops of edges up to this long. Needed. */
     unsigned num_threads;    /* 0 = all */
+    bool preserve_regular;   /* keep well-sampled circular loops (default false) */
 } geomlib_tunnel_params;
 
 typedef struct geomlib_tunnel_stats {

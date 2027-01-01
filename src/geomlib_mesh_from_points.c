@@ -117,7 +117,8 @@ static int from_points(const geomlib_pointcloud *cloud, const float *values, uin
     }
     rc = geomlib_reconstruct_screened_poisson(&ready, &p.poisson, out, NULL, &stats->poisson);
     if (rc == GEOMLIB_MESH_SUCCESS && p.max_tunnel > 0.0f) {
-        geomlib_tunnel_params t = {p.max_tunnel * stats->poisson.cell_size, p.num_threads};
+        geomlib_tunnel_params t = {p.max_tunnel * stats->poisson.cell_size, p.num_threads,
+                                   p.clean.preserve_regular_tunnels};
         rc = geomlib_remove_tunnels(out, &t, &stats->tunnels);
     }
     if (rc == GEOMLIB_MESH_SUCCESS && p.smoothing_iterations > 0) {

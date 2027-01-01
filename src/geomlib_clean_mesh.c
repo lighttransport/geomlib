@@ -162,7 +162,7 @@ int geomlib_make_clean_mesh(geomlib_trimesh *mesh, const geomlib_clean_params *p
     }
     if (p.max_tunnel > 0.0f && !stats->after.crowded_edges && !stats->after.turned_edges &&
         !stats->after.pinched_vertices) {
-        geomlib_tunnel_params t = {p.max_tunnel, p.volume.num_threads};
+        geomlib_tunnel_params t = {p.max_tunnel, p.volume.num_threads, p.preserve_regular_tunnels};
         rc = geomlib_remove_tunnels(&work, &t, &stats->tunnels);
         if (rc != GEOMLIB_MESH_SUCCESS) goto fail;
         if (stats->tunnels.removed &&

@@ -31,6 +31,7 @@ typedef struct geomlib_clean_params {
     float target_length;     /* longest edge to ask for when remeshing (default 0 = do not remesh) */
     float max_error;         /* shorter edges where the surface bends, to stay this close
                               * (default 0 = even length) */
+    bool preserve_regular_tunnels; /* also used before cleanup for points and splats (default false) */
 } geomlib_clean_params;
 
 typedef struct geomlib_clean_stats {

@@ -22,6 +22,11 @@
    independent, so that even all cuts of a round together split nothing off.
    Centers a quarter of `max_length` apart first look for any such loop within three quarters;
    vertices near a center without one are skipped, which changes no result.
+   With `preserve_regular`, reserve the shortest independent loop and its adjacent faces
+   without cutting if it has at least 12 vertices and its projected circularity
+   (4π times vector area magnitude divided by squared length) is at least 0.85.
+   Set `preserve_regular_tunnels` on the cleanup parameters to use this rule in mesh
+   cleanup or point and splat reconstruction. It defaults to false.
 4. Both sides of a cut are capped with the triangulation of least bending, and their rims move
    apart by 0.2 of the way to their neighbors. If a cap crosses a face, 0.5 and 0.05 are tried;
    then the place is avoided and counted in `blocked`.
@@ -33,8 +38,8 @@ depend on the number of threads. C11, wasm32 safe.
 
 ## Limits
 
-Lengths follow edges, which is up to a fifth longer than the true girth. Nothing tells a
-wanted hole from an unwanted one but its size. Caps leave shallow pits. Loops of over 512
+Lengths follow edges, which is up to a fifth longer than the true girth. The circularity
+heuristic can protect round noise or miss intentional slots. Caps leave shallow pits. Loops of over 512
 vertices stay.
 
 ## Acceptance

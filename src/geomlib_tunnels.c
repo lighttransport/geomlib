@@ -729,6 +729,21 @@ typedef struct {
     size_t banned_room;
 } state;
 
+/* Projected area is largest in the direction of the vector area.
+ * 4*pi*area/perimeter^2 is one for a circle and falls for bends and slits. */
+static bool regular_loop(const topology *t, const uint32_t *loop, size_t n, float length)
+{
+    if (n < 12 || !(length > 0.0f)) return false;
+    geomlib_vec3 origin = t->at[loop[0]];
+    geomlib_vec3 area = {0, 0, 0};
+    for (size_t i = 1; i + 1 < n; ++i) {
+        geomlib_vec3 a = geomlib_vec3_sub(t->at[loop[i]], origin);
+        geomlib_vec3 b = geomlib_vec3_sub(t->at[loop[i + 1]], origin);
+        area = geomlib_vec3_add(area, geomlib_vec3_cross(a, b));
+    }
+    return 6.283185307179586 * geomlib_vec3_length(area) >= 0.85 * length * length;
+}
+
 static int run_round(state *st, const geomlib_tunnel_params *p, unsigned threads, geomlib_tunnel_stats *stats,
                      bool *more)
 {
@@ -794,6 +809,9 @@ static int run_round(state *st, const geomlib_tunnel_params *p, unsigned threads
         for (size_t k = 0; k < n; ++k)
             for (uint32_t c = t.start[loop[k]]; c < t.start[loop[k] + 1]; ++c)
                 for (uint32_t f = t.around[c] / 3, q = 0; q < 3; ++q) taken[t.v[3 * f + q]] = 1;
+        /* Reserve the shortest representative in the basis and its one-ring
+         * even when protected, so a detour cannot cut the same handle. */
+        if (p->preserve_regular && regular_loop(&t, loop, n, length)) continue;
         cuts[chosen].first = (uint32_t)loop_vertices;
         cuts[chosen].count = (uint32_t)n;
         longest[chosen++] = length;

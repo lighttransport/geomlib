@@ -2593,3 +2593,10 @@ All 90 splat clouds (six shapes, three densities, five seeds) exceed 98% outward
 including all 15 pocket captures, worst 98.94% versus 76.33%. Four failing cases are now
 pinned. A 60 degree cutoff still missed one pocket, as did continuous squared-dot weighting.
 Point preparation and end-to-end splat tests pass.
+
+### Preserving regular loops
+
+An opt-in circularity test protects the torus with a round cross section at a length limit
+of 2.0 and cuts its flattened counterpart at the same limit. Size-only mode still removes
+all 50 test rings. This is a geometric heuristic, so round defects may also survive and
+narrow designed slots may still close. Tunnel and cleanup checks pass.

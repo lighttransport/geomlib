@@ -50,7 +50,7 @@ int main()
 {
     geomlib_trimesh m, one;
     geomlib_tunnel_stats st;
-    geomlib_tunnel_params p = {0.35f, 4};
+    geomlib_tunnel_params p = {0.35f, 4, false};
     std::vector<geomlib_vec3> at = spots(50);
 
     /* Rings that stand on a ball: thin tubes, and wide ones with a narrow hole */
@@ -95,6 +95,14 @@ int main()
     CHECK(geomlib_remove_tunnels(&m, &p, &st) == 0 && st.before == 1 && !st.removed && same(one, m),
           "a large hole stays, and the mesh with it");
     p.max_length = 2.0f;
+    p.preserve_regular = true;
+    CHECK(!geomlib_remove_tunnels(&m, &p, &st) && !st.removed && same(one, m), "regular tube stays");
+    geomlib_trimesh narrow = copy(one);
+    for (size_t i = 0; i < narrow.vertex_count; ++i) narrow.vertices[i].z *= 0.25f;
+    CHECK(!geomlib_remove_tunnels(&narrow, &p, &st) && st.removed == 1 && broken::check(narrow).clean(),
+          "flattened tube still cut at the same length limit");
+    geomlib_trimesh_free(&narrow);
+    p.preserve_regular = false;
     CHECK(geomlib_remove_tunnels(&m, &p, &st) == 0 && st.removed == 1, "the tube is cut");
     r = broken::check(m);
     CHECK(r.clean() && r.parts == 1 && r.chi == 2, "a bent sausage");
