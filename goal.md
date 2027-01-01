@@ -2529,7 +2529,8 @@ crossing parts merged with their edges intact.
   nearly touch. They are counted, and smoothed over in `geomlib_make_clean_mesh`.
 - `allow_cut` there is off by default, unlike planned: an existing test wants crossing shapes to
   go through the grid. With it, the three shapes that needed the grid come out clean without it,
-  the boxes with 124 faces.
+  the boxes with 124 faces. Decision (2027-01-02): keep `allow_cut` off by default and keep the
+  pinned `test_clean_mesh` expectation of grid repair; callers that want exact cutting opt in.
 
 ### Optional smoothing before remeshing
 
