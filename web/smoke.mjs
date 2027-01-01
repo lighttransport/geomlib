@@ -1179,6 +1179,18 @@ check(cleaned.success && cleaned.clean && cleaned.usedVolume && cleaned.crossing
   };
   check(good(m.meshFromPoints(pos, [], colors, 6, 0, 0.1)), 'colored points become a ball');
   check(good(m.meshFromSplats(pos, scales, rotations, opacities, colors, 6, 0, 0.1)), 'splats become a ball');
+  {
+    // A torus of 24 by 12 quads, 1.9 around the tube
+    const p = [], f = [], at = (i, j) => (i % 24) * 12 + j % 12;
+    for (let i = 0; i < 24; i++) for (let j = 0; j < 12; j++) {
+      const a = i * Math.PI / 12, b = j * Math.PI / 6, r = 1 + 0.3 * Math.cos(b);
+      p.push(r * Math.cos(a), r * Math.sin(a), 0.3 * Math.sin(b));
+      f.push(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1));
+    }
+    const torus = m.createMeshFromArrays(p, [], [], f);
+    const kept = m.removeTunnels(torus, 1), cut = m.removeTunnels(torus, 2.5);
+    check(kept.success && kept.before === 1 && kept.removed === 0 && cut.removed === 1, 'a torus loses its hole');
+  }
   check(!m.meshFromPoints([0, 0], [], [], 6, 0, 0).success, 'bad points are refused');
 }
 

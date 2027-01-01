@@ -31,6 +31,8 @@ typedef struct geomlib_from_points_params {
     geomlib_splat_params splats;       /* for geomlib_mesh_from_splats only */
     geomlib_prepare_params prepare;
     geomlib_screened_poisson_params poisson;
+    float max_tunnel;                  /* remove tunnels with loops up to this many cells
+                                        * (default 10, 0 = none) */
     geomlib_clean_params clean;        /* used when it has a target_length, or faces cross */
     bool adapt_to_noise;               /* cells of at least 3 times the noise found, and at most
                                         * 1 for the screening of noisy points and splats
@@ -42,6 +44,7 @@ typedef struct geomlib_from_points_params {
 typedef struct geomlib_from_points_stats {
     geomlib_prepare_stats prepare;
     geomlib_screened_poisson_stats poisson;
+    geomlib_tunnel_stats tunnels;
     geomlib_clean_stats clean;         /* zero if that step was not needed */
     size_t points_used;
 } geomlib_from_points_stats;

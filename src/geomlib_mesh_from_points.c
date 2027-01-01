@@ -85,6 +85,7 @@ geomlib_from_points_params geomlib_from_points_params_default(void)
     p.prepare = geomlib_prepare_params_default();
     p.poisson = geomlib_screened_poisson_params_default();
     p.clean = geomlib_clean_params_default();
+    p.max_tunnel = 10.0f;
     p.adapt_to_noise = true;
     p.neighbors = 8;
     return p;
@@ -113,12 +114,13 @@ static int from_points(const geomlib_pointcloud *cloud, const float *values, uin
             p.poisson.screening = fminf(p.poisson.screening, 1.0f);
     }
     rc = geomlib_reconstruct_screened_poisson(&ready, &p.poisson, out, NULL, &stats->poisson);
+    if (rc == GEOMLIB_MESH_SUCCESS && p.max_tunnel > 0.0f) {
+        geomlib_tunnel_params t = {p.max_tunnel * stats->poisson.cell_size, p.num_threads};
+        rc = geomlib_remove_tunnels(out, &t, &stats->tunnels);
+        if (rc == GEOMLIB_MESH_SUCCESS && stats->tunnels.removed) rc = geomlib_trimesh_compute_normals(out);
+    }
     if (rc == GEOMLIB_MESH_SUCCESS && (p.clean.target_length != 0.0f || stats->poisson.crossing_pairs)) {
-        if (p.poisson.trim > 0.0f) {
-            /* An open scan stays open. */
-            p.clean.surface.max_hole_edges = 0;
-            p.clean.allow_volume = false;
-        }
+        if (p.poisson.trim > 0.0f) p.clean.keep_open = true;
         rc = geomlib_make_clean_mesh(out, &p.clean, &stats->clean);
         if (rc == GEOMLIB_MESH_SUCCESS) rc = geomlib_trimesh_compute_normals(out);
     }
@@ -150,7 +152,7 @@ static bool start_call(uint32_t channels, const float *values, geomlib_trimesh *
     if (out_values) *out_values = NULL;
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    return p->neighbors >= 0 && p->neighbors <= MOST_NEIGHBORS &&
+    return p->max_tunnel >= 0.0f && isfinite(p->max_tunnel) && p->neighbors >= 0 && p->neighbors <= MOST_NEIGHBORS &&
            (!out_values || (values && channels && channels <= MOST_CHANNELS));
 }
 

@@ -11,8 +11,10 @@
    pinched parts, crossing faces, or no positive volume, and `allow_volume` is set. All faces
    are new then.
 3. With a `target_length`, [anisotropic.md](anisotropic.md) in its isotropic mode, with
-   `max_error` and edges of no less than a tenth of the target. A result that is no longer
-   clean is dropped.
+   `max_error` and edges of no less than a tenth of the target. Where faces
+   cross afterwards, as in the tight folds of noisy surfaces, the vertices around are smoothed,
+   over up to three more rings if that is not enough; there `max_error` does not hold. A result
+   that is still not clean is dropped, as for slits narrower than twice `max_error`.
 
 `stats` has the report before and after. C11, wasm32 safe. The mesh is unchanged on failure.
 
@@ -20,7 +22,9 @@
 
 An open scan is closed: its rim is filled if it has at most `max_hole_edges` edges, else it is
 wrapped to a shell. On a real, rough scan that shell had hundreds of small tunnels. For open
-scans set `allow_volume` to false and `max_hole_edges` to 0, or use surface repair directly.
+scans set `keep_open`: no hole is filled, the grid is not used, and remeshing counts if it
+makes no defect worse. Tunnels up to `max_tunnel` go before remeshing if the mesh is manifold
+([tunnels](tunnels.md)).
 
 ## Acceptance
 

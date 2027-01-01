@@ -208,7 +208,7 @@ static int run_scan(size_t points, uint32_t grid, int depth)
 }
 
 /* A file from scripts/convert_asset.py with points or splats -> a mesh with colors */
-static int run_points(const std::string &path, int depth, float trim, float length, const std::vector<float> &box,
+static int run_points(const std::string &path, int depth, float trim, float length, float tunnel, const std::vector<float> &box,
                       const std::string &to)
 {
     converted c;
@@ -222,6 +222,7 @@ static int run_points(const std::string &path, int depth, float trim, float leng
     p.poisson.depth = depth;
     p.poisson.trim = trim;
     p.clean.target_length = length;
+    if (tunnel >= 0) p.max_tunnel = tunnel;
     if (box.size() == 6) {
         p.crop = true;
         p.region.min = geomlib_vec3_create(box[0], box[1], box[2]);
@@ -248,6 +249,7 @@ static int run_points(const std::string &path, int depth, float trim, float leng
                 st.prepare.repeated, st.prepare.outliers, st.prepare.small_groups, st.points_used, st.prepare.spacing,
                 st.prepare.noise, st.prepare.disagreement);
     if (rc) { std::printf("failed (%d) %.2fs\n", rc, s); return 1; }
+    std::printf("tunnels: %zu of %zu removed, %zu blocked\n", st.tunnels.removed, st.tunnels.before, st.tunnels.blocked);
     broken::report r = broken::check(out, false);
     std::printf("mesh: tris=%zu parts=%d chi=%d open=%zu bad=%zu cross=%zu depth=%d cell=%g %.0f MiB %.2fs\n",
                 out.triangle_count, r.parts, r.chi, r.open, r.crowded + r.turned + r.pinched, st.poisson.crossing_pairs,
@@ -276,7 +278,7 @@ int main(int argc, char **argv)
     bool repair = false, scans = false;
     size_t points = 20000;
     int depth = 8;
-    float trim = 0, length = 0;
+    float trim = 0, length = 0, tunnel = -1;
     std::string from, to;
     std::vector<float> box;
     int cells = 40;
@@ -293,6 +295,7 @@ int main(int argc, char **argv)
         else if (a == "--to" && i + 1 < argc) to = argv[++i];
         else if (a == "--box" && i + 6 < argc)                        /* min x y z max x y z */
             for (int k = 0; k < 6; ++k) box.push_back((float)std::atof(argv[++i]));
+        else if (a == "--tunnel" && i + 1 < argc) tunnel = (float)std::atof(argv[++i]);   /* in cells */
         else if (a == "--trim" && i + 1 < argc) trim = (float)std::atof(argv[++i]);
         else if (a == "--length" && i + 1 < argc) length = (float)std::atof(argv[++i]);
         else if (a == "--depth" && i + 1 < argc) depth = std::atoi(argv[++i]);
@@ -300,7 +303,7 @@ int main(int argc, char **argv)
         else if (a == "--capture" && i + 1 < argc) only_capture = argv[++i];
         else files.push_back(a);
     }
-    if (!from.empty()) return run_points(from, depth, trim, length, box, to);
+    if (!from.empty()) return run_points(from, depth, trim, length, tunnel, box, to);
     if (repair) return run_repair(cells, grid);
     if (scans) return run_scan(points, grid, depth);
     for (size_t i = 0; i < files.size(); ++i) {

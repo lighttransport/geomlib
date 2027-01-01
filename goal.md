@@ -2466,3 +2466,33 @@ and two photogrammetry meshes.
 - **Added**: `crop` and `region`, as captures hold whole scenes.
 - **Open**: small tunnels from noisy splats and from wrapping rough open sheets keep meshes from
   becoming low poly. Removing tunnels below a given size would fix both.
+
+## Tunnels, textured simplification, exact cutting (2027-01-01)
+
+Goal: noisy captures that can become low-poly, levels of detail that share a texture, and
+crossing parts merged with their edges intact.
+
+### Small tunnels and open scans
+
+- `geomlib_remove_tunnels` cuts along short loops that do not split the surface. A ball with 50
+  small rings returns to genus 0 in two rounds; a torus keeps its hole until asked.
+- Real splats at depth 8, 350,516 faces, 477 tunnels (four threads):
+
+  | Loops up to | Removed | Blocked | Time |
+  |---|---|---|---|
+  | 0.1 (10 cells) | 409 (86%) | 18 | 4.1 s |
+  | 0.2 (20 cells) | 459 (96%) | 81 | 16.8 s |
+
+  The target was 30 s. Testing the whole mesh for crossings after each pass took most of the
+  first 20 and 49 s; now only faces near cuts are tested. Skipping vertices far from any tunnel
+  gives the same result to the bit.
+- The default for points is 10 cells, as 20 cells is about 6 across, which may be a wanted
+  hole. So the 90% that was asked for needs 20 cells on that capture.
+- A real mesh repaired through the grid: 62 of 69 tunnels removed (90%), then 28,104 faces, 82
+  charts, no overlaps, 0.0013% misses.
+- Remeshing was dropped because about 90 pairs of 150,000 faces crossed in tight folds.
+  Smoothing around them clears all in one round on these files. In a slit narrower than twice
+  `max_error` it does not help, and the remeshed result is dropped as before.
+- The splat capture still is not low-poly: 151,874 faces and 1,991 charts at 0.1% error, since its
+  surface is rough all over. No overlaps, 0.012% misses, one flipped UV face.
+- `keep_open`: an open sheet of 158 patches stays one part with one rim, 15,090 faces, 25 charts.

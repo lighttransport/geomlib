@@ -925,6 +925,19 @@ val bakeMaps(Mesh& target, const Mesh& source, int size, int padding, float cage
     return output;
 }
 
+// Remove tunnels and handles with loops of edges up to maxLength, in place.
+val removeTunnels(Mesh& mesh, float maxLength) {
+    val output = val::object();
+    geomlib_tunnel_params params = {maxLength, 1};
+    geomlib_tunnel_stats stats;
+    int rc = geomlib_remove_tunnels(&mesh.mesh, &params, &stats);
+    output.set("success", rc == GEOMLIB_MESH_SUCCESS);
+    output.set("before", (unsigned int)stats.before);
+    output.set("removed", (unsigned int)stats.removed);
+    output.set("blocked", (unsigned int)stats.blocked);
+    return output;
+}
+
 // Repair a broken mesh in place; targetLength 0 keeps the faces as they are.
 val makeCleanMesh(Mesh& mesh, int cells, float targetLength, float maxError) {
     val output = val::object();
@@ -5510,6 +5523,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("generateTextureAtlas", &generateTextureAtlas);
     function("bakeMaps", &bakeMaps);
     function("makeCleanMesh", &makeCleanMesh);
+    function("removeTunnels", &removeTunnels);
     function("meshFromPoints", &meshFromPoints);
     function("meshFromSplats", &meshFromSplats);
     function("generateTextureAtlasCustom", &generateTextureAtlasCustom);

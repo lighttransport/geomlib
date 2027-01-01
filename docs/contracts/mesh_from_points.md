@@ -13,9 +13,10 @@
 2. With `adapt_to_noise`, cells of at least 3 times the noise found, and a screening of at most
    1 if the noise is over 0.15 spacings.
 3. `geomlib_reconstruct_screened_poisson` ([screened Poisson](screened_poisson.md)).
-4. `geomlib_make_clean_mesh` ([clean mesh](clean_mesh.md)) if `clean.target_length` is set or
+4. `geomlib_remove_tunnels` ([tunnels](tunnels.md)) for loops up to `max_tunnel` cells.
+5. `geomlib_make_clean_mesh` ([clean mesh](clean_mesh.md)) if `clean.target_length` is set or
    faces still cross. With `poisson.trim`, holes stay open and the grid is not used.
-5. `geomlib_transfer_point_attributes` for the values, if asked for.
+6. `geomlib_transfer_point_attributes` for the values, if asked for.
 
 `geomlib_mesh_from_splats` first turns splats into points, orients their normals, and always
 limits the screening to 1. The values belong to the splats.

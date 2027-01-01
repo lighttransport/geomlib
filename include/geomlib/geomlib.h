@@ -47,6 +47,7 @@
 #include "geomlib_atlas.h"
 #include "geomlib_bake.h"
 #include "geomlib_surface_repair.h"
+#include "geomlib_tunnels.h"
 #include "geomlib_volume_repair.h"
 #include "geomlib_clean_mesh.h"
 #include "geomlib_point_prepare.h"

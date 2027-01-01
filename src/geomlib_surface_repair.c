@@ -12,6 +12,7 @@
 #include "geomlib/geomlib_montecarlo.h"
 #include "geomlib/geomlib_repair.h"
 #include "geomlib/geomlib_topology.h"
+#include "geomlib_loop_fill.h"
 #include "geomlib_premesh.h"
 
 #include <math.h>
@@ -21,12 +22,11 @@
 #define NONE UINT32_MAX
 #define NEAREST 16   /* border vertices looked at around each one */
 
-/* A corner stands for the edge from its vertex to the next one of its face. */
-typedef struct { uint32_t a, b, corner; } side;   /* a < b */
+typedef geomlib_side side;
 
 static uint32_t next_corner(uint32_t c) { return c % 3 == 2 ? c - 2 : c + 1; }
 
-static int cmp_side(const void *pa, const void *pb)
+int geomlib_compare_sides(const void *pa, const void *pb)
 {
     const side *x = (const side *)pa, *y = (const side *)pb;
     if (x->a != y->a) return x->a < y->a ? -1 : 1;
@@ -46,7 +46,7 @@ static side *sorted_sides(const geomlib_trimesh *m)
         s[c].b = a < b ? b : a;
         s[c].corner = (uint32_t)c;
     }
-    qsort(s, n, sizeof(side), cmp_side);
+    qsort(s, n, sizeof(side), geomlib_compare_sides);
     return s;
 }
 
@@ -459,7 +459,7 @@ static int trim_tips(geomlib_trimesh *m, uint8_t *want, size_t count)
                 s[w].a = v; s[w].b = m->indices[c]; s[w++].corner = c;
             }
         }
-        qsort(s, w, sizeof(*s), cmp_side);
+        qsort(s, w, sizeof(*s), geomlib_compare_sides);
         for (size_t i = 0; i < w; ++i) {
             if (!i || s[i].a != s[i - 1].a || s[i].b != s[i - 1].b) {
                 geomlib_vec3 middle = geomlib_vec3_mul(geomlib_vec3_add(m->vertices[s[i].a],
@@ -764,11 +764,8 @@ static bool touches_loop(const geomlib_trimesh *m, const uint32_t *v, size_t n, 
     return false;
 }
 
-/* Triangulate the loop with the least bending, then the least area. False when that is not
- * possible without using an edge twice. outer holds the third vertex of the face behind each
- * edge of the loop. */
-static int fill_loop(geomlib_trimesh *m, const side *sides, size_t side_count, const uint32_t *v,
-                     const uint32_t *outer, size_t n, bool *done)
+int geomlib_fill_loop(geomlib_trimesh *m, const side *sides, size_t side_count, const uint32_t *v,
+                      const uint32_t *outer, size_t n, bool *done)
 {
     weight *w = (weight *)malloc(n * n * sizeof(weight));
     uint32_t *split = (uint32_t *)malloc(n * n * sizeof(uint32_t));
@@ -857,7 +854,7 @@ static int fill_rest(geomlib_trimesh *m, int max_edges, size_t *filled)
             v = to;
         }
         if (length < 3 || v != i || (max_edges > 0 && length > (size_t)max_edges)) continue;
-        if (length <= 512) rc = fill_loop(m, s, n, loop, loop + vertices, length, &done);
+        if (length <= 512) rc = geomlib_fill_loop(m, s, n, loop, loop + vertices, length, &done);
         if (rc == GEOMLIB_MESH_SUCCESS && !done) {
             /* A fan around the center uses new edges only. */
             geomlib_vec3 center = {0, 0, 0};
