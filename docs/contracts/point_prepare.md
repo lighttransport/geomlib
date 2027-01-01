@@ -52,8 +52,10 @@
 2. Every splat gets points in proportion to the area of the disk of its two longer axes times
    its opacity, at least 1 and at most 64, `density` for the median one, spread evenly over
    the ellipse of one standard deviation.
-3. The normal is the shortest axis, averaged with those of the 8 nearest centers within
-   30 degrees of that axis up to sign. The confidence is the opacity times one minus the ratio of the shortest to the second
+3. The normal is the shortest axis, averaged over the 8 nearest centers. When at least
+   75% of neighbor axes agree within 30 degrees up to sign across the cloud, exclude
+   neighbors outside that angle to preserve sharp rims. The confidence is the opacity
+   times one minus the ratio of the shortest to the second
    axis, at least 0.05.
 4. `source`, if asked for, tells the splat of each point.
 

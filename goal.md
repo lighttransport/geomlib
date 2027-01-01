@@ -2608,3 +2608,12 @@ per linked patch. The 5,000-point terrain test faces either scanner throughout. 
 asset_bench with trim 1.6 and target length 0.1 gives a disk with 136 boundary edges on both
 sides, projected signed area -4.699 from below and +4.699 from above. Invalid viewpoints
 are refused. A scan without a viewpoint or supplied signs remains ambiguous.
+
+### Noisy splat axes
+
+Always applying the 30-degree filter raised the real capture from 477 to 647 tunnels,
+155,378 simplified faces and 2,199 charts. Only 42% of its adjacent axes agree within
+30 degrees versus 86% to 94% for the pocket captures. Enable the cutoff at 75% agreement.
+All 450 synthetic captures now have at least 98% outward normals. The real one-pass
+reconstruction returns to 477 tunnels before cleanup, 139,662 faces after remeshing,
+1,590 charts, zero flips and overlaps, and 0.0052% bake misses.

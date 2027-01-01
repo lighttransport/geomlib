@@ -770,7 +770,10 @@ typedef struct {
     size_t k;
     const uint32_t *index;
     geomlib_vec3 *normal;
+    bool preserve_rims;
 } smooth_job;
+
+#define AXIS_COSINE 0.8660254f  /* 30 degrees, up to sign */
 
 /* The main direction of the sum of n n^T, by a few steps of power iteration from the own one */
 static void smooth_range(size_t begin, size_t end, unsigned worker, void *user)
@@ -786,7 +789,8 @@ static void smooth_range(size_t begin, size_t end, unsigned worker, void *user)
                 const splat *o = &j->splats[j->index[i * j->k + m]];
                 /* The signs are unknown. Keep axes within 30 degrees of the
                  * original one so the iteration cannot drift across a rim. */
-                if (fabsf(geomlib_vec3_dot(o->normal, j->splats[i].normal)) < 0.8660254f) continue;
+                if (j->preserve_rims &&
+                    fabsf(geomlib_vec3_dot(o->normal, j->splats[i].normal)) < AXIS_COSINE) continue;
                 sum = geomlib_vec3_add(sum, geomlib_vec3_mul(o->normal, o->flat * geomlib_vec3_dot(n, o->normal)));
             }
             sum = unit_or_zero(sum);
@@ -902,7 +906,13 @@ int geomlib_splats_to_points(const float *positions, const float *scales, const 
     for (size_t i = 0; i < n; ++i) centers[i] = s[i].center;
     if ((rc = find_near(centers, n, k, p.num_threads, index, scratch)) != GEOMLIB_MESH_SUCCESS) goto done;
     {
-        smooth_job j = {s, k, index, normals};
+        /* Noisy axes need the whole neighborhood to estimate a direction.
+         * Reject sharp changes only when most neighbors already agree. */
+        size_t aligned = 0;
+        for (size_t i = 0; i < n; ++i)
+            for (size_t m = 0; m < k; ++m)
+                aligned += fabsf(geomlib_vec3_dot(s[i].normal, s[index[i * k + m]].normal)) >= AXIS_COSINE;
+        smooth_job j = {s, k, index, normals, aligned >= 0.75 * (double)(n * k)};
         geomlib_parallel_for(n, 512, p.num_threads, smooth_range, &j);
     }
 
