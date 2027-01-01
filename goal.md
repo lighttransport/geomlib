@@ -2625,6 +2625,26 @@ On the same 60,000 operations, bounded edge collapse lowered flagged outputs fro
 The checked APIs reject residual crossings and keep the count. The detector now has an
 explicit error path for failed searches. Eight focused topology, repair and cut tests pass.
 
+#### Float crossing diagnostics
+
+Baseline on the unmodified tree: 1,428 of 60,000 operations flagged after rounding
+(2.38%), normalized volume error 1.9e-8, 930 touching outputs. The 20 first flagged
+operations yielded 694 crossing pairs: 257 (37.0%) share no vertex, 420 (60.5%) share one
+vertex, 17 (2.4%) share two vertices; 162 (23.3%) have nearly coplanar faces. Earliest
+flagged cases: op 0 at trials 22, 24, 28, 80; op 1 at 22, 85, 414, 529; op 2 at 24, 28,
+80, 153.
+
+The guarded retry now keeps the valid trial with the fewest crossing pairs, then runs up
+to 512 local evaluations per operation: internal diagonal flips inside one arrangement
+cell, then one- or two-ULP nudges of generated crossing points. Every accepted move must
+strictly lower the pair count and keep the same closure, part, crowded/pinched and 1e-7
+relative-volume gates. On the same 60,000 operations flagged outputs fell from 1,428 to
+1,401 (2.34%); the worst normalized volume error stayed 1.9e-8, 927 outputs touch along
+edges, and closure, winding and volume additivity checks passed. The four baseline-flagged
+cases cleared and pinned are trials 1430/1, 2594/2, 3545/2, and 9814/0. All four native
+configuration builds were warning-free, the strict mesh_cut, clean_mesh and local groups
+plus the ASan mesh_cut groups passed, and no gate was relaxed.
+
 ### Selective tunnel protection
 
 With two identical handles and regular-loop protection off, a box around the

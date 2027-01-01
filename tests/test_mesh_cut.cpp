@@ -10,7 +10,7 @@
 #include <string>
 
 #define CHECK(c, m) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", m, __LINE__); return 1; } } while (0)
-TEST_GROUPS("boxes", "random", "round", "merge");
+TEST_GROUPS("boxes", "random", "round", "merge", "local");
 
 using broken::v3;
 
@@ -136,6 +136,14 @@ static geomlib_trimesh solid(int kind, bool coarse)
     return m;
 }
 
+static void make_pair(int trial, geomlib_trimesh &a, geomlib_trimesh &b)
+{
+    bool coarse = trial % 4 != 3;
+    g_seed = (uint32_t)trial * 7919u + 1;
+    a = solid((int)(rnd() * 4), coarse);
+    b = solid((int)(rnd() * 4), coarse);
+}
+
 /* Winding number from solid angles, independent of the library */
 static double winding(const geomlib_trimesh &m, const double p[3])
 {
@@ -162,9 +170,8 @@ static int test_random()
     const char *env = std::getenv("GEOMLIB_CUT_TRIALS");   /* more, for a long run */
     const int trials = env ? std::atoi(env) : 1000;
     for (int trial = 0; trial < trials; ++trial) {
-        bool coarse = trial % 4 != 3;
-        g_seed = (uint32_t)trial * 7919u + 1;
-        geomlib_trimesh a = solid((int)(rnd() * 4), coarse), b = solid((int)(rnd() * 4), coarse), out;
+        geomlib_trimesh a, b, out;
+        make_pair(trial, a, b);
         double v[3], va = volume(a), vb = volume(b), size = area_total(a) + area_total(b);
         for (int op = 0; op < 3; ++op) {
             geomlib_cut_stats st;
@@ -206,6 +213,41 @@ static int test_random()
     }
     std::printf("random: %d pairs overlap, %d do not; volumes add up to %.1e; %d of %d cross after rounding, %d touch along edges\n",
                 count[1], count[0], worst, crossing, 3 * trials, crowded);
+    return 0;
+}
+
+/* Baseline-flagged cases that the guarded local repair clears */
+static int test_local()
+{
+    struct local_case { int trial, op; };
+    const local_case cases[] = {{1430, 1}, {2594, 2}, {3545, 2}, {9814, 0}};
+    for (const local_case &c : cases) {
+        geomlib_trimesh a, b, pinned = {};
+        make_pair(c.trial, a, b);
+        double va = volume(a), vb = volume(b), size = area_total(a) + area_total(b), v[3];
+        for (int op = 0; op < 3; ++op) {
+            geomlib_trimesh out;
+            geomlib_cut_stats st;
+            CHECK(geomlib_mesh_cut(&a, &b, (geomlib_boolean_op)op, &out, &st) == 0, "local cut");
+            CHECK(closed(out), "local closed");
+            v[op] = volume(out);
+            if (op == c.op) {
+                CHECK(st.crossing_pairs == 0, "local crossing free");
+                pinned = out;
+            } else geomlib_trimesh_free(&out);
+        }
+        double e = std::fmax(std::fabs(v[0] + v[1] - va - vb), std::fabs(v[2] + v[1] - va)) / size;
+        CHECK(e <= 1e-6, "local volumes add up");
+        geomlib_trimesh checked;
+        geomlib_cut_stats checked_st;
+        CHECK(geomlib_mesh_cut_checked(&a, &b, (geomlib_boolean_op)c.op, &checked, &checked_st) == 0, "local checked accepts");
+        CHECK(checked.triangle_count == pinned.triangle_count, "local same triangles");
+        std::printf("local trial %d op %d: %zu faces, volume error %.1e\n", c.trial, c.op, pinned.triangle_count, e);
+        geomlib_trimesh_free(&checked);
+        geomlib_trimesh_free(&pinned);
+        geomlib_trimesh_free(&a);
+        geomlib_trimesh_free(&b);
+    }
     return 0;
 }
 
@@ -293,6 +335,7 @@ int main(int argc, char **argv)
     if (test_group("random") && test_random()) return 1;
     if (test_group("round") && test_round()) return 1;
     if (test_group("merge") && test_merge()) return 1;
+    if (test_group("local") && test_local()) return 1;
     std::printf("ALL TESTS PASSED\n");
     return 0;
 }

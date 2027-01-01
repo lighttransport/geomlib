@@ -1343,7 +1343,7 @@ static int cmp_float(const void *pa, const void *pb)
     return a->v < b->v ? -1 : a->v > b->v;
 }
 
-typedef struct { uint32_t key[3], v[3]; int32_t way; } out_tri;
+typedef struct { uint32_t key[3], v[3], cell; int32_t way; } out_tri;
 
 static int cmp_tri(const void *pa, const void *pb)
 {
@@ -1369,14 +1369,17 @@ static double grid_distance_squared(const scene *s, uint32_t a, uint32_t b)
 /* Triangles of the result, with points rounded. Those that collapse go, and so do pairs that
  * lie back to back. */
 static int write_out(const scene *s, const kept_cell *keep, size_t kept, const geomlib_vec3 *position,
-                     const double center[3], double step, int subdivisions, double collapse, geomlib_trimesh *out)
+                     const double center[3], double step, int subdivisions, double collapse, geomlib_trimesh *out,
+                     uint32_t **tri_cell, uint32_t **vertex_point)
 {
-    size_t points = s->vertices + s->extra_count, n = 0, used = 0, tris = 0;
+    size_t points = s->vertices + s->extra_count, n = 0, used = 0, tris = 0, out_vertices = 0;
     uint32_t *number = (uint32_t *)malloc((points + 1) * sizeof(uint32_t));
     float_vertex *v = (float_vertex *)malloc((points + 1) * sizeof(float_vertex));
     out_tri *t = NULL;
     int rc = GEOMLIB_MESH_ERROR_MEMORY;
     memset(out, 0, sizeof(*out));
+    if (tri_cell) *tri_cell = NULL;
+    if (vertex_point) *vertex_point = NULL;
     if (!number || !v) goto done;
     memset(number, 0xff, (points + 1) * sizeof(uint32_t));
     for (size_t i = 0; i < kept; ++i) {
@@ -1433,6 +1436,7 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
             while (a > b || a > d) { uint32_t x = a; a = b; b = d; d = x; }
             o->v[0] = a; o->v[1] = b; o->v[2] = d;
             o->way = b < d ? 1 : -1;
+            o->cell = keep[i].cell;
             o->key[0] = a; o->key[1] = b < d ? b : d; o->key[2] = b < d ? d : b;
             ++tris;
         }
@@ -1450,8 +1454,17 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
     }
     rc = geomlib_trimesh_init(out, n, tris);
     if (rc != GEOMLIB_MESH_SUCCESS) goto done;
+    if (tri_cell && tris) {
+        *tri_cell = (uint32_t *)malloc(tris * sizeof(uint32_t));
+        if (!*tri_cell) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    }
     memset(number, 0xff, (points + 1) * sizeof(uint32_t));
     for (size_t i = 0; i < tris; ++i) for (int k = 0; k < 3; ++k) number[t[i].v[k]] = 0;
+    for (size_t i = 0; i < points; ++i) if (number[i] != NONE) ++out_vertices;
+    if (vertex_point && out_vertices) {
+        *vertex_point = (uint32_t *)malloc(out_vertices * sizeof(uint32_t));
+        if (!*vertex_point) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
+    }
     for (size_t i = 0; i < points; ++i) {
         if (number[i] == NONE) continue;
         number[i] = (uint32_t)used;
@@ -1459,13 +1472,268 @@ static int write_out(const scene *s, const kept_cell *keep, size_t kept, const g
         else out->vertices[used++] = geomlib_vec3_create(cut_coordinate(center[0], step, s->extra[i - s->vertices].at[0], subdivisions),
                                                          cut_coordinate(center[1], step, s->extra[i - s->vertices].at[1], subdivisions),
                                                          cut_coordinate(center[2], step, s->extra[i - s->vertices].at[2], subdivisions));
+        if (vertex_point) (*vertex_point)[used - 1] = (uint32_t)i;
     }
+    if (tri_cell) for (size_t i = 0; i < tris; ++i) (*tri_cell)[i] = t[i].cell;
     for (size_t i = 0; i < tris; ++i) for (int k = 0; k < 3; ++k) out->indices[3 * i + k] = number[t[i].v[k]];
     out->vertex_count = used;
     out->triangle_count = tris;
 done:
     free(number); free(v); free(t);
+    if (rc != GEOMLIB_MESH_SUCCESS) {
+        geomlib_trimesh_free(out);
+        memset(out, 0, sizeof(*out));
+        if (tri_cell) { free(*tri_cell); *tri_cell = NULL; }
+        if (vertex_point) { free(*vertex_point); *vertex_point = NULL; }
+    }
     return rc;
+}
+
+static bool rounded_result_ok(const geomlib_surface_report *base, const geomlib_surface_report *candidate)
+{
+    return candidate->parts == base->parts && candidate->open_edges == 0 && candidate->turned_edges == 0 &&
+           candidate->crowded_edges <= base->crowded_edges && candidate->pinched_vertices <= base->pinched_vertices &&
+           candidate->volume > 0.0 && fabs(candidate->volume - base->volume) <= 1e-7 * base->volume;
+}
+
+static int cmp_repair_u32(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    return a < b ? -1 : a > b;
+}
+
+typedef struct { uint32_t u, v, f0, f1; } repair_edge;
+
+static int cmp_repair_edge(const void *pa, const void *pb)
+{
+    const repair_edge *a = (const repair_edge *)pa, *b = (const repair_edge *)pb;
+    if (a->u != b->u) return a->u < b->u ? -1 : 1;
+    if (a->v != b->v) return a->v < b->v ? -1 : 1;
+    return 0;
+}
+
+static float vertex_coord(const geomlib_trimesh *m, uint32_t v, int axis)
+{
+    const geomlib_vec3 *p = &m->vertices[v];
+    return axis == 0 ? p->x : axis == 1 ? p->y : p->z;
+}
+
+static void set_vertex_coord(geomlib_trimesh *m, uint32_t v, int axis, float x)
+{
+    geomlib_vec3 *p = &m->vertices[v];
+    if (axis == 0) p->x = x;
+    else if (axis == 1) p->y = x;
+    else p->z = x;
+}
+
+static void face_normal_double(const geomlib_trimesh *m, uint32_t f, double n[3])
+{
+    geomlib_vec3 p0 = m->vertices[m->indices[3 * f]], p1 = m->vertices[m->indices[3 * f + 1]],
+                 p2 = m->vertices[m->indices[3 * f + 2]];
+    double ax = (double)p1.x - p0.x, ay = (double)p1.y - p0.y, az = (double)p1.z - p0.z;
+    double bx = (double)p2.x - p0.x, by = (double)p2.y - p0.y, bz = (double)p2.z - p0.z;
+    n[0] = ay * bz - az * by;
+    n[1] = az * bx - ax * bz;
+    n[2] = ax * by - ay * bx;
+}
+
+static bool new_normal_valid(const geomlib_trimesh *m, uint32_t v0, uint32_t v1, uint32_t v2, const double old_n[3])
+{
+    geomlib_vec3 p0 = m->vertices[v0], p1 = m->vertices[v1], p2 = m->vertices[v2];
+    double ax = (double)p1.x - p0.x, ay = (double)p1.y - p0.y, az = (double)p1.z - p0.z;
+    double bx = (double)p2.x - p0.x, by = (double)p2.y - p0.y, bz = (double)p2.z - p0.z;
+    double nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    double len2 = nx * nx + ny * ny + nz * nz;
+    if (!(len2 > 0.0) || !isfinite(len2)) return false;
+    return nx * old_n[0] + ny * old_n[1] + nz * old_n[2] > 0.0;
+}
+
+/* Evaluate the current mesh against the baseline gates and the stronger pair bound. */
+static int evaluate_rounded(geomlib_trimesh *mesh, const geomlib_surface_report *base, size_t *pairs,
+                           size_t *budget, uint32_t reject_f0, uint32_t reject_f1, bool *accepted)
+{
+    *accepted = false;
+    if (!*budget) return GEOMLIB_MESH_SUCCESS;
+    --*budget;
+    geomlib_self_intersection x;
+    int rc = geomlib_detect_self_intersections_checked(mesh, &x);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    bool rejected = false;
+    for (size_t i = 0; i < x.pair_count && reject_f0 != NONE; ++i) {
+        uint32_t a = x.pairs[i].face0, b = x.pairs[i].face1;
+        if ((a == reject_f0 && b == reject_f1) || (a == reject_f1 && b == reject_f0)) { rejected = true; break; }
+    }
+    size_t count = x.pair_count;
+    geomlib_self_intersection_free(&x);
+    if (rejected || count >= *pairs) return GEOMLIB_MESH_SUCCESS;
+    geomlib_surface_report rep;
+    rc = geomlib_report_surface(mesh, false, &rep);
+    if (rc != GEOMLIB_MESH_SUCCESS) return rc;
+    if (!rounded_result_ok(base, &rep)) return GEOMLIB_MESH_SUCCESS;
+    *pairs = count;
+    *accepted = true;
+    return GEOMLIB_MESH_SUCCESS;
+}
+
+static void repair_rounded_crossings(geomlib_trimesh *mesh, const uint32_t *tri_cell, const uint32_t *vertex_point,
+                                     uint32_t input_vertices, const geomlib_surface_report *base, size_t *pairs)
+{
+    size_t budget = 512;
+    /* Pass A: flip internal diagonals of arrangement cells touching crossing faces. */
+    while (*pairs > 0 && budget > 0) {
+        geomlib_self_intersection x;
+        if (geomlib_detect_self_intersections_checked(mesh, &x) != GEOMLIB_MESH_SUCCESS) break;
+        if (!x.pair_count) { geomlib_self_intersection_free(&x); *pairs = 0; break; }
+        uint32_t *faces = NULL;
+        size_t nfaces = 0, faces_room = 0;
+        bool oom = false;
+        for (size_t pi = 0; pi < x.pair_count && !oom; ++pi) {
+            uint32_t pair_faces[2] = {x.pairs[pi].face0, x.pairs[pi].face1};
+            for (int k = 0; k < 2; ++k) {
+                if (!grow((void **)&faces, &faces_room, nfaces + 1, sizeof(*faces))) { oom = true; break; }
+                faces[nfaces++] = pair_faces[k];
+            }
+        }
+        geomlib_self_intersection_free(&x);
+        if (oom) { free(faces); break; }
+        if (nfaces > 1) qsort(faces, nfaces, sizeof(*faces), cmp_repair_u32);
+        size_t unique = 0;
+        for (size_t i = 0; i < nfaces; ++i)
+            if (!unique || faces[i] != faces[unique - 1]) faces[unique++] = faces[i];
+        nfaces = unique;
+
+        geomlib_face_adjacency adj = geomlib_build_face_adjacency(mesh);
+        if (!adj.neighbors) { geomlib_face_adjacency_free(&adj); free(faces); break; }
+        repair_edge *edges = NULL;
+        size_t nedges = 0, edges_room = 0;
+        for (size_t fi = 0; fi < nfaces && !oom; ++fi) {
+            uint32_t f = faces[fi];
+            for (int i = 0; i < 3; ++i) {
+                uint32_t g = adj.neighbors[3 * f + (size_t)i];
+                if (g == UINT32_MAX || g == f || tri_cell[f] != tri_cell[g]) continue;
+                uint32_t p = mesh->indices[3 * f + (size_t)i];
+                uint32_t q = mesh->indices[3 * f + (size_t)((i + 1) % 3)];
+                repair_edge e;
+                e.u = p < q ? p : q;
+                e.v = p < q ? q : p;
+                e.f0 = f;
+                e.f1 = g;
+                if (!grow((void **)&edges, &edges_room, nedges + 1, sizeof(*edges))) { oom = true; break; }
+                edges[nedges++] = e;
+            }
+        }
+        geomlib_face_adjacency_free(&adj);
+        free(faces);
+        if (oom) { free(edges); break; }
+        if (nedges > 1) qsort(edges, nedges, sizeof(*edges), cmp_repair_edge);
+        unique = 0;
+        for (size_t i = 0; i < nedges; ++i)
+            if (!unique || edges[i].u != edges[unique - 1].u || edges[i].v != edges[unique - 1].v) edges[unique++] = edges[i];
+        nedges = unique;
+
+        bool improved = false, failed = false;
+        for (size_t ei = 0; ei < nedges && budget > 0 && !improved && !failed; ++ei) {
+            uint32_t u = edges[ei].u, v = edges[ei].v, f0 = edges[ei].f0, f1 = edges[ei].f1;
+            if (f0 == f1) continue;
+            int i0 = -1;
+            for (int i = 0; i < 3; ++i) {
+                uint32_t p = mesh->indices[3 * f0 + (size_t)i];
+                uint32_t q = mesh->indices[3 * f0 + (size_t)((i + 1) % 3)];
+                if ((p == u && q == v) || (p == v && q == u)) { i0 = i; break; }
+            }
+            if (i0 < 0) continue;
+            uint32_t a = mesh->indices[3 * f0 + (size_t)i0];
+            uint32_t b = mesh->indices[3 * f0 + (size_t)((i0 + 1) % 3)];
+            uint32_t c = mesh->indices[3 * f0 + (size_t)((i0 + 2) % 3)];
+            int i1 = -1;
+            for (int i = 0; i < 3; ++i)
+                if (mesh->indices[3 * f1 + (size_t)i] == b && mesh->indices[3 * f1 + (size_t)((i + 1) % 3)] == a) { i1 = i; break; }
+            if (i1 < 0) continue;
+            uint32_t d = mesh->indices[3 * f1 + (size_t)((i1 + 2) % 3)];
+            if (c == d) continue;
+            double n0[3], n1[3];
+            face_normal_double(mesh, f0, n0);
+            face_normal_double(mesh, f1, n1);
+            if (!new_normal_valid(mesh, c, a, d, n0) || !new_normal_valid(mesh, d, b, c, n1)) continue;
+            uint32_t old[6];
+            for (int k = 0; k < 3; ++k) {
+                old[k] = mesh->indices[3 * f0 + (size_t)k];
+                old[3 + k] = mesh->indices[3 * f1 + (size_t)k];
+            }
+            mesh->indices[3 * f0] = c; mesh->indices[3 * f0 + 1] = a; mesh->indices[3 * f0 + 2] = d;
+            mesh->indices[3 * f1] = d; mesh->indices[3 * f1 + 1] = b; mesh->indices[3 * f1 + 2] = c;
+            bool accepted = false;
+            int rc = evaluate_rounded(mesh, base, pairs, &budget, f0, f1, &accepted);
+            if (rc != GEOMLIB_MESH_SUCCESS) {
+                for (int k = 0; k < 3; ++k) {
+                    mesh->indices[3 * f0 + (size_t)k] = old[k];
+                    mesh->indices[3 * f1 + (size_t)k] = old[3 + k];
+                }
+                failed = true;
+                break;
+            }
+            if (accepted) { improved = true; break; }
+            for (int k = 0; k < 3; ++k) {
+                mesh->indices[3 * f0 + (size_t)k] = old[k];
+                mesh->indices[3 * f1 + (size_t)k] = old[3 + k];
+            }
+        }
+        free(edges);
+        if (failed || !improved) break;
+    }
+    /* Pass B: nudge generated crossing points by one or two float ULPs. */
+    while (*pairs > 0 && budget > 0) {
+        geomlib_self_intersection x;
+        if (geomlib_detect_self_intersections_checked(mesh, &x) != GEOMLIB_MESH_SUCCESS) break;
+        uint32_t *verts = NULL;
+        size_t nverts = 0, verts_room = 0;
+        bool oom = false;
+        for (size_t pi = 0; pi < x.pair_count && !oom; ++pi) {
+            uint32_t pair_faces[2] = {x.pairs[pi].face0, x.pairs[pi].face1};
+            for (int k = 0; k < 2 && !oom; ++k)
+                for (int j = 0; j < 3; ++j) {
+                    uint32_t v = mesh->indices[3 * pair_faces[k] + (size_t)j];
+                    if (vertex_point[v] < input_vertices) continue;
+                    if (!grow((void **)&verts, &verts_room, nverts + 1, sizeof(*verts))) { oom = true; break; }
+                    verts[nverts++] = v;
+                }
+        }
+        geomlib_self_intersection_free(&x);
+        if (oom) { free(verts); break; }
+        if (nverts > 1) qsort(verts, nverts, sizeof(*verts), cmp_repair_u32);
+        size_t unique = 0;
+        for (size_t i = 0; i < nverts; ++i)
+            if (!unique || verts[i] != verts[unique - 1]) verts[unique++] = verts[i];
+        nverts = unique;
+
+        bool improved = false, failed = false;
+        for (size_t vi = 0; vi < nverts && budget > 0 && !improved && !failed; ++vi) {
+            uint32_t v = verts[vi];
+            for (int axis = 0; axis < 3 && !improved && !failed && budget > 0; ++axis) {
+                float orig = vertex_coord(mesh, v, axis);
+                for (int mag = 1; mag <= 2 && !improved && !failed && budget > 0; ++mag) {
+                    for (int dir = 0; dir < 2 && !improved && !failed && budget > 0; ++dir) {
+                        float cand = orig;
+                        float target = dir == 0 ? INFINITY : -INFINITY;
+                        for (int s = 0; s < mag; ++s) cand = nextafterf(cand, target);
+                        if (!isfinite(cand)) continue;
+                        set_vertex_coord(mesh, v, axis, cand);
+                        bool accepted = false;
+                        int rc = evaluate_rounded(mesh, base, pairs, &budget, NONE, NONE, &accepted);
+                        if (rc != GEOMLIB_MESH_SUCCESS) {
+                            set_vertex_coord(mesh, v, axis, orig);
+                            failed = true;
+                            break;
+                        }
+                        if (accepted) { improved = true; break; }
+                        set_vertex_coord(mesh, v, axis, orig);
+                    }
+                }
+            }
+        }
+        free(verts);
+        if (failed || !improved) break;
+    }
 }
 
 static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib_trimesh *out, geomlib_cut_stats *stats)
@@ -1476,6 +1744,7 @@ static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib
     uint32_t *name = NULL;
     geomlib_vec3 *position = NULL;
     kept_cell *keep = NULL;
+    uint32_t *tri_cell = NULL, *vertex_point = NULL;
     size_t vertices = 0, faces = 0, n = 0, kept = 0;
     double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY}, center[3], half = 0;
     int rc = GEOMLIB_MESH_ERROR_INVALID, power;
@@ -1569,7 +1838,7 @@ static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib
     keep = (kept_cell *)malloc((s.cell_count + 1) * sizeof(*keep));
     if (!keep) { rc = GEOMLIB_MESH_ERROR_MEMORY; goto done; }
     rc = sort_out(&s, op, keep, &kept, &stats->open_edges);
-    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, 0, 0, out);
+    if (rc == GEOMLIB_MESH_SUCCESS) rc = write_out(&s, keep, kept, position, center, stats->step, 0, 0, out, &tri_cell, &vertex_point);
     if (rc == GEOMLIB_MESH_SUCCESS && out->triangle_count) {
         geomlib_self_intersection x;
         rc = geomlib_detect_self_intersections_checked(out, &x);
@@ -1580,32 +1849,54 @@ static int cut(const geomlib_trimesh *const mesh[2], int meshes, int op, geomlib
         }
         stats->crossing_pairs = x.pair_count;
         geomlib_self_intersection_free(&x);
-        /* Try finer to coarser lattice rounding, then short-edge collapse
-         * on the original arrangement. Keep the first crossing-free trial. */
-        static const struct { int divisions; double collapse; } retries[] = {
-            {4, 0}, {2, 0}, {1, 0}, {0, 1}, {0, 4}, {0, 16}
-        };
-        for (size_t i = 0; stats->crossing_pairs && s.extra_count && i < sizeof(retries) / sizeof(retries[0]); ++i) {
-            geomlib_trimesh trial;
-            geomlib_surface_report before, after;
-            int status = write_out(&s, keep, kept, position, center, stats->step,
-                                   retries[i].divisions, retries[i].collapse, &trial);
-            if (status == GEOMLIB_MESH_ERROR_DEGENERATE) continue;
-            if (status != GEOMLIB_MESH_SUCCESS) break;
-            if (geomlib_report_surface(&trial, true, &after) == GEOMLIB_MESH_SUCCESS &&
-                !after.crossing_pairs && !after.open_edges && !after.turned_edges &&
-                geomlib_report_surface(out, false, &before) == GEOMLIB_MESH_SUCCESS &&
-                after.parts == before.parts && after.crowded_edges <= before.crowded_edges &&
-                after.pinched_vertices <= before.pinched_vertices && after.volume > 0.0 &&
-                fabs(after.volume - before.volume) <= 1e-7 * before.volume) {
+        size_t best_pairs = stats->crossing_pairs;
+        geomlib_surface_report before;
+        if (best_pairs) {
+            rc = geomlib_report_surface(out, false, &before);
+            if (rc != GEOMLIB_MESH_SUCCESS) {
                 geomlib_trimesh_free(out);
-                *out = trial;
-                stats->crossing_pairs = 0;
-            } else geomlib_trimesh_free(&trial);
+                memset(out, 0, sizeof(*out));
+                goto done;
+            }
+            /* Try finer to coarser lattice rounding, then short-edge collapse
+             * on the original arrangement. Keep the best guarded result. */
+            static const struct { int divisions; double collapse; } retries[] = {
+                {4, 0}, {2, 0}, {1, 0}, {0, 1}, {0, 4}, {0, 16}
+            };
+            for (size_t i = 0; best_pairs && s.extra_count && i < sizeof(retries) / sizeof(retries[0]); ++i) {
+                geomlib_trimesh trial;
+                uint32_t *trial_cell = NULL, *trial_point = NULL;
+                geomlib_surface_report after;
+                int status = write_out(&s, keep, kept, position, center, stats->step,
+                                       retries[i].divisions, retries[i].collapse, &trial, &trial_cell, &trial_point);
+                if (status == GEOMLIB_MESH_ERROR_DEGENERATE) continue;
+                if (status != GEOMLIB_MESH_SUCCESS) break;
+                if (geomlib_report_surface(&trial, true, &after) != GEOMLIB_MESH_SUCCESS) {
+                    geomlib_trimesh_free(&trial);
+                    free(trial_cell); free(trial_point);
+                    break;
+                }
+                if (rounded_result_ok(&before, &after) &&
+                    (after.crossing_pairs == 0 || after.crossing_pairs < best_pairs)) {
+                    geomlib_trimesh_free(out);
+                    free(tri_cell); free(vertex_point);
+                    *out = trial;
+                    tri_cell = trial_cell;
+                    vertex_point = trial_point;
+                    best_pairs = after.crossing_pairs;
+                    if (!best_pairs) break;
+                } else {
+                    geomlib_trimesh_free(&trial);
+                    free(trial_cell); free(trial_point);
+                }
+            }
+            if (best_pairs) repair_rounded_crossings(out, tri_cell, vertex_point, s.vertices, &before, &best_pairs);
         }
+        stats->crossing_pairs = best_pairs;
     }
 done:
-    free(g); free(name); free(position); free(keep); free(s.vertex); free(s.extra); free(s.bucket); free(s.chain);
+    free(g); free(name); free(position); free(keep); free(tri_cell); free(vertex_point);
+    free(s.vertex); free(s.extra); free(s.bucket); free(s.chain);
     free(s.faces); free(s.lines); free(s.tris); free(s.sides); free(s.cells);
     return rc;
 }

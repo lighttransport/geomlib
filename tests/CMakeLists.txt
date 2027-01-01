@@ -117,7 +117,7 @@ geomlib_add_grouped_test(test_decimate_textured shapes limits)
 
 add_executable(test_mesh_cut test_mesh_cut.cpp)
 target_link_libraries(test_mesh_cut PRIVATE geomlib)
-geomlib_add_grouped_test(test_mesh_cut boxes random round merge)
+geomlib_add_grouped_test(test_mesh_cut boxes random round merge local)
 
 add_executable(test_tunnels test_tunnels.cpp)
 target_link_libraries(test_tunnels PRIVATE geomlib)
