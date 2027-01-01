@@ -1188,6 +1188,9 @@ check(cleaned.success && cleaned.clean && cleaned.usedVolume && cleaned.crossing
       f.push(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1));
     }
     const torus = m.createMeshFromArrays(p, [], [], f);
+    const uv = p.map((_, i) => i).filter(i => i % 3 < 2).map(i => p[i]);   // a flat view: wrong but there
+    const textured = m.createMeshFromArrays(p, [], uv, f), lod = m.decimateTextured(textured, 300, 1024, 0);
+    check(lod.success && lod.triangles < 576, 'a textured mesh is simplified');
     const kept = m.removeTunnels(torus, 1), cut = m.removeTunnels(torus, 2.5);
     check(kept.success && kept.before === 1 && kept.removed === 0 && cut.removed === 1, 'a torus loses its hole');
   }

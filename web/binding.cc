@@ -938,6 +938,20 @@ val removeTunnels(Mesh& mesh, float maxLength) {
     return output;
 }
 
+// Simplify a mesh with UVs in place; the texture still fits. maxShift in texels, 0 = no limit.
+val decimateTextured(Mesh& mesh, unsigned int faces, unsigned int textureSize, float maxShift) {
+    val output = val::object();
+    geomlib_lod_params params = geomlib_lod_params_default();
+    float shift = 0.0f;
+    params.texture_size = textureSize;
+    params.max_uv_error = maxShift;
+    int rc = geomlib_decimate_textured(&mesh.mesh, faces, &params, &shift);
+    output.set("success", rc == GEOMLIB_MESH_SUCCESS);
+    output.set("triangles", (unsigned int)mesh.mesh.triangle_count);
+    output.set("uvError", shift);
+    return output;
+}
+
 // Repair a broken mesh in place; targetLength 0 keeps the faces as they are.
 val makeCleanMesh(Mesh& mesh, int cells, float targetLength, float maxError) {
     val output = val::object();
@@ -5524,6 +5538,7 @@ EMSCRIPTEN_BINDINGS(geomlib) {
     function("bakeMaps", &bakeMaps);
     function("makeCleanMesh", &makeCleanMesh);
     function("removeTunnels", &removeTunnels);
+    function("decimateTextured", &decimateTextured);
     function("meshFromPoints", &meshFromPoints);
     function("meshFromSplats", &meshFromSplats);
     function("generateTextureAtlasCustom", &generateTextureAtlasCustom);

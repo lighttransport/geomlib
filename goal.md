@@ -2496,3 +2496,22 @@ crossing parts merged with their edges intact.
 - The splat capture still is not low-poly: 151,874 faces and 1,991 charts at 0.1% error, since its
   surface is rough all over. No overlaps, 0.012% misses, one flipped UV face.
 - `keep_open`: an open sheet of 158 patches stays one part with one rim, 15,090 faces, 25 charts.
+
+### Simplification with UVs
+
+- `geomlib_make_lods`: levels of detail whose vertices are a subset of the input, so a baked
+  texture fits all of them. 109,000 faces to all levels in 1.1 s (target 10 s).
+- Atlases of the fixtures at 50, 25 and 10% of the faces: no folds or overlaps, same charts,
+  texture shift of at most 3.6 of 4 allowed texels. Mean color error at 10%, against plain
+  simplification with UVs looked up afterwards:
+
+  | Shape | Input | With UVs | Plain |
+  |---|---|---|---|
+  | Blob, 24,234 faces | 0.0020 | 0.0025 | 0.0411 |
+  | Double torus, 16,416 | 0.0024 | 0.0035 | 0.0992 |
+  | Shell, 30,984 | 0.0022 | 0.0024 | 0.0231 |
+  | Open patch, 5,564 | 0.0011 | 0.0013 | 0.0013 |
+
+- Price: mean distance to the surface is 15, 20 and 46% above `geomlib_decimate_qem` at 50, 25
+  and 10% of the blob, as vertices stay where they are.
+- The beveled box, 44 faces, keeps them all: every vertex is a corner.
