@@ -2,6 +2,7 @@
 #include "broken_fixtures.h"
 #include "scan_fixtures.h"
 #include "test_groups.h"
+#include "../src/geomlib_reconstruction_smooth.h"
 #include "geomlib/geomlib_mesh_from_points.h"
 
 #include <cstdio>
@@ -119,7 +120,65 @@ static int test_kind(bool splats)
     return 0;
 }
 
-static int test_open()
+static int test_smoothing()
+{
+    // Alternating noise beside a single-column ridge on an open patch.
+    std::vector<geomlib_vec3> vertices;
+    std::vector<uint32_t> faces;
+    const uint32_t width = 11;
+    for (uint32_t y = 0; y < width; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            float z = x == 7 ? 1.0f : ((x + y) % 2 ? 0.1f : -0.1f);
+            vertices.push_back(broken::v3((float)x, (float)y, z));
+            uint32_t i = y * width + x;
+            if (x && y) faces.insert(faces.end(), {i - width - 1, i - width, i, i - width - 1, i, i - 1});
+        }
+    }
+    geomlib_trimesh mesh = {};
+    mesh.vertices = vertices.data();
+    mesh.indices = faces.data();
+    mesh.vertex_count = vertices.size();
+    mesh.triangle_count = faces.size() / 3;
+    auto before = vertices;
+    CHECK(!smooth_reconstruction(&mesh, 0.25f, 0), "zero passes");
+    CHECK(!std::memcmp(vertices.data(), before.data(), vertices.size() * sizeof(geomlib_vec3)), "identical");
+    CHECK(!smooth_reconstruction(&mesh, 0.25f, 4), "smooth patch");
+    for (size_t i = 0; i < vertices.size(); ++i) {
+        size_t x = i % width, y = i / width;
+        float shift = geomlib_vec3_length(geomlib_vec3_sub(vertices[i], before[i]));
+        CHECK(shift <= 0.125f, "total displacement");
+        if (!x || !y || x == width - 1 || y == width - 1) CHECK(!shift, "fixed boundary");
+        if (x == 7) CHECK(vertices[i].z >= 0.875f, "ridge");
+        if (x == 3 && y == 5) CHECK(std::fabs(vertices[i].z) < 0.05f, "reduced noise");
+    }
+    for (size_t i = 0; i < faces.size(); i += 3) {
+        auto f = faces.data() + i;
+        CHECK(geomlib_vec3_dot(reconstruction_area(before.data(), f),
+                               reconstruction_area(vertices.data(), f)) > 0, "face orientation");
+    }
+    // Two disjoint fans meet at the same vertex.
+    vertices = {broken::v3(0, 0, 0), broken::v3(1, 0, 1), broken::v3(0, 1, 1), broken::v3(-1, -1, 1),
+                broken::v3(1, 0, -2), broken::v3(-1, -1, -2), broken::v3(0, 1, -2)};
+    faces = {0, 1, 2, 0, 2, 3, 0, 3, 1, 0, 4, 5, 0, 5, 6, 0, 6, 4};
+    mesh.vertices = vertices.data();
+    mesh.indices = faces.data();
+    mesh.vertex_count = vertices.size();
+    mesh.triangle_count = faces.size() / 3;
+    CHECK(!smooth_reconstruction(&mesh, 1, 1) && vertices[0].z == 0, "pinched vertex");
+
+    // A separate triangle just above the low center blocks its upward motion.
+    vertices[4] = broken::v3(0.05f, 0, 0.26f);
+    vertices[5] = broken::v3(-0.05f, -0.05f, 0.26f);
+    vertices[6] = broken::v3(0, 0.05f, 0.26f);
+    faces[9] = 4;
+    faces[10] = 5;
+    faces[11] = 6;
+    mesh.triangle_count = 4;
+    CHECK(!smooth_reconstruction(&mesh, 1, 1) && vertices[0].z == 0, "separate sheets");
+    return 0;
+}
+
+static int test_open(int passes)
 {
     scan::shape s = scan::shapes()[0];
     geomlib_pointcloud in;
@@ -132,6 +191,10 @@ static int test_open()
         if (in.points[i].z > 0) { in.points[n] = in.points[i]; in.normals[n++] = in.normals[i]; }
     in.point_count = n;
     p.num_threads = 4;
+    CHECK(p.smoothing_iterations == 0, "default smoothing off");
+    p.smoothing_iterations = -1;
+    CHECK(geomlib_mesh_from_points(&in, NULL, 0, &p, &out, NULL, &st) != 0, "invalid iterations");
+    p.smoothing_iterations = passes;
     p.poisson.trim = 1.6f;
     p.clean.target_length = 0.1f;
     CHECK(geomlib_mesh_from_points(&in, NULL, 0, &p, &out, NULL, &st) == 0, "open scan");
@@ -238,7 +301,7 @@ int main(int argc, char **argv)
     test_groups_init(argc, argv);
     if (test_group("points") && test_kind(false)) return 1;
     if (test_group("splats") && test_kind(true)) return 1;
-    if (test_group("open") && test_open()) return 1;
+    if (test_group("open") && (test_smoothing() || test_open(0) || test_open(1))) return 1;
     if (test_group("limits") && test_limits()) return 1;
     std::printf("ALL TESTS PASSED\n");
     return 0;

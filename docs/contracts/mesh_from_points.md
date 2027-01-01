@@ -14,9 +14,16 @@
    1 if the noise is over 0.15 spacings.
 3. `geomlib_reconstruct_screened_poisson` ([screened Poisson](screened_poisson.md)).
 4. `geomlib_remove_tunnels` ([tunnels](tunnels.md)) for loops up to `max_tunnel` cells.
-5. `geomlib_make_clean_mesh` ([clean mesh](clean_mesh.md)) if `clean.target_length` is set or
+5. `smoothing_iterations` passes of edge-neighbor averaging (default 0, negative values
+   are invalid). Each pass uses the previous positions and moves halfway toward the mean
+   in the tangent plane and a quarter of the way along the normal. Boundary and nonmanifold
+   vertices stay fixed. Total displacement from the post-tunnel surface is limited to half
+   a Poisson cell. Moves that collapse or reverse a face are rejected. At the end, vertices
+   of intersecting faces revert to their initial positions. If eight checks fail to clear
+   the intersections, the whole smoothing step is discarded.
+6. `geomlib_make_clean_mesh` ([clean mesh](clean_mesh.md)) if `clean.target_length` is set or
    faces still cross. With `poisson.trim`, holes stay open and the grid is not used.
-6. `geomlib_transfer_point_attributes` for the values, if asked for.
+7. `geomlib_transfer_point_attributes` for the values, if asked for.
 
 `geomlib_mesh_from_splats` first turns splats into points, orients their normals, and always
 limits the screening to 1. The values belong to the splats.
@@ -29,6 +36,10 @@ On failure `out` and `out_values` are empty. Results do not depend on the number
 C11, wasm32 safe.
 
 ## Limits
+
+Use `asset_bench --from input.txt --smooth 1` to try one pass. Smoothing can soften
+narrow features. The displacement limit applies before cleanup. The remesher measures
+its error relative to the smoothed surface.
 
 Those of the steps. A capture holds a whole scene: use `crop` for an object in it, or the grid
 is spent on the background. Noisy splats give hundreds of small tunnels on fine grids; a `depth`

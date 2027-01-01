@@ -39,6 +39,7 @@ typedef struct geomlib_from_points_params {
                                         * (default true) */
     int neighbors;                     /* for the values of a vertex (default 8) */
     unsigned num_threads;              /* for all steps; 0 = all */
+    int smoothing_iterations;          /* smoothing passes before cleanup, default 0 */
 } geomlib_from_points_params;
 
 typedef struct geomlib_from_points_stats {

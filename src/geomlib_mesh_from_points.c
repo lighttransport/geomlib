@@ -5,6 +5,7 @@
  * C11, no external dependencies, wasm32 safe.
  */
 
+#include "geomlib_reconstruction_smooth.h"
 #include "geomlib/geomlib_mesh_from_points.h"
 #include "geomlib/geomlib_kdtree.h"
 #include "geomlib/geomlib_parallel.h"
@@ -88,6 +89,7 @@ geomlib_from_points_params geomlib_from_points_params_default(void)
     p.max_tunnel = 10.0f;
     p.adapt_to_noise = true;
     p.neighbors = 8;
+    p.smoothing_iterations = 0;
     return p;
 }
 
@@ -117,8 +119,12 @@ static int from_points(const geomlib_pointcloud *cloud, const float *values, uin
     if (rc == GEOMLIB_MESH_SUCCESS && p.max_tunnel > 0.0f) {
         geomlib_tunnel_params t = {p.max_tunnel * stats->poisson.cell_size, p.num_threads};
         rc = geomlib_remove_tunnels(out, &t, &stats->tunnels);
-        if (rc == GEOMLIB_MESH_SUCCESS && stats->tunnels.removed) rc = geomlib_trimesh_compute_normals(out);
     }
+    if (rc == GEOMLIB_MESH_SUCCESS && p.smoothing_iterations > 0) {
+        rc = smooth_reconstruction(out, stats->poisson.cell_size, p.smoothing_iterations);
+    }
+    if (rc == GEOMLIB_MESH_SUCCESS && (stats->tunnels.removed || p.smoothing_iterations))
+        rc = geomlib_trimesh_compute_normals(out);
     if (rc == GEOMLIB_MESH_SUCCESS && (p.clean.target_length != 0.0f || stats->poisson.crossing_pairs)) {
         if (p.poisson.trim > 0.0f) p.clean.keep_open = true;
         rc = geomlib_make_clean_mesh(out, &p.clean, &stats->clean);
@@ -152,7 +158,8 @@ static bool start_call(uint32_t channels, const float *values, geomlib_trimesh *
     if (out_values) *out_values = NULL;
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    return p->max_tunnel >= 0.0f && isfinite(p->max_tunnel) && p->neighbors >= 0 && p->neighbors <= MOST_NEIGHBORS &&
+    return p->smoothing_iterations >= 0 && p->max_tunnel >= 0.0f && isfinite(p->max_tunnel) &&
+           p->neighbors >= 0 && p->neighbors <= MOST_NEIGHBORS &&
            (!out_values || (values && channels && channels <= MOST_CHANNELS));
 }
 

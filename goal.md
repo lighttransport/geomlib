@@ -2530,3 +2530,27 @@ crossing parts merged with their edges intact.
 - `allow_cut` there is off by default, unlike planned: an existing test wants crossing shapes to
   go through the grid. With it, the three shapes that needed the grid come out clean without it,
   the boxes with 124 faces.
+
+### Optional smoothing before remeshing
+
+- On the cropped splat capture at depth 8, remove tunnels up to 20 cells, then smooth the
+  same 354,568-face surface. Use target length 2% and remeshing error 0.1% of each input
+  diagonal, then a 2048 quality atlas. Distances below are from output vertices to the
+  original post-tunnel triangles, as a percentage of the original diagonal. They include
+  smoothing and remeshing and sample only one direction.
+
+| Passes | Faces | Parts | Charts | Flips | RMS distance | p99 | Maximum |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 151,874 | 3 | 1,991 | 1 | 0.00322 | 0.00003 | 0.16324 |
+| 1 | 139,662 | 3 | 1,590 | 1 | 0.01288 | 0.03668 | 0.14435 |
+| 2 | 135,288 | 2 | 1,617 | 0 | 0.02450 | 0.06566 | 0.16667 |
+| 4 | 129,514 | 2 | 1,362 | 0 | 0.04500 | 0.10797 | 0.27331 |
+
+- Try one pass for this capture. The top view still separates the laces that blend together
+  at depth 6. The remeshed surface keeps Euler characteristic -26. All four results were
+  clean without grid repair and had no UV overlaps. Smoothing stays off by default.
+- Local orientation checks alone let sheets cross. Grid repair then produced 38 to 41
+  components. Restoring vertices of intersecting faces avoided that fallback. The guarded
+  one-pass filter took 8.8 s. Wall times for remeshing / atlas in pass order were 42.9 / 156,
+  38.4 / 397, 40.5 / 297 and 20.9 / 145 s under varying concurrent load. These runs compare
+  geometry only and do not establish a speedup.
